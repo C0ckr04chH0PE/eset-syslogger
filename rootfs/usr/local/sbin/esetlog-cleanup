@@ -1,0 +1,70 @@
+#!/bin/sh
+# esetlog-cleanup - retention of the hourly event files in /var/log/eset (UTC file names)
+#   esetlog-cleanup [-v] [-n]    -v verbose, -n dry run
+# Compresses files older than COMPRESS_AFTER_DAYS once the Wazuh manager has confirmed them completely (delivery.sh),
+# deletes files older than RETENTION_DAYS (7-14), and deletes the oldest early above EVENTS_MAX_MB of event files or
+# DISK_HIGHWATER % use of the root file system. Never touched: the current and the pre-created next hour file, and
+# the pinned file (while no reader follows the hourly files every event goes into it, whatever its name says;
+# outage.sh). Removing a file the manager has not confirmed completely logs a warning (docs/OPERATIONS.md,
+# "Retention").
+set -u
+. /etc/esetlog/config 2>/dev/null || true
+. /usr/local/lib/esetlog/outage.sh
+. /usr/local/lib/esetlog/delivery.sh
+V=0; DRY=0
+for a in "$@"; do [ "$a" = "-v" ] && V=1; [ "$a" = "-n" ] && { DRY=1; V=1; }; done
+LOGD=/var/log/eset
+RET="${RETENTION_DAYS:-7}"; HW="${DISK_HIGHWATER:-80}"; CMP="${COMPRESS_AFTER_DAYS:-1}"; MAXMB="${EVENTS_MAX_MB:-4096}"
+say(){ logger -t esetlog-cleanup "$*"; [ $V = 1 ] && echo "$*"; }
+# values are edited by hand: anything but a whole number gets the default, so no limit is skipped
+num(){ case "$2" in ''|*[!0-9]*) say "WARNING: $1='$2' is not a whole number: $3 is used"; return 1 ;; esac; }
+num RETENTION_DAYS "$RET" 7 || RET=7; num DISK_HIGHWATER "$HW" 80 || HW=80
+num COMPRESS_AFTER_DAYS "$CMP" 1 || CMP=1; num EVENTS_MAX_MB "$MAXMB" 4096 || MAXMB=4096
+run(){ [ $DRY = 1 ] && return 0; "$@"; }
+now=$(date -u +%s); curstamp=$(date -u +%Y%m%d%H); PIN=$(pinned_file)
+deleted=0; compressed=0
+for f in "$LOGD"/eset-*.json "$LOGD"/eset-*.json.gz; do
+  [ -f "$f" ] || continue
+  stamp=$(basename "$f" | tr -dc '0-9')                  # eset-YYYYMMDD-HH.json gives YYYYMMDDHH
+  [ "${stamp:-0}" -lt "$curstamp" ] 2>/dev/null || continue   # current hour and pre-created future files: never
+  if [ "$f" = "$PIN" ]; then [ $V = 1 ] && echo "kept       $f (pinned: the receiver writes it)"; continue; fi
+  age=$(( now - $(stat -c %Y "$f") ))
+  if [ "$age" -gt $(( RET * 86400 )) ]; then
+    case "$f" in *.json) size=$(stat -c %s "$f"); off=$(delivered_offset "$f")
+      if [ "$size" -gt 0 ] && { [ -z "$off" ] || [ "$off" = "null" ] || [ "$off" -lt "$size" ] 2>/dev/null; }; then say "WARNING: deleting $f after ${RET} days although the Wazuh manager has confirmed only ${off:-0} of $size bytes"; fi ;; esac
+    run rm -f "$f"; deleted=$((deleted+1)); [ $V = 1 ] && echo "deleted    $f (older than ${RET} days)"; continue
+  fi
+  case "$f" in *.gz) continue;; esac
+  if [ "$age" -gt $(( CMP * 86400 )) ]; then
+    size=$(stat -c %s "$f")
+    if [ "$size" -eq 0 ]; then run rm -f "$f"; deleted=$((deleted+1)); [ $V = 1 ] && echo "deleted    $f (empty)"; continue; fi
+    off=$(delivered_offset "$f")
+    if [ -z "$off" ] || [ "$off" = "null" ] || [ "$off" -lt "$size" ] 2>/dev/null; then
+      [ $V = 1 ] && echo "kept       $f (the Wazuh manager has confirmed ${off:-0} of $size bytes)"; continue
+    fi
+    run gzip -9 "$f" && compressed=$((compressed+1)); [ $V = 1 ] && echo "compressed $f"
+  fi
+done
+# the oldest file that may be deleted early: never the current hour, a future file or the pinned file
+oldest(){ ls "$LOGD"/eset-*.json "$LOGD"/eset-*.json.gz 2>/dev/null | awk -v c="$curstamp" -v p="$PIN" '{s=$0; gsub(/[^0-9]/,"",s); if (s+0 < c+0 && $0 != p) print}' | sort | head -1; }
+none_left(){ [ -n "$PIN" ] && say "WARNING: the limit cannot be held while the events wait for the manager: the pinned file $PIN is the only candidate left and is kept"; }
+# hard cap on the event store (the appliance is sized for a small disk): delete the oldest files first
+used_mb=$(event_store_mb)
+while [ "${used_mb:-0}" -gt "$MAXMB" ] && [ $DRY = 0 ]; do
+  old=$(oldest); [ -z "$old" ] && { none_left; break; }
+  say "WARNING: EVENTS ${used_mb} MB > ${MAXMB} MB: deleting the oldest file $old (confirmed by the manager: $(delivered_offset "$old" | sed 's/^$/0/') of $(stat -c %s "$old" 2>/dev/null) bytes)"; rm -f "$old"; deleted=$((deleted+1))
+  used_mb=$(event_store_mb)
+done
+# disk pressure: delete the oldest files first. Usage is measured once and each deleted file counted as freed: a
+# file the paused reader still holds open frees nothing until it is closed, so measuring again would go on deleting
+# shellcheck disable=SC2046
+set -- $(df -P -B1 / | awk 'NR==2{print $2, $3}'); dsize=${1:-0}; dused=${2:-0}
+use=0; [ "$dsize" -gt 0 ] && use=$(( dused * 100 / dsize ))
+while [ "$use" -ge "$HW" ] && [ $DRY = 0 ]; do
+  old=$(oldest); [ -z "$old" ] && { none_left; break; }
+  osz=$(stat -c %s "$old" 2>/dev/null || echo 0)
+  say "WARNING: DISK ${use}% >= ${HW}%: deleting the oldest file $old (confirmed by the manager: $(delivered_offset "$old" | sed 's/^$/0/') of $osz bytes)"; rm -f "$old"; deleted=$((deleted+1))
+  dused=$(( dused - osz )); use=$(( dused * 100 / dsize ))
+done
+[ $V = 1 ] && echo "deleted: $deleted, compressed: $compressed, event store: ${used_mb:-0} MB (cap ${MAXMB} MB), disk: ${use}%, retention: ${RET} days"
+exit 0

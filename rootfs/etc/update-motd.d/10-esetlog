@@ -1,0 +1,3 @@
+#!/bin/sh
+# eset-syslogger: the status shown at an SSH login (written by esetlog-banner); /etc/motd stays empty (CIS 1.6)
+[ ! -r /run/esetlog/motd ] || cat /run/esetlog/motd

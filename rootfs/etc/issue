@@ -1,0 +1,11 @@
+
+  eset-syslogger  -  FIRST START IN PROGRESS
+  --------------------------------------------------------------------------
+  The appliance is installing its packages and hardening the system. This
+  takes 1 to 6 minutes and needs the WAN connection (DNS and the Debian
+  mirror). A status line and the steps appear below this notice.
+
+  The machine then RESTARTS BY ITSELF and shows its status banner here.
+  Please wait: there is nothing to do, do not reset or power off the machine.
+  --------------------------------------------------------------------------
+

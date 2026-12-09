@@ -1,0 +1,18 @@
+[Unit]
+Description=eset-syslogger: channel to the other node of the HA pair (sshd on the LAN address, keys only, one command)
+After=network-online.target nftables.service
+Wants=network-online.target
+Requires=nftables.service
+ConditionPathExists=/etc/esetlog/ha/sshd_config
+
+[Service]
+ExecStartPre=/usr/sbin/sshd -t -f /etc/esetlog/ha/sshd_config
+ExecStart=/usr/sbin/sshd -D -f /etc/esetlog/ha/sshd_config
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

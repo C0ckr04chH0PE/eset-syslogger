@@ -1,0 +1,21 @@
+[Unit]
+Description=eset-syslogger: first start progress on the console
+# only during the first start: the installer enables it on the new system, esetlog-firstboot stops and disables it
+ConditionPathExists=!/etc/esetlog/state/firstboot.done
+ConditionPathExists=!/etc/esetlog/state/firstboot.failed
+After=systemd-user-sessions.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/esetlog-firstboot-console
+StandardOutput=null
+StandardError=null
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,695 @@
+#!/bin/sh
+# esetlog-ha - HA pair: daemon, keepalived hooks, pairing and switchover (overview in ha.sh and docs/HA.md)
+#   daemon               (esetlog-ha.service) publish this node's state every 2 s, read the other node's, keep
+#                        settings, certificate and client task types in step, answer the other node's requests
+#                        (inbox), log what happens to the pair (syslog tag esetlog-ha)
+#   pair                 (esetlog-ha-pair.service, until paired) exchange the channel keys over TLS with a key
+#                        derived from the pairing password, which is never sent
+#   check                keepalived health check (exit 0: may hold the shared address)
+#   notify ...           keepalived reports a role change
+#   stopped              from keepalived's unit (before start, after stop): end a role keepalived did not end
+#   switchover [--force] [--reason <text>]   the active node hands the shared address to the other node
+#   hold on|off          keep this node standby (maintenance), or make it eligible again
+#   push settings|identity|tasks [--changed]   send to the other node now (--changed: changed on this node)
+#   render               keepalived.conf and the channel's sshd_config from /etc/esetlog/config
+#   setup [--firstboot]  channel user, packages, keys, configuration and services of an HA node (first boot, or
+#                        esetlog ha enable on a single appliance)
+#   keys | placeholder | unpair | status | log [n]
+set -u
+umask 022
+. /etc/esetlog/config 2>/dev/null || true
+. /usr/local/lib/esetlog/ha.sh
+VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
+ETC=$ESETLOG_HA_ETC; VAR=$ESETLOG_HA_VAR; RUN=$ESETLOG_HA_RUN
+AK=/etc/ssh/esetlog-peer.authorized_keys            # read by sshd as the channel user: outside /etc/esetlog
+ME=$(printf '%s' "${HA_MODE:-?}" | tr 'ab' 'AB'); OT=$(ha_other | tr 'ab' 'AB')
+die(){ echo "ERROR: $*" >&2; exit 1; }
+now(){ date +%s; }
+
+prepare_dirs(){
+  mkdir -p "$ETC" "$VAR" "$RUN" "$VAR/inbox" "$VAR/outbox"
+  chmod 0700 "$ETC"; chmod 0755 "$VAR"
+  if getent passwd esetlog-peer >/dev/null 2>&1; then
+    chown esetlog-peer:esetlog-peer "$VAR/inbox"; chmod 0700 "$VAR/inbox"
+    chown root:esetlog-peer "$VAR/outbox" "$RUN"; chmod 0750 "$VAR/outbox" "$RUN"
+  fi
+}
+atomic(){ # atomic <file> <mode> <group>: stdin replaces the file in one step (the daemon and notify both write)
+  _af="$1.new.$$"; cat > "$_af" && chmod "$2" "$_af" && chown "root:$3" "$_af" 2>/dev/null; mv -f "$_af" "$1"; }
+
+# --- keys, rendering, placeholder ----------------------------------------------------------------------------
+keys(){
+  prepare_dirs
+  [ -s "$ETC/ssh_host_ed25519_key" ] || ssh-keygen -q -t ed25519 -N '' -C "esetlog-ha-${HA_MODE:-x}-host" -f "$ETC/ssh_host_ed25519_key" || die "ssh-keygen failed"
+  [ -s "$ETC/peer_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C "esetlog-ha-${HA_MODE:-x}" -f "$ETC/peer_ed25519" || die "ssh-keygen failed"
+  [ -f "$AK" ] || : > "$AK"; chmod 0644 "$AK"; chown root:root "$AK"
+  [ -f "$ETC/known_hosts" ] || : > "$ETC/known_hosts"
+}
+render(){
+  ha_enabled || return 0
+  _lan=${LAN_ADDR%/*}; _prio=100; [ "$HA_MODE" = a ] && _prio=110
+  # ESETLOG_HA_RENDER_DIR: both files into one directory, nothing installed (scripts/validate.sh)
+  _kd=${ESETLOG_HA_RENDER_DIR:-/etc/keepalived}; _sd=${ESETLOG_HA_RENDER_DIR:-$ETC}
+  mkdir -p "$_kd" "$_sd"
+  # unicast VRRP between the LAN addresses; the shared address sits on eth0, which is tracked: a node whose WAN link
+  # is down gives the address up (eth1 carries VRRP, so its state counts anyway). Both nodes start as BACKUP and a
+  # node that comes back does not take the address back (nopreempt); priority only decides when both start at once.
+  # init_fail: the health check starts failed, so a node holds the address only after two passed checks; three
+  # failures in a row (15 s) give it up
+  cat > "$_kd/keepalived.conf.new" <<KA
+# rendered by esetlog-ha from /etc/esetlog/config: the HA pair of eset-syslogger, node $HA_MODE
+global_defs {
+    router_id esetlog-$HA_MODE
+    script_user root
+    enable_script_security
+    vrrp_garp_master_delay 1
+    vrrp_garp_master_repeat 3
+    vrrp_garp_master_refresh 60
+    vrrp_garp_master_refresh_repeat 2
+}
+vrrp_script esetlog_check {
+    script "/usr/local/sbin/esetlog-ha check"
+    interval 5
+    timeout 4
+    fall 3
+    rise 2
+    init_fail
+}
+vrrp_instance esetlog {
+    state BACKUP
+    nopreempt
+    interface eth1
+    virtual_router_id ${HA_VRID:-65}
+    priority $_prio
+    advert_int 1
+    unicast_src_ip $_lan
+    unicast_peer {
+        ${HA_PEER:?}
+    }
+    virtual_ipaddress {
+        ${HA_VIP:?} dev eth0
+    }
+    track_interface {
+        eth0
+    }
+    track_script {
+        esetlog_check
+    }
+    notify "/usr/local/sbin/esetlog-ha notify"
+}
+KA
+  if command -v keepalived >/dev/null 2>&1; then
+    keepalived -t -f "$_kd/keepalived.conf.new" >/dev/null 2>&1 || { keepalived -t -f "$_kd/keepalived.conf.new"; rm -f "$_kd/keepalived.conf.new"; die "the keepalived configuration does not validate"; }
+  fi
+  chmod 0644 "$_kd/keepalived.conf.new"; mv -f "$_kd/keepalived.conf.new" "$_kd/keepalived.conf"
+  # the channel: the other node only (firewall), keys only, one command, nothing forwarded
+  cat > "$_sd/sshd_config.new" <<SSHD
+# rendered by esetlog-ha: the channel of the HA pair (the other node only, keys only, one command)
+Port $(ha_port)
+ListenAddress $_lan
+AddressFamily inet
+HostKey $ETC/ssh_host_ed25519_key
+PidFile /run/esetlog-peer-sshd.pid
+AuthorizedKeysFile $AK
+AllowUsers esetlog-peer
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+UsePAM no
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+DisableForwarding yes
+X11Forwarding no
+AllowTcpForwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+PermitTunnel no
+ForceCommand /usr/local/sbin/esetlog-peer
+MaxAuthTries 2
+MaxSessions 10
+MaxStartups 4:50:10
+LoginGraceTime 10
+ClientAliveInterval 15
+ClientAliveCountMax 3
+StrictModes yes
+PrintMotd no
+SyslogFacility AUTH
+LogLevel INFO
+SSHD
+  chmod 0644 "$_sd/sshd_config.new"; mv -f "$_sd/sshd_config.new" "$_sd/sshd_config"
+}
+placeholder(){ # node B before its first pairing: a throw-away certificate so that the receiver starts; the node is
+  # not eligible until it holds the pair's certificate (identity-placeholder)
+  T=/etc/esetlog/tls; mkdir -p "$T"
+  [ -s "$T/server.crt" ] && [ -s "$T/server.key" ] && return 0
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/server.key" -out "$T/server.crt" -days 30 \
+    -subj "/CN=eset-syslogger HA placeholder/O=eset-syslogger" >/dev/null 2>&1 || die "placeholder certificate failed"
+  cp "$T/server.crt" "$T/ca.pem"
+  chown root:esetlog "$T" "$T/server.key" "$T/server.crt" "$T/ca.pem" 2>/dev/null || true
+  chmod 0750 "$T"; chmod 0640 "$T/server.key" "$T/server.crt" "$T/ca.pem"
+  mkdir -p "$VAR"; touch "$VAR/identity-placeholder"; rm -f "$VAR/identity-ok"
+}
+
+setup(){ # setup [--firstboot]
+  ha_enabled || die "HA_MODE is not set"
+  _fb=no; [ "${1:-}" = --firstboot ] && _fb=yes
+  # channel user: its only command is esetlog-peer (sshd ForceCommand); no password, but not locked: sshd without
+  # PAM refuses a locked account even with a valid key
+  getent passwd esetlog-peer >/dev/null 2>&1 || adduser --system --group --home "$VAR" --no-create-home --shell /bin/sh esetlog-peer >/dev/null 2>&1 || die "cannot create the user esetlog-peer"
+  usermod -p '*' esetlog-peer 2>/dev/null || true
+  prepare_dirs
+  if ! command -v keepalived >/dev/null 2>&1 || ! command -v arping >/dev/null 2>&1; then
+    if [ "$_fb" = yes ]; then
+      DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install keepalived iputils-arping || die "keepalived could not be installed"
+    else
+      # shellcheck disable=SC2086
+      /usr/local/sbin/esetlog-open-mirrors 1 ${APT_MIRRORS:-deb.debian.org security.debian.org} >/dev/null || die "cannot resolve the Debian mirrors (DNS)"
+      apt-get -q -o APT::Update::Error-Mode=any update >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get -y -q install keepalived iputils-arping >/dev/null 2>&1; _rc=$?
+      /usr/local/sbin/esetlog-open-mirrors --close
+      [ "$_rc" -eq 0 ] || die "keepalived could not be installed"
+    fi
+  fi
+  keys
+  # a node installed from scratch stays fresh until it holds the other node's certificate and settings; a node that
+  # kept running wins over a fresh one, two fresh nodes take node A's (docs/HA.md, "Installation")
+  [ "$_fb" = no ] || touch "$VAR/fresh"
+  if [ "$HA_MODE" = a ]; then
+    [ -s /etc/esetlog/tls/server.crt ] || die "node a needs the certificate of the pair (/etc/esetlog/tls)"
+    touch "$VAR/identity-ok"; rm -f "$VAR/identity-placeholder"; [ -s "$VAR/settings.version" ] || now > "$VAR/settings.version"
+    if [ "$_fb" = yes ]; then
+      # the installer's certificate and settings: version 0 (any later change on a node is newer)
+      echo 0 > "$VAR/settings.version"
+      printf '0 %s\n' "$(sha256sum /etc/esetlog/tls/server.crt | cut -c1-64)" > "$VAR/identity.version"
+    fi
+  elif [ ! -f "$VAR/identity-ok" ]; then
+    # node B presents the pair's certificate only after node A sent it; what it has until then never wins
+    if [ -s /etc/esetlog/tls/server.crt ]; then touch "$VAR/identity-placeholder"; else placeholder; fi
+    [ -s "$VAR/settings.version" ] || echo 0 > "$VAR/settings.version"
+  fi
+  render
+  systemctl daemon-reload
+  systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service >/dev/null 2>&1
+  ha_paired || systemctl enable esetlog-ha-pair.service >/dev/null 2>&1
+  if [ "$_fb" = no ]; then
+    systemctl restart esetlog-peer-sshd.service esetlog-ha.service; systemctl restart keepalived.service
+    ha_paired || systemctl restart esetlog-ha-pair.service
+  fi
+  ha_log "node $ME of the HA pair set up (node $OT at $HA_PEER, shared address $HA_VIP)"
+}
+
+# --- health check and role changes (keepalived) ---------------------------------------------------------------
+agent_status(){ awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state 2>/dev/null; }
+check(){
+  _why=""
+  if [ -f "$VAR/hold" ]; then _why="held as standby (esetlog ha hold off)"
+  elif [ ! -f "$VAR/identity-ok" ] || ha_identity_placeholder; then
+    if [ "${HA_MODE:-}" = b ]; then _why="no certificate of the pair yet (it comes from node A after the pairing)"; else _why="the certificate of the pair is not set up yet"; fi
+  elif ! ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then _why="the receiver does not listen on 6514"
+  # listening but no TLS handshake: hung, or broken TLS material. The chain is not verified here: an expired
+  # certificate is the same on both nodes and must not leave the pair without an active node
+  elif ! timeout 2 openssl s_client -connect 127.0.0.1:6514 </dev/null 2>&1 | grep -q '^New, TLS'; then _why="the receiver does not complete a TLS handshake on 6514"
+  elif ! nft list set inet filter eset_src >/dev/null 2>&1; then _why="the firewall ruleset is not loaded"
+  elif [ -n "$(cat "$VAR/yield-until" 2>/dev/null)" ] && [ "$(now)" -lt "$(cat "$VAR/yield-until")" ]; then _why="gives way after both nodes were active"
+  fi
+  # agent without a manager for 5 minutes: give way, but only to a node that can take the address (standby, healthy)
+  if [ -z "$_why" ] && [ -s "$RUN/agent-down-since" ] && [ $(( $(now) - $(cat "$RUN/agent-down-since") )) -ge 300 ] && ha_peer_fresh 15 &&
+     [ "$(ha_peer agent)" = connected ] && [ "$(ha_peer role)" = BACKUP ] && [ "$(ha_peer check)" = ok ]; then
+    _why="its Wazuh agent has had no manager for 5 minutes, the agent of node $OT has one"
+  fi
+  # node B gives way when the shared address also answers from another machine on the WAN side (both nodes active)
+  if [ -z "$_why" ] && [ "${HA_MODE:-}" = b ] && [ "$(ha_role)" = MASTER ] && command -v arping >/dev/null 2>&1; then
+    if ! arping -D -q -c 2 -w 2 -I eth0 "$(ha_vip_ip)" >/dev/null 2>&1; then
+      _why="the shared address also answers from another machine"; echo $(( $(now) + 300 )) > "$VAR/yield-until"; fi
+  fi
+  if [ -n "$_why" ]; then printf '%s\n' "$_why" > "$RUN/check-reason.new" 2>/dev/null && mv -f "$RUN/check-reason.new" "$RUN/check-reason"; return 1; fi
+  rm -f "$RUN/check-reason"; return 0
+}
+notify(){ # notify <INSTANCE|GROUP> <name> <MASTER|BACKUP|FAULT|STOP> <priority>
+  _st="${3:-}"; prepare_dirs; _prev=$(ha_role); _t=$(now)
+  # publish the previous role too: it lets the other node tell a takeover (this node was active) from a start
+  printf '%s\n' "$_prev" > "$RUN/role-prev"
+  printf '%s\n' "$_st" > "$RUN/role.new" && mv -f "$RUN/role.new" "$RUN/role"; echo "$_t" > "$RUN/role-since"
+  publish 2>/dev/null || true                     # the other node sees the new role at once
+  _vip=$(ha_vip_ip)
+  case "$_st" in
+    MASTER)
+      # a takeover is a change of the active node: the other node held the address when last heard, or left the
+      # active role a moment ago; becoming active while it starts (or with no other node around) is not one. Fetch
+      # its state once more: it publishes a new role at once, and a node that is down does not answer
+      _pr0=$(ha_peer role); _fr=no
+      if ha_paired; then
+        sleep 1; _o=$(ha_peer_state 3)
+        # a state published before this change may not show the other node's change yet (it publishes every 2 s):
+        # fetch again after its next publication
+        if [ -n "$_o" ] && [ "$(printf '%s' "$_o" | jq -r '.t // 0' 2>/dev/null)" -lt "$_t" ] 2>/dev/null; then
+          sleep 2; _o2=$(ha_peer_state 3); [ -z "$_o2" ] || _o=$_o2; fi
+        if [ -n "$_o" ] && peer_state_ok "$_o"; then printf '%s\n' "$_o" | atomic "$RUN/peer.json" 0640 root; _fr=yes; fi
+      fi
+      _pa=$(ha_peer_age); _pr=$(ha_peer role); _ps=$(ha_peer since); case "$_ps" in ''|*[!0-9]*) _ps=0 ;; esac
+      if [ -f "$RUN/takeover-planned" ] && [ $(( _t - $(stat -c %Y "$RUN/takeover-planned") )) -le 180 ]; then
+        _m="role ACTIVE: planned switchover, node $OT handed over the shared address $_vip"; rm -f "$RUN/takeover-planned"
+      elif [ "$_pa" -le 60 ] && { [ "$_pr0" = MASTER ] || [ "$_pr" = MASTER ] || { [ "$(ha_peer prev)" = MASTER ] && [ $(( _t - _ps )) -le 60 ]; }; }; then
+        if [ "$_fr" = no ]; then _r="node $OT stopped answering"
+        else
+          case "$_pr" in
+            FAULT)
+              # FAULT with a passing health check: a link keepalived tracks is down
+              case "$(ha_peer check):$(ha_peer wan)" in
+                ok:0) _r="the WAN interface of node $OT is down" ;;
+                ok:*|:*) _r="node $OT is not eligible: its LAN link is down or keepalived reports a fault" ;;
+                *) _r="node $OT failed its health check: $(ha_peer check)" ;;
+              esac ;;
+            STOP) _r="keepalived on node $OT stopped" ;;
+            BACKUP) _r="node $OT gave the role up" ;;
+            MASTER) _r="node $OT still holds the shared address: VRRP between the nodes does not get through" ;;
+            *) _r="node $OT left the role ($_pr)" ;;
+          esac
+        fi
+        _m="TAKEOVER: role ACTIVE, node $ME took over the shared address $_vip ($_r)"
+      else _m="role ACTIVE: node $ME holds the shared address $_vip (no other node held it)"; fi ;;
+    BACKUP)
+      # a planned switchover stops keepalived here (priority 0 hands the address over at once) and starts it again:
+      # the node comes back from STOP as standby
+      _pl=no; [ -f "$RUN/switchover-out" ] && [ $(( _t - $(stat -c %Y "$RUN/switchover-out") )) -le 180 ] && _pl=yes
+      rm -f "$RUN/switchover-out"
+      if [ "$_pl" = yes ]; then _m="role standby: handed the shared address over to node $OT (planned)"
+      elif [ "$_prev" = MASTER ]; then _m="GAVE UP the active role: the shared address went to node $OT"
+      else _m="role standby (node $OT holds the shared address or is starting)"; fi ;;
+    FAULT)
+      # init_fail: keepalived starts in FAULT, with no reason until the check has run; that is a start, not a finding
+      if [ -f "$VAR/hold" ]; then _m="role held as standby (maintenance: esetlog ha hold off ends it)"
+      elif [ "$_prev" = UNKNOWN ] || [ "$_prev" = STOP ]; then _m="starting: the health check decides when this node is eligible ($(cat "$RUN/check-reason" 2>/dev/null || echo "not run yet"))"
+      elif [ -s "$RUN/check-reason" ]; then _m="NOT ELIGIBLE for the shared address: $(cat "$RUN/check-reason")"
+      elif [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" != 1 ]; then _m="NOT ELIGIBLE for the shared address: the WAN interface is down"
+      elif [ "$(cat /sys/class/net/eth1/carrier 2>/dev/null)" != 1 ]; then _m="NOT ELIGIBLE for the shared address: the LAN interface is down"
+      else _m="NOT ELIGIBLE for the shared address: keepalived reports a fault (systemctl status keepalived)"; fi ;;
+    STOP)
+      if [ -f "$RUN/switchover-out" ] && [ $(( _t - $(stat -c %Y "$RUN/switchover-out") )) -le 60 ]; then
+        _m="planned switchover: keepalived restarts on node $ME, node $OT takes the shared address"
+      else _m="keepalived stopped: this node holds no role"; fi ;;
+    *) _m="role $_st" ;;
+  esac
+  ha_log "$_m"
+  ( /usr/local/sbin/esetlog-banner >/dev/null 2>&1 & ) 2>/dev/null
+  return 0
+}
+
+# --- what this node publishes -------------------------------------------------------------------------------
+C_IDM=""; C_IDFP=""; C_IDVER=0; C_SKEY=""; C_SDIG=""; C_SVER=""; C_TKEY=""; C_TDIG=""
+publish(){
+  # by content, not by time (several changes can fall into one second)
+  _m=$(cksum < /etc/esetlog/tls/server.crt 2>/dev/null)
+  if [ "$_m" != "$C_IDM" ]; then C_IDM=$_m; C_IDFP=$(ha_identity_fp); C_IDVER=$(ha_identity_version); fi
+  # shared settings: read the configuration again when it changed (esetlog set-... and settings from the other node
+  # rewrite the file; the digest and what is sent come from the variables)
+  _k=$( { cat /etc/esetlog/config /var/ossec/etc/authd.pass /etc/esetlog/tasks-taught; stat -c '%Y %s' "/home/${ADMIN_USER:-admin}/.ssh/authorized_keys"; } 2>/dev/null | cksum)
+  if [ "$_k" != "$C_SKEY" ]; then
+    _od=$C_SDIG; C_SKEY=$_k; . /etc/esetlog/config 2>/dev/null || true; C_SDIG=$(ha_settings_digest)
+    # a change by hand (sudoedit) is a change on this node, like esetlog set-... (which bumps the version before it
+    # writes) and unlike one from the other node (applied with the sender's version): bump the version in the same
+    # step, so that the other node takes the settings instead of sending its own back
+    _ap=$(cat "$RUN/settings.applied" 2>/dev/null); rm -f "$RUN/settings.applied"
+    if [ "$C_SDIG" = "$_ap" ]; then :
+    elif [ -n "$_od" ] && [ "$C_SDIG" != "$_od" ] && [ "$(ha_settings_version)" = "$C_SVER" ] && ha_paired; then
+      ha_settings_touch; ha_log "shared settings changed on node $ME without an esetlog command: they go to node $OT"
+    fi
+  fi
+  C_SVER=$(ha_settings_version)
+  _k=$(ha_receiver_cat /var/lib/esetlog-tasks/learned | cksum)
+  if [ "$_k" != "$C_TKEY" ]; then C_TKEY=$_k; C_TDIG=$(ha_tasks_digest); fi
+  _ag=$(agent_status); _ad=0
+  if [ "$_ag" = connected ]; then rm -f "$RUN/agent-down-since"
+  else [ -s "$RUN/agent-down-since" ] || now > "$RUN/agent-down-since"; _ad=$(( $(now) - $(cat "$RUN/agent-down-since") )); fi
+  _rs=no; ss -Hltn 'sport = :6514' 2>/dev/null | grep -q . && _rs=yes
+  _vip=no; ha_has_vip && _vip=yes
+  _ph=no; ha_identity_placeholder && _ph=yes
+  _hold=no; [ -f "$VAR/hold" ] && _hold=yes
+  _hb=$(tail -n 1 /var/log/esetlog/heartbeat.log 2>/dev/null | cut -c1-20)
+  jq -cn --arg node "${HA_MODE:-}" --arg role "$(ha_role)" --arg since "$(ha_role_since)" --arg check "$(cat "$RUN/check-reason" 2>/dev/null || echo ok)" \
+    --arg rs "$_rs" --arg vip "$_vip" --arg agent "${_ag:-none}" --arg agentdown "$_ad" --arg idfp "$C_IDFP" --arg idver "$C_IDVER" \
+    --arg idph "$_ph" --arg sdig "$C_SDIG" --arg sver "$(ha_settings_version)" --arg tasks "$C_TDIG" --arg upd "$(ha_upd)" \
+    --arg hold "$_hold" --arg version "$VERSION" --arg hb "$_hb" --arg paired "$(ha_paired && echo yes || echo no)" --arg t "$(now)" \
+    --arg wan "$(cat /sys/class/net/eth0/carrier 2>/dev/null || echo 0)" --arg prev "$(cat "$RUN/role-prev" 2>/dev/null)" \
+    --arg fresh "$([ -f "$VAR/fresh" ] && echo yes || echo no)" \
+    '{node:$node, role:$role, prev:$prev, fresh:$fresh, since:$since, check:$check, rs:$rs, vip:$vip, wan:$wan, agent:$agent, agentdown:$agentdown, idfp:$idfp, idver:$idver, idph:$idph, sdig:$sdig, sver:$sver, tasks:$tasks, upd:$upd, hold:$hold, version:$version, hb:$hb, paired:$paired, t:$t}' \
+    | atomic "$RUN/state.json" 0640 esetlog-peer
+}
+
+# --- sending to the other node --------------------------------------------------------------------------------
+push(){ # push settings|identity|tasks [--changed]
+  ha_enabled || die "this appliance is not part of an HA pair"
+  ha_paired || die "not paired yet"
+  _f=$(mktemp); trap 'rm -f "$_f"' EXIT
+  case "$1" in
+    settings)
+      if [ "${2:-}" = --changed ]; then ha_settings_touch; fi
+      { ha_settings_dump; printf '__VERSION\t%s\n' "$(ha_settings_version)"; printf '__FROM\t%s\n' "$HA_MODE"
+        printf '__FRESH\t%s\n' "$([ -f "$VAR/fresh" ] && echo yes || echo no)"; } > "$_f" ;;
+    identity)
+      ha_identity_placeholder && die "this node holds no certificate of the pair yet"
+      # first line: the version of the certificate on this node; then the files
+      { ha_identity_version; tar -C /etc/esetlog -cf - tls/server.crt tls/server.key tls/ca.pem | base64 -w0; } > "$_f" || die "cannot pack the certificate" ;;
+    tasks) ha_receiver_cat /var/lib/esetlog-tasks/learned > "$_f" || : ;;
+    *) die "push settings|identity|tasks" ;;
+  esac
+  # the answer ends with its result: OK ... or ERROR ... (what the other node printed while applying comes first)
+  _a=$(ha_request "$1" "$_f")
+  printf '%s\n' "$_a"
+  case "$(printf '%s\n' "$_a" | tail -n 1)" in OK*) return 0 ;; esac
+  return 1
+}
+
+# --- requests of the other node (inbox) -----------------------------------------------------------------------
+merge_tasks(){ # add the other node's learned task types to ours (the last line of a name wins). The receiver owns
+  # the directory: read its file with the receiver's rights, build the new one in root's directory, move it there
+  _L=/var/lib/esetlog-tasks/learned; mkdir -p /var/lib/esetlog-tasks
+  grep -E '^[^"]+"[^"]+"' "$1" > "$1.ok" 2>/dev/null || :
+  [ -s "$1.ok" ] || { rm -f "$1.ok"; echo "OK nothing to merge"; return 0; }
+  _n=$(mktemp /var/lib/esetlog/.learned.XXXXXX) || { rm -f "$1.ok"; echo "ERROR no temporary file"; return 0; }
+  { ha_receiver_cat "$_L"; cat "$1.ok"; } | awk -F'"' 'NF >= 2 && $1 != "" && $2 != "" {if (!($1 in last)) order[++n] = $1; last[$1] = $0} END {for (i = 1; i <= n; i++) print last[order[i]]}' > "$_n" &&
+    chown esetlog:esetlog "$_n" && chmod 0640 "$_n" && mv -fT "$_n" "$_L" || rm -f "$_n"
+  rm -f "$1.ok"
+  echo "OK $(ha_receiver_cat "$_L" | wc -l) task types known"
+}
+handle(){ # handle <verb> <file>: prints the answer
+  case "$1" in
+    ping|hello) echo "OK node $ME" ;;
+    settings)
+      _o=$(HA_FROM_PEER=1 /usr/local/sbin/esetlog ha-apply-settings "$2" 2>&1 | tail -n 20); printf '%s\n' "$_o"
+      # remember what was applied, so that publish() does not take it for a change by hand (with equal versions,
+      # applying does not move the version)
+      case "$_o" in *"OK settings applied"*) ( . /etc/esetlog/config 2>/dev/null; ha_settings_digest ) > "$RUN/settings.applied" 2>/dev/null ;; esac ;;
+    identity)
+      _d=$(mktemp -d); _v=$(head -n 1 "$2" | tr -cd '0-9')
+      tail -n +2 "$2" | base64 -d 2>/dev/null | tar -C "$_d" -xf - tls/server.crt tls/server.key tls/ca.pem 2>/dev/null \
+        && HA_FROM_PEER=1 /usr/local/sbin/esetlog ha-apply-identity "$_d/tls" "${_v:-0}" 2>&1 | tail -n 10 || echo "ERROR the certificate bundle is damaged"
+      rm -rf "$_d" ;;
+    tasks) merge_tasks "$2" ;;
+    switchover) touch "$RUN/takeover-planned"; echo "OK node $ME takes over" ;;
+    update-start)
+      if [ "$(ha_role)" = MASTER ]; then echo "ERROR node $ME is the active node"
+      elif systemctl -q is-active esetlog-update.service; then echo "OK the update is already running"
+      else touch "$RUN/update-requested"; systemctl start --no-block esetlog-update.service && echo "OK update started on node $ME"; fi ;;
+    # an upgrade package: checked with this node's own release key before it is kept
+    upgrade-stage) /usr/local/sbin/esetlog-upgrade stage "$2" 2>&1 | tail -n 1 ;;
+    upgrade-start)
+      if systemctl -q is-active esetlog-update.service; then echo "OK the update window is already running"
+      else systemctl start --no-block esetlog-update.service && echo "OK update window started on node $ME"; fi ;;
+    *) echo "ERROR unknown request" ;;
+  esac
+}
+process_inbox(){
+  for _f in "$VAR"/inbox/*; do
+    [ -f "$_f" ] || continue
+    _n=${_f##*/}
+    case "$_n" in *.part) [ -n "$(find "$_f" -mmin +5 2>/dev/null)" ] && rm -f "$_f"; continue ;; esac
+    _id=${_n%%.*}; _v=${_n#*.}
+    case "$_id" in *[!0-9-]*|'') rm -f "$_f"; continue ;; esac
+    case "$_v" in ping|hello|settings|identity|tasks|switchover|update-start|upgrade-stage|upgrade-start) ;; *) rm -f "$_f"; continue ;; esac
+    _w="$VAR/work.$_id"; mv -f "$_f" "$_w" 2>/dev/null || continue
+    handle "$_v" "$_w" 2>&1 | head -c 4000 | atomic "$VAR/outbox/$_id.resp" 0640 esetlog-peer
+    rm -f "$_w"
+  done
+  find "$VAR/outbox" -type f -mmin +5 -delete 2>/dev/null || true
+}
+
+# --- the pair -----------------------------------------------------------------------------------------------
+P_ROLE=""; P_SDIG=""; P_SVER=0; P_IDFP=""; P_IDVER=0; P_IDPH=""; P_TASKS=""; P_UPD=""; P_CHECK=""; P_PREV=""; P_VIP=""; P_FRESH=no
+peer_state_ok(){ # peer_state_ok <json>: an object with a node name and plain values only (peer_fields evals them)
+  printf '%s' "$1" | jq -e 'type == "object" and (.node | type == "string") and all(.[]; type == "string" or type == "number" or type == "boolean" or type == "null")' >/dev/null 2>&1
+}
+peer_fields(){
+  eval "$(jq -r '@sh "P_ROLE=\(.role // "" | tostring) P_SDIG=\(.sdig // "" | tostring) P_SVER=\(.sver // "0" | tostring) P_IDFP=\(.idfp // "" | tostring) P_IDVER=\(.idver // "0" | tostring) P_IDPH=\(.idph // "" | tostring) P_TASKS=\(.tasks // "" | tostring) P_UPD=\(.upd // "" | tostring) P_CHECK=\(.check // "" | tostring) P_VIP=\(.vip // "" | tostring) P_FRESH=\(.fresh // "no" | tostring)"' "$RUN/peer.json" 2>/dev/null)"
+  case "$P_SVER" in *[!0-9]*|'') P_SVER=0 ;; esac; case "$P_IDVER" in *[!0-9]*|'') P_IDVER=0 ;; esac
+}
+BOTH=0; BOTH_REP=0; NONE=0; NONE_REP=0; SDIFF=0; SDIFF_REP=0; IDIFF=0; IDIFF_REP=0; PUSH_S=0; PUSH_I=0; PUSH_T=0; UNREACH_REP=0; PREFER_DAY=""
+send(){ # send settings|identity|tasks in the background, so the daemon keeps answering the other node (two nodes
+  # sending to each other at once would wait for each other until the channel gives up). One send per kind at a
+  # time (the lock holds for 90 s, longer than a request may take); a failure is logged once per answer, so a
+  # refusal by the other node shows without repeating every minute
+  _lk="$RUN/send-$1.lock"
+  if [ -f "$_lk" ] && [ $(( $(now) - $(stat -c %Y "$_lk" 2>/dev/null || echo 0) )) -lt 90 ]; then return 0; fi
+  touch "$_lk"
+  ( (
+    _a=$( ( push "$1" ) 2>&1 | tail -n 1 ); _l=$(cat "$RUN/send-$1.err" 2>/dev/null)
+    case "$_a" in OK*) rm -f "$RUN/send-$1.err" ;;
+      *) if [ "$_a" != "$_l" ]; then ha_log "sending the $1 to node $OT did not work: ${_a:-no answer}"; printf '%s' "$_a" > "$RUN/send-$1.err"; fi ;; esac
+    rm -f "$_lk"
+  ) >/dev/null 2>&1 & )
+}
+reconcile(){
+  peer_fields; _t=$(now); _r=$(ha_role)
+  # both nodes MASTER and both holding the shared address: node B gives way for 5 minutes (its check fails meanwhile)
+  if [ "$_r" = MASTER ] && [ "$P_ROLE" = MASTER ] && [ "$P_VIP" = yes ] && ha_has_vip; then
+    [ "$BOTH" -gt 0 ] || BOTH=$_t
+    if [ $(( _t - BOTH )) -ge 6 ] && [ "$BOTH_REP" = 0 ]; then
+      ha_log "BOTH NODES ACTIVE: nodes A and B both hold the shared address $(ha_vip_ip) (VRRP between the LAN addresses does not get through); node B gives way"; BOTH_REP=1; fi
+    [ "${HA_MODE:-}" = b ] && echo $(( _t + 300 )) > "$VAR/yield-until"
+  else
+    [ "$BOTH_REP" = 1 ] && ha_log "one active node again"; BOTH=0; BOTH_REP=0
+  fi
+  # the other node gave the shared address up after both were active: announce it at once (gratuitous ARP), or the
+  # WAN side keeps sending to the other node until the next refresh (60 s)
+  if [ "$_r" = MASTER ] && [ "$P_ROLE" != MASTER ] && [ "$P_PREV" = MASTER ] && command -v arping >/dev/null 2>&1; then
+    ( arping -q -U -c 3 -w 3 -I eth0 "$(ha_vip_ip)" >/dev/null 2>&1 & )
+  fi
+  P_PREV=$P_ROLE
+  # no active node although both answer and both are eligible
+  if [ "$_r" != MASTER ] && [ "$P_ROLE" != MASTER ] && [ "$P_CHECK" = ok ] && [ ! -s "$RUN/check-reason" ]; then
+    [ "$NONE" -gt 0 ] || NONE=$_t
+    if [ $(( _t - NONE )) -ge 20 ] && [ "$NONE_REP" = 0 ]; then ha_log "NO ACTIVE NODE: neither node holds the shared address $(ha_vip_ip) (keepalived: systemctl status keepalived)"; NONE_REP=1; fi
+  else NONE=0; NONE_REP=0; fi
+  # whose state wins: a node that kept running over a fresh one (installed from scratch), between two of a kind the
+  # newer change (node A on a tie); a placeholder certificate never wins
+  _rk_me=2; [ -f "$VAR/fresh" ] && _rk_me=1; _rk_pe=2; [ "$P_FRESH" = yes ] && _rk_pe=1
+  _rk_mi=$_rk_me; ha_identity_placeholder && _rk_mi=0; _rk_pi=$_rk_pe; [ "$P_IDPH" = yes ] && _rk_pi=0
+  # a fresh node holding what the other node holds is part of the pair from now on
+  if [ "$_rk_me" = 1 ] && [ "$P_IDPH" != yes ] && [ "$P_IDFP" = "$C_IDFP" ] && [ "$P_SDIG" = "$C_SDIG" ] && ! ha_identity_placeholder; then
+    rm -f "$VAR/fresh"; ha_log "node $ME holds the certificate and the settings of the pair"
+  fi
+  # shared settings: sent by the node whose state wins
+  if [ "$P_SDIG" != "$C_SDIG" ]; then
+    _v=$(ha_settings_version)
+    if [ "$_rk_me" -gt "$_rk_pe" ] || { [ "$_rk_me" = "$_rk_pe" ] && { [ "$_v" -gt "$P_SVER" ] || { [ "$_v" = "$P_SVER" ] && [ "${HA_MODE:-}" = a ]; }; }; }; then
+      if [ $(( _t - PUSH_S )) -ge 60 ]; then PUSH_S=$_t; send settings; fi
+    fi
+    [ "$SDIFF" -gt 0 ] || SDIFF=$_t
+    if [ $(( _t - SDIFF )) -ge 600 ] && [ "$SDIFF_REP" = 0 ]; then ha_log "SETTINGS DIFFER between the nodes for 10 minutes (esetlog ha status; esetlog ha sync sends this node's settings)"; SDIFF_REP=1; fi
+  else [ "$SDIFF_REP" = 1 ] && ha_log "settings of both nodes the same again"; SDIFF=0; SDIFF_REP=0; fi
+  # server certificate: sent by the node whose state wins (never by a placeholder)
+  if [ "$P_IDFP" != "$C_IDFP" ]; then
+    if [ "$_rk_mi" -gt 0 ] && { [ "$_rk_mi" -gt "$_rk_pi" ] || { [ "$_rk_mi" = "$_rk_pi" ] && { [ "$C_IDVER" -gt "$P_IDVER" ] || { [ "$C_IDVER" = "$P_IDVER" ] && [ "${HA_MODE:-}" = a ]; }; }; }; }; then
+      if [ $(( _t - PUSH_I )) -ge 60 ]; then PUSH_I=$_t; send identity; fi
+    fi
+    [ "$IDIFF" -gt 0 ] || IDIFF=$_t
+    if [ $(( _t - IDIFF )) -ge 600 ] && [ "$IDIFF_REP" = 0 ]; then ha_log "CERTIFICATE DIFFERS between the nodes for 10 minutes (esetlog ha status; esetlog ha sync)"; IDIFF_REP=1; fi
+  else [ "$IDIFF_REP" = 1 ] && ha_log "certificate of both nodes the same again"; IDIFF=0; IDIFF_REP=0; fi
+  # client task types: the active node learns them (only it gets the audit log); sent every 10 minutes when new
+  if [ "$_r" = MASTER ] && [ "$P_TASKS" != "$C_TDIG" ] && [ $(( _t - PUSH_T )) -ge 600 ]; then PUSH_T=$_t; send tasks; fi
+  # a preferred node (HA_PREFER) gets the role back once both nodes have been updated today
+  _d=$(date +%F)
+  if [ -n "${HA_PREFER:-}" ] && [ "$HA_PREFER" != "${HA_MODE:-}" ] && [ "$_r" = MASTER ] && [ "$P_ROLE" = BACKUP ] && [ "$P_CHECK" = ok ] && [ "$PREFER_DAY" != "$_d" ]; then
+    case "$(ha_upd)" in "done-ok $_d "*)
+      case "$P_UPD" in "done-ok $_d "*)
+        PREFER_DAY=$_d; "$0" switchover --reason "the preferred node $(printf '%s' "$HA_PREFER" | tr 'ab' 'AB') takes the role back after the updates" >/dev/null 2>&1 || true ;;
+      esac ;;
+    esac
+  fi
+}
+update_verify(){ # after a restart of the update window: the node must come back healthy within 15 minutes
+  [ -f "$VAR/update-verify" ] || return 0
+  _s=$(stat -c %Y "$VAR/update-verify"); _r=$(ha_role)
+  # judge only after the restart: the system must have booted after the marker (written a few seconds before it)
+  _b=$(awk '/^btime /{print $2}' /proc/stat 2>/dev/null); case "$_b" in ''|*[!0-9]*) _b=0 ;; esac
+  if [ "$_b" -le "$_s" ]; then
+    if [ $(( $(now) - _s )) -ge 900 ]; then
+      rm -f "$VAR/update-verify"; ha_upd_set failed "no restart"
+      ha_log "UPDATE STOPPED: node $ME did not restart within 15 minutes of its update; the other node does not update today"
+    fi
+    return 0
+  fi
+  # an appliance upgrade is judged by esetlog-upgrade within 10 minutes of the start: its verdict comes first
+  if [ -s /var/lib/esetlog/upgrade/verify ] && [ $(( $(now) - _s )) -lt 900 ]; then return 0; fi
+  if check && [ "$(agent_status)" = connected ] && { [ "$_r" = BACKUP ] || [ "$_r" = MASTER ]; }; then
+    rm -f "$VAR/update-verify"; ha_upd_set done-ok "after restart"
+    ha_log "update of node $ME finished: restarted and healthy (role $(ha_role_word "$_r"))"
+  elif [ $(( $(now) - _s )) -ge 900 ]; then
+    rm -f "$VAR/update-verify"; ha_upd_set failed "not healthy after restart: $(cat "$RUN/check-reason" 2>/dev/null || echo "agent $(agent_status)")"
+    ha_log "UPDATE STOPPED: node $ME is not healthy 15 minutes after the update restart ($(cat "$RUN/check-reason" 2>/dev/null || echo "Wazuh agent $(agent_status)")); the other node does not update today"
+  fi
+}
+daemon(){
+  ha_enabled || { echo "not an HA node (HA_MODE empty)"; exit 0; }
+  prepare_dirs
+  # WAN resolvers still waiting from a change made while this node held the shared address: apply at runtime now
+  # shellcheck disable=SC2046
+  [ ! -s "$VAR/eth0-dns" ] || resolvectl dns eth0 $(cat "$VAR/eth0-dns") >/dev/null 2>&1 || true
+  while :; do
+    # ... and write them to the file and networkd once this node holds no shared address
+    if [ -s "$VAR/eth0-dns" ] && ! ha_has_vip; then
+      # shellcheck disable=SC2046
+      if ha_eth0_dns_file $(cat "$VAR/eth0-dns"); then rm -f "$VAR/eth0-dns"; ha_log "resolvers of the WAN interface written to its configuration (they waited while this node held the shared address)"; fi
+    fi
+    publish 2>/dev/null
+    if ha_paired; then
+      _o=$(ha_peer_state)
+      if [ -n "$_o" ] && peer_state_ok "$_o"; then
+        printf '%s\n' "$_o" | atomic "$RUN/peer.json" 0640 root
+        if [ "$UNREACH_REP" = 1 ]; then ha_log "node $OT answers on the channel again"; UNREACH_REP=0; fi
+        reconcile 2>/dev/null
+      else
+        _a=$(ha_peer_age)
+        if [ "$_a" -ge 30 ] && [ "$UNREACH_REP" = 0 ]; then
+          if [ "$_a" -ge 999999 ]; then ha_log "PEER UNREACHABLE: node $OT ($HA_PEER) does not answer on the channel (port $(ha_port))"
+          else ha_log "PEER UNREACHABLE: node $OT ($HA_PEER) has not answered on the channel for $_a s"; fi
+          UNREACH_REP=1
+        fi
+      fi
+    fi
+    process_inbox
+    update_verify
+    sleep 2
+  done
+}
+
+# --- pairing --------------------------------------------------------------------------------------------------
+psk(){ # the TLS key of the pairing: PBKDF2 of the pairing password (the password stays on this machine)
+  printf '%s\n' "$HA_PAIR_PASSWORD" | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -S 657365746c676861 -P -pass stdin 2>/dev/null | sed -n 's/^key=//p'; }
+hello_payload(){
+  printf 'node=%s\nlan=%s\nwan=%s\nport=%s\nversion=%s\nhost=%s\nclient=%s\n' "$HA_MODE" "${LAN_ADDR%/*}" "${WAN_ADDR%/*}" "$(ha_port)" "$VERSION" \
+    "$(cut -d' ' -f1,2 "$ETC/ssh_host_ed25519_key.pub")" "$(cut -d' ' -f1,2 "$ETC/peer_ed25519.pub")"; }
+fetch_hello(){ # print the other node's payload (the body of its answer); nothing when the TLS handshake fails (other
+  # password). The connection stays open after the request until the server has sent the file and closed it
+  printf 'GET /hello HTTP/1.0\r\n\r\n' | timeout 15 openssl s_client -quiet -connect "$HA_PEER:$(ha_pair_port)" -psk "$PSK" -psk_identity esetlog-ha \
+    -tls1_2 -cipher PSK-AES256-GCM-SHA384 2>/dev/null | tr -d '\r' | sed '1,/^$/d'
+}
+pv(){ printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }
+install_peer(){ # install_peer <payload>
+  _n=$(pv "$1" node); _l=$(pv "$1" lan); _w=$(pv "$1" wan); _p=$(pv "$1" port); _v=$(pv "$1" version); _h=$(pv "$1" host); _c=$(pv "$1" client)
+  [ "$_n" = "$(ha_other)" ] || { ha_log "pairing: the answer from $HA_PEER names node '$_n', expected $(ha_other)"; return 1; }
+  [ "$_l" = "$HA_PEER" ] || { ha_log "pairing: node $OT reports LAN address $_l, configured $HA_PEER"; return 1; }
+  [ "$_p" = "$(ha_port)" ] || { ha_log "pairing: node $OT uses channel port $_p, this node $(ha_port)"; return 1; }
+  printf '%s\n' "$_w" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+  printf '%s\n' "$_h" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]{60,80}=*$' || return 1
+  printf '%s\n' "$_c" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]{60,80}=*$' || return 1
+  printf 'restrict,command="/usr/local/sbin/esetlog-peer",from="%s" %s esetlog-ha-%s\n' "$HA_PEER" "$_c" "$_n" | atomic "$AK" 0644 root
+  printf '[%s]:%s %s\n' "$HA_PEER" "$(ha_port)" "$_h" | atomic "$ETC/known_hosts" 0644 root
+  printf "PEER_NODE='%s'\nPEER_LAN='%s'\nPEER_WAN='%s'\nPEER_VERSION='%s'\n" "$_n" "$_l" "$_w" "$_v" | atomic "$ETC/peer.env" 0644 root
+  touch "$VAR/keys-exchanged"
+  ha_log "pairing: channel keys exchanged with node $OT ($HA_PEER, version $_v)"
+}
+pair(){
+  ha_enabled || exit 0
+  ha_paired && { echo "already paired"; exit 0; }
+  [ -n "${HA_PAIR_PASSWORD:-}" ] || { ha_log "pairing: no pairing password in the configuration (esetlog ha pair asks for it)"; exit 1; }
+  keys; prepare_dirs
+  PSK=$(psk); [ ${#PSK} -eq 64 ] || die "cannot derive the pairing key"
+  W="$RUN/pair-www"; rm -rf "$W"; mkdir -p "$W"; chmod 0700 "$W"
+  hello_payload > "$W/hello"
+  echo "waiting for node $OT at $HA_PEER (pairing port $(ha_pair_port))" > "$RUN/pair-status"
+  ha_log "pairing: waiting for node $OT at $HA_PEER (pairing port $(ha_pair_port), same pairing password on both nodes)"
+  SPID=""
+  serve(){ ( cd "$W" && exec openssl s_server -quiet -WWW -accept "${LAN_ADDR%/*}:$(ha_pair_port)" -nocert -psk "$PSK" -psk_identity esetlog-ha \
+             -tls1_2 -cipher PSK-AES256-GCM-SHA384 -no_ticket >/dev/null 2>&1 ) & SPID=$!; }
+  trap '[ -z "$SPID" ] || kill "$SPID" 2>/dev/null; rm -rf "$W"' EXIT
+  trap 'exit 0' INT TERM
+  serve; _tries=0
+  while :; do
+    if [ ! -f "$VAR/keys-exchanged" ]; then
+      _p=$(fetch_hello)
+      if [ -n "$_p" ]; then install_peer "$_p" || true
+      else _tries=$((_tries + 1)); [ $((_tries % 60)) -eq 0 ] && ha_log "pairing: still no answer from node $OT at $HA_PEER:$(ha_pair_port) (is it installed, is the pairing password the same?)"; fi
+    fi
+    if [ -f "$VAR/keys-exchanged" ] && _s=$(ha_peer_state) && [ "$(printf '%s' "$_s" | jq -r '.node' 2>/dev/null)" = "$(ha_other)" ]; then
+      touch "$VAR/paired"; rm -f "$RUN/pair-status"
+      sed -i "s/^HA_PAIR_PASSWORD=.*/HA_PAIR_PASSWORD=''/" /etc/esetlog/config
+      ha_log "PAIRED: node $ME and node $OT ($HA_PEER) form the HA pair; the pairing password is removed from the configuration"
+      ha_request hello >/dev/null 2>&1 || true
+      exit 0
+    fi
+    kill -0 "$SPID" 2>/dev/null || serve
+    sleep 5
+  done
+}
+unpair(){
+  rm -f "$VAR/paired" "$VAR/keys-exchanged" "$ETC/peer.env" "$RUN/peer.json"
+  : > "$AK"; : > "$ETC/known_hosts"
+  ha_log "unpaired: the keys of node $OT are removed (esetlog ha pair pairs again)"
+}
+
+# --- planned switchover and hold -------------------------------------------------------------------------------
+switchover(){ # switchover [--force] [--reason <text>]
+  _force=no; _why="requested by the administrator"
+  while [ $# -gt 0 ]; do case "$1" in --force) _force=yes ;; --reason) shift; _why="${1:-}" ;; esac; shift; done
+  [ "$(ha_role)" = MASTER ] || die "node $ME is not the active node (role $(ha_role_word "$(ha_role)"))"
+  _s=$(ha_peer_state) || _s=""
+  _pr=$(printf '%s' "$_s" | jq -r '.role // empty' 2>/dev/null); _pc=$(printf '%s' "$_s" | jq -r '.check // empty' 2>/dev/null)
+  if [ "$_force" = no ] && { [ "$_pr" != BACKUP ] || [ "$_pc" != ok ]; }; then
+    die "node $OT is not ready to take over (role: ${_pr:-no answer}, health: ${_pc:-?}); --force hands over anyway"; fi
+  _a=$(ha_request switchover); case "$_a" in OK*) ;; *) [ "$_force" = yes ] || die "node $OT did not accept the switchover: $_a" ;; esac
+  ha_log "planned switchover: node $ME hands the shared address $(ha_vip_ip) to node $OT ($_why)"
+  touch "$RUN/switchover-out"
+  systemctl stop keepalived
+  _n=0; _ok=no
+  while [ "$_n" -lt 15 ]; do
+    sleep 1; _n=$((_n + 1))
+    [ "$(ha_peer_state | jq -r '.role // empty' 2>/dev/null)" = MASTER ] && { _ok=yes; break; }
+  done
+  systemctl start keepalived
+  if [ "$_ok" = yes ]; then echo "node $OT holds the shared address now; node $ME is standby"; return 0; fi
+  ha_log "SWITCHOVER FAILED: node $OT did not take the shared address within 15 s; node $ME takes it back"
+  rm -f "$RUN/switchover-out"; return 1
+}
+hold(){
+  case "${1:-}" in
+    on) # switchover in a subshell, as its checks exit; set the hold only once the address is handed over
+        if [ "$(ha_role)" = MASTER ]; then
+          ( switchover --reason "node $ME held as standby for maintenance" ) || die "switchover failed: hold not set"; fi
+        touch "$VAR/hold"
+        ha_log "node $ME held as standby (maintenance) until: esetlog ha hold off"; echo "node $ME stays standby until: esetlog ha hold off" ;;
+    off) rm -f "$VAR/hold"; ha_log "node $ME eligible again (hold ended)"; echo "node $ME is eligible again" ;;
+    *) die "usage: esetlog ha hold on|off" ;;
+  esac
+}
+
+status(){
+  ha_enabled || { echo "single appliance (no HA pair)"; return 0; }
+  echo "node $ME of an HA pair; node $OT at ${HA_PEER:-?}, shared address ${HA_VIP:-?} on eth0, channel port $(ha_port)"
+  if ! ha_paired; then echo "NOT PAIRED: $(cat "$RUN/pair-status" 2>/dev/null || echo "esetlog-ha-pair.service: systemctl status esetlog-ha-pair")"; fi
+  _r=$(ha_role); _s=$(ha_role_since)
+  echo "role: $(ha_role_show "$_r")${_s:+ since $(date -d "@$_s" '+%F %T' 2>/dev/null)}; shared address on this node: $(ha_has_vip && echo yes || echo no); keepalived: $(systemctl is-active keepalived 2>/dev/null)"
+  if check; then echo "health check: passed (eligible for the shared address)"; else echo "health check: FAILED: $(cat "$RUN/check-reason" 2>/dev/null)"; fi
+  [ ! -f "$VAR/hold" ] || echo "HELD as standby (esetlog ha hold off)"
+  if ha_paired; then
+    if ha_peer_fresh 15; then
+      echo "node $OT: role $(ha_role_show "$(ha_peer role)"), health $(ha_peer check), Wazuh agent $(ha_peer agent), version $(ha_peer version), last contact $(ha_peer_age) s ago"
+    else echo "node $OT: NO ANSWER on the channel for $(ha_peer_age) s"; fi
+    echo "settings: this node $(ha_settings_digest) (version $(ha_settings_version)), node $OT $(ha_peer sdig) (version $(ha_peer sver))"
+    echo "certificate: this node $(ha_identity_fp)$(ha_identity_placeholder && echo ' (placeholder)'), node $OT $(ha_peer idfp)"
+    echo "updates: this node $(ha_upd | cut -d' ' -f1-2,4- | sed 's/^$/none yet/'); node $OT $(ha_peer upd | cut -d' ' -f1-2,4- | sed 's/^$/none yet/')"
+  fi
+  echo "last events of the pair ($ESETLOG_HA_LOG):"; tail -n 5 "$ESETLOG_HA_LOG" 2>/dev/null | sed 's/^/  /'
+}
+
+case "${1:-}" in
+  daemon) daemon ;;
+  check) check ;;
+  notify) shift; notify "$@" ;;
+  # from keepalived's unit (ExecStartPre, ExecStopPost): end a role keepalived did not report as ended
+  stopped) case "$(ha_role)" in STOP|UNKNOWN) ;; *) notify INSTANCE esetlog STOP 0 ;; esac ;;
+  pair) pair ;;
+  unpair) unpair ;;
+  keys) keys ;;
+  render) render ;;
+  placeholder) placeholder ;;
+  setup) shift; setup "$@" ;;
+  push) shift; push "$@" ;;
+  switchover) shift; switchover "$@" ;;
+  hold) shift; hold "$@" ;;
+  status) status ;;
+  log) tail -n "${2:-30}" "$ESETLOG_HA_LOG" 2>/dev/null ;;
+  *) echo "usage: esetlog-ha daemon|pair|check|notify|stopped|switchover|hold|push|render|setup|keys|placeholder|unpair|status|log"; exit 1 ;;
+esac

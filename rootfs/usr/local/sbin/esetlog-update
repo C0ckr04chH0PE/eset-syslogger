@@ -1,0 +1,204 @@
+#!/bin/sh
+# esetlog-update - daily OS update window (docs/OPERATIONS.md, "Updates")
+# Renders the mirror lists, allows the resolved mirrors in the firewall for 2 h (esetlog-open-mirrors, also pins them
+# in /etc/hosts) and runs apt-get update and dist-upgrade; every apt warning is a failure, so a blocked mirror never
+# passes as "no new packages" (wazuh-agent is held with apt-mark hold). Restarts when the kernel, libc, OpenSSL,
+# rsyslog, nftables or systemd changed (AUTO_REBOOT=yes), except during an outage pause (reading paused while the
+# manager is unreachable, or the receiver's output still pinned while reading resumes); a restart that waits stays
+# in /run/esetlog/reboot-due for the next window, and esetlog doctor and the banner show it.
+# A staged appliance upgrade (esetlog upgrade <package>) goes in first, also when the OS update fails, and always
+# restarts (also with AUTO_REBOOT=no); esetlog-upgrade checks the appliance afterwards and rolls back if unhealthy.
+# HA pair: the standby node updates first, so one node always holds the shared address. The active node hands the
+# address over first when its update restarts the receiver or the machine, and does not update when the standby node
+# did not come back healthy (docs/HA.md, "Updates"). A new kernel gets ESET's kernel modules built and signed before
+# the restart (esetlog-edr kernel).
+set -u
+export DEBIAN_FRONTEND=noninteractive
+. /etc/esetlog/config 2>/dev/null || true
+. /usr/local/lib/esetlog/outage.sh
+. /usr/local/lib/esetlog/ha.sh
+MIRRORS="${APT_MIRRORS:-deb.debian.org security.debian.org}"
+LOG="/var/log/esetlog/update.log"
+log(){ printf '%s %s\n' "$(date -Iseconds)" "$*" | tee -a "$LOG" | logger -t esetlog-update; }
+# one window at a time: a second one would close the mirrors of the first when it ends
+mkdir -p /run/esetlog; exec 9> /run/esetlog/update.lock
+flock -n 9 || { log "an update window is already running"; exit 0; }
+T="$(mktemp -d)"; trap 'rm -rf "$T"; /usr/local/sbin/esetlog-open-mirrors --close' EXIT
+DUE=/run/esetlog/reboot-due
+CHANGED=""; NEED_REBOOT=0
+# a staged upgrade of the appliance (esetlog-upgrade)
+UPG=""; UPGRADED=""
+if /usr/local/sbin/esetlog-upgrade pending 2>/dev/null; then UPG=$(cat /var/lib/esetlog/upgrade/staged.version); fi
+
+open_mirrors(){
+  /usr/local/sbin/esetlog-render >/dev/null 2>&1 || log "warning: esetlog-render failed (apt mirror lists may be stale)"
+  # shellcheck disable=SC2086
+  /usr/local/sbin/esetlog-open-mirrors 2 $MIRRORS >>"$LOG" 2>&1 || { log "ERROR: cannot resolve the mirror names (DNS blocked?)"; return 1; }
+}
+apt_index(){ # apt-get update; every warning counts as a failure
+  if apt-get -q -o APT::Update::Error-Mode=any update > "$T/update.out" 2>&1 && ! grep -qE '^(W|E):' "$T/update.out"; then cat "$T/update.out" >> "$LOG"; return 0; fi
+  cat "$T/update.out" >> "$LOG"; log "ERROR: apt-get update failed or reported warnings (mirror unreachable or blocked? details in $LOG)"; return 1
+}
+run_update(){ # dist-upgrade; sets CHANGED and NEED_REBOOT
+  dpkg-query -W -f '${Package} ${Version}\n' | sort > "$T/before"
+  if ! apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade >>"$LOG" 2>&1; then
+    log "ERROR: apt-get dist-upgrade failed (details in $LOG)"; return 1; fi
+  apt-get -y -q autoremove --purge >>"$LOG" 2>&1; apt-get clean
+  dpkg-query -W -f '${Package} ${Version}\n' | sort > "$T/after"
+  CHANGED="$(grep -vxF -f "$T/before" "$T/after" | awk '{print $1}' | tr '\n' ' ')"
+  if [ -n "$CHANGED" ]; then log "updated: $CHANGED"; else log "no new packages"; fi
+  # libssl is OpenSSL; wazuh-agent changes here only when its hold was lifted by hand
+  printf '%s' "$CHANGED" | tr ' ' '\n' | grep -qE '^(linux-image-|libc6|libssl|rsyslog|nftables|systemd|wazuh-agent)' && NEED_REBOOT=1
+  [ -f /run/reboot-required ] && NEED_REBOOT=1
+  # ESET's kernel modules for a new kernel, built and signed before the restart
+  if printf '%s' "$CHANGED" | grep -q 'linux-image-' && [ -x /usr/local/sbin/esetlog-edr ]; then /usr/local/sbin/esetlog-edr kernel >>"$LOG" 2>&1 || log "warning: ESET's kernel modules for the new kernel: see $LOG"; fi
+  # noted until the machine restarts (/run is emptied then): a restart that an earlier window deferred, or left to
+  # the administrator, is still due in this one
+  if [ "$NEED_REBOOT" = 1 ] && [ ! -f "$DUE" ]; then mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; fi
+  return 0
+}
+apply_upgrade(){ # the staged upgrade of the appliance; a restart is due after it
+  [ -n "$UPG" ] || return 0
+  log "installing the appliance upgrade to version $UPG"
+  /usr/local/sbin/esetlog-upgrade apply >>"$LOG" 2>&1 || { log "ERROR: the upgrade to version $UPG failed and was undone (esetlog upgrade status)"; return 1; }
+  UPGRADED=$UPG; NEED_REBOOT=1
+  [ -f "$DUE" ] || { mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; }
+}
+reboot_or_defer(){ # reboot_or_defer [ha]: the restart a window owes, or why it waits
+  [ -f "$DUE" ] || return 0
+  if outage_in_progress && [ -z "$UPGRADED" ]; then
+    log "reboot deferred: an outage pause is in progress (the agent has no manager, or reading is still catching up); it is retried in the next window"
+  elif [ "${AUTO_REBOOT:-yes}" = "yes" ] || [ -n "$UPGRADED" ]; then
+    [ "${1:-}" = ha ] && { touch "$ESETLOG_HA_VAR/update-verify"; ha_upd_set rebooting; }
+    if [ -n "$UPGRADED" ]; then log "rebooting: the appliance was upgraded to version $UPGRADED"
+    else log "rebooting: a restart is due since $(cat "$DUE") (critical packages updated, or a package asked for it)"; fi
+    sync; sleep 5; systemctl reboot; exit 0
+  else
+    log "reboot required since $(cat "$DUE") (AUTO_REBOOT=no): restart the appliance at a time of your choice (sudo systemctl reboot)"
+  fi
+}
+single(){ # one appliance (or a node of a pair whose other node does not answer: no restart, no upgrade then)
+  log "start: mirrors=$MIRRORS${UPG:+, appliance upgrade to $UPG}"
+  rc=0
+  if [ "${1:-}" = alone ]; then
+    [ -z "$UPG" ] || log "the appliance upgrade to $UPG waits until the other node of the pair answers"
+  else apply_upgrade || rc=1; fi
+  if open_mirrors && apt_index; then run_update || rc=1; else rc=1; fi
+  if [ "$rc" = 0 ] || [ -n "$UPGRADED" ]; then
+    if [ "${1:-}" = alone ] && [ -f "$DUE" ]; then
+      log "reboot deferred: this node of the HA pair holds the shared address and the other node does not answer; it is retried in the next window"
+    else reboot_or_defer; fi
+  fi
+  log "end rc=$rc"; exit $rc
+}
+
+# --- HA pair --------------------------------------------------------------------------------------------------
+today=$(date +%F)
+standby_window(){
+  # a staged appliance upgrade only in the window the active node starts (esetlog-ha marks its request): the daily
+  # timer of this node alone would leave the pair on two versions
+  if [ -f "$ESETLOG_HA_RUN/update-requested" ]; then rm -f "$ESETLOG_HA_RUN/update-requested"
+  elif [ -n "$UPG" ]; then log "HA pair: the staged upgrade to $UPG waits for the window the active node starts"; UPG=""; fi
+  case "$(ha_upd)" in
+    "running $today "*|"rebooting $today "*) log "HA pair: this node's update of today is running"; exit 0 ;;
+    "done-ok $today "*) [ -n "$UPG" ] || { log "HA pair: this node's update of today is done"; exit 0; } ;;
+  esac
+  if ! ha_peer_fresh 15 || [ "$(ha_peer role)" != MASTER ]; then
+    log "HA pair: no update on this standby node now: node $(ha_other | tr 'ab' 'AB') is not the active node or does not answer (role: $(ha_peer role))"
+    ha_upd_set skipped "the active node was not ready"; exit 0
+  fi
+  log "HA pair: standby node $(printf '%s' "$HA_MODE" | tr 'ab' 'AB') updates first (mirrors=$MIRRORS${UPG:+, appliance upgrade to $UPG})"
+  ha_upd_set running
+  apply_upgrade || { ha_upd_set failed "upgrade"; log "UPDATE STOPPED: the appliance upgrade of the standby node failed (esetlog upgrade status)"; exit 1; }
+  if ! { open_mirrors && apt_index && run_update; }; then
+    [ -n "$UPGRADED" ] || { ha_upd_set failed "apt"; log "UPDATE STOPPED: the update of the standby node failed (details in $LOG)"; exit 1; }
+    log "HA pair: the OS update failed (details in $LOG); the appliance upgrade is installed and restarts the node"
+  fi
+  if [ -f "$DUE" ] && { [ "${AUTO_REBOOT:-yes}" = yes ] || [ -n "$UPGRADED" ]; }; then reboot_or_defer ha; fi
+  ha_upd_set done-ok "${CHANGED:+updated}"; log "HA pair: standby node updated without a restart"; exit 0
+}
+upgrade_active(){ # the active node of a pair with a staged upgrade: the standby node upgrades first
+  other=$(ha_other | tr 'ab' 'AB')
+  ha_peer_fresh 15 || { log "HA pair: node $other does not answer: the upgrade to $UPG waits until it does"; exit 1; }
+  t0=$(date +%s)
+  a=$(ha_request update-start 2>&1 | head -n 1); log "HA pair: asked node $other to upgrade to $UPG first: $a"
+  n=0; u=""
+  while [ "$n" -lt 240 ]; do                      # at most an hour (15 s steps); only a result after the request counts
+    u=$(ha_peer upd); ut=$(printf '%s' "$u" | cut -d' ' -f3); case "$ut" in ''|*[!0-9]*) ut=0 ;; esac
+    if [ "$ut" -ge "$t0" ]; then case "$u" in done-ok*|failed*|skipped*) break ;; esac; fi
+    sleep 15; n=$((n + 1))
+  done
+  case "$u" in
+    done-ok*)
+      if [ "$(ha_peer version)" != "$UPG" ]; then
+        ha_upd_set skipped "the other node does not run $UPG"; /usr/local/sbin/esetlog-upgrade unstage "node $other does not run it"
+        log "UPDATE STOPPED: node $other is healthy but runs version $(ha_peer version), not $UPG; this node does not upgrade"; exit 1; fi
+      log "HA pair: node $other runs version $UPG and is healthy" ;;
+    failed*) ha_upd_set skipped "the other node failed"; /usr/local/sbin/esetlog-upgrade unstage "the upgrade of node $other failed"; log "UPDATE STOPPED: the upgrade of node $other failed ($(printf '%s' "$u" | cut -d' ' -f4-)); this node does not upgrade"; exit 1 ;;
+    *) ha_upd_set skipped "no result from the other node"; /usr/local/sbin/esetlog-upgrade unstage "no result of node $other"; log "UPDATE STOPPED: no result of node $other's upgrade within an hour; this node does not upgrade"; exit 1 ;;
+  esac
+  log "HA pair: the upgrade to $UPG restarts this node: handing the shared address to node $other first"
+  if ! /usr/local/sbin/esetlog-ha switchover --reason "update window: node $other runs version $UPG, this node upgrades now" >>"$LOG" 2>&1; then
+    ha_upd_set failed "switchover"; log "UPDATE STOPPED: node $other did not take over the shared address; this node does not upgrade"; exit 1; fi
+  ha_upd_set running
+  apply_upgrade || { ha_upd_set failed "upgrade"; log "UPDATE STOPPED: the upgrade of this node failed and was undone; node $other runs $UPG"; exit 1; }
+  if open_mirrors && apt_index; then run_update || log "HA pair: the OS update failed (details in $LOG)"; fi
+  reboot_or_defer ha
+  ha_upd_set done-ok "upgraded"; exit 0
+}
+active_window(){
+  case "$(ha_upd)" in "done-ok $today "*) [ -n "$UPG" ] || { log "HA pair: this node's update of today is done"; exit 0; } ;; esac
+  [ -z "$UPG" ] || upgrade_active
+  other=$(ha_other | tr 'ab' 'AB')
+  # the other node updates first; it is asked to start now (its own window may come later). A "skipped" counts only
+  # after the request: one from earlier today must not end the wait at once
+  t0=0
+  case "$(ha_peer upd)" in
+    "done-ok $today "*|"failed $today "*) ;;
+    "running $today "*|"rebooting $today "*) log "HA pair: node $other is updating" ;;
+    *)
+      if ! ha_peer_fresh 15; then log "HA pair: node $other does not answer: this node updates alone and does not restart"; single alone; fi
+      t0=$(date +%s); a=$(ha_request update-start 2>&1 | head -n 1); log "HA pair: asked node $other to update first: $a" ;;
+  esac
+  n=0
+  while [ "$n" -lt 240 ]; do                      # at most an hour (15 s steps)
+    u=$(ha_peer upd); ut=$(printf '%s' "$u" | cut -d' ' -f3); case "$ut" in ''|*[!0-9]*) ut=0 ;; esac
+    case "$u" in "done-ok $today "*|"failed $today "*) break ;; "skipped $today "*) [ "$ut" -lt "$t0" ] || break ;; esac
+    sleep 15; n=$((n + 1))
+  done
+  case "$(ha_peer upd)" in
+    "done-ok $today "*) log "HA pair: node $other is updated and healthy" ;;
+    "failed $today "*) ha_upd_set skipped "the other node failed"; log "UPDATE STOPPED: node $other did not come back healthy after its update ($(ha_peer upd | cut -d' ' -f4-)); this node does not update today"; exit 1 ;;
+    *) ha_upd_set skipped "no result from the other node"; log "UPDATE STOPPED: no result of node $other's update within an hour; this node does not update today"; exit 1 ;;
+  esac
+  open_mirrors && apt_index || { ha_upd_set failed "apt"; exit 1; }
+  pending=$(apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade 2>/dev/null | awk '/^Inst /{print $2}' | tr '\n' ' ')
+  crit=$(printf '%s' "$pending" | tr ' ' '\n' | grep -E "$ESETLOG_HA_CRITICAL" | tr '\n' ' ')
+  # a restart owed from before (deferred by an earlier window, or asked for by a package) is made in this window too
+  if [ -f /run/reboot-required ] && [ ! -f "$DUE" ]; then mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; fi
+  owed=no; if [ -f "$DUE" ] && [ "${AUTO_REBOOT:-yes}" = yes ]; then owed=yes; fi
+  if [ -z "$crit" ] && [ "$owed" = no ]; then
+    if [ -z "$pending" ]; then ha_upd_set done-ok "nothing to install"; log "HA pair: nothing to install on this node"; exit 0; fi
+    log "HA pair: installing on the active node (no restart of the receiver or the machine): $pending"
+    ha_upd_set running; run_update || { ha_upd_set failed "apt"; exit 1; }
+    if [ ! -f "$DUE" ] || [ "${AUTO_REBOOT:-yes}" != yes ]; then ha_upd_set done-ok updated; exit 0; fi
+    # a package of the update asked for a restart (/run/reboot-required): hand over first, then restart
+    pending=""; why="a package of the update asks for a restart"
+  elif [ -n "$crit" ]; then why="the update restarts the receiver or the machine ($crit)"
+  else why="a restart is due since $(cat "$DUE")"; fi
+  log "HA pair: $why: handing the shared address to node $other first"
+  if ! /usr/local/sbin/esetlog-ha switchover --reason "update window: node $other is updated, this node updates now" >>"$LOG" 2>&1; then
+    ha_upd_set failed "switchover"; log "UPDATE STOPPED: node $other did not take over the shared address; this node does not update today"; exit 1; fi
+  ha_upd_set running
+  if [ -n "$pending" ]; then run_update || { ha_upd_set failed "apt"; exit 1; }; fi
+  if [ -f "$DUE" ] && [ "${AUTO_REBOOT:-yes}" = yes ]; then reboot_or_defer ha; fi
+  ha_upd_set done-ok "${CHANGED:+updated}"; exit 0
+}
+
+if ha_enabled && ha_paired; then
+  case "$(ha_role)" in
+    MASTER) active_window ;;
+    *) standby_window ;;
+  esac
+fi
+single

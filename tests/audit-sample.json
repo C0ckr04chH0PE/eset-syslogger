@@ -1,0 +1,1 @@
+{"event_type":"Audit_Event","ipv4":"192.0.2.10","hostname":"ESET-CONSOLE","source_uuid":"00000000-0000-4000-8000-000000000004","tenant_uuid":"00000000-0000-4000-8000-000000000005","occured":"01-Jan-2026 12:00:00","severity":"Warning","domain":"Native user","action":"Login attempt","target":"test.operator","detail":"Authentication failed","result":"Failure"}

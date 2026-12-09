@@ -1,0 +1,81 @@
+#!/bin/sh
+# esetlog-render - renders from /etc/esetlog/config:
+#   /etc/nftables.conf                  firewall, from its template; syntax-checked before it replaces the old file
+#   /etc/apt/mirrors                    apt mirror lists, so that apt uses exactly the configured mirror
+#   rsyslog.service.d/50-sources.conf   the peers the receiver may talk to (applied at its next start)
+#   /etc/esetlog/rsyslog-tenant.conf    optional ESET tenant filter of the receiver
+#   esetlog-ha render                   on an HA node: keepalived and the channel's sshd configuration
+set -eu
+. /etc/esetlog/config
+TPL=/etc/esetlog/nftables.nft.tpl; OUT=/etc/nftables.conf
+join(){ printf '%s' "$1" | tr ' ' '\n' | grep -v '^$' | paste -sd, - ; }
+# the ESET cloud services that send to this appliance: ESET PROTECT (ESET_SYSLOG_SOURCES) and ESET Cloud Office
+# Security (ECOS_SOURCES); at least one of them is configured
+CLOUD=$(printf '%s %s' "${ESET_SYSLOG_SOURCES:-}" "${ECOS_SOURCES:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
+# node B of an HA pair takes the ESET settings from node A once the two have paired: until then it has none
+if [ -z "$CLOUD" ] && ! { [ "${HA_MODE:-}" = b ] && [ ! -f /var/lib/esetlog/ha/paired ]; }; then
+  echo "no ESET source addresses configured (ESET_SYSLOG_SOURCES, ECOS_SOURCES)" >&2; exit 1; fi
+ESET=$(join "$CLOUD ${TEST_SOURCES:-}"); DNS=$(join "${DNS_SERVERS:?}"); MGR=$(join "${WAZUH_MANAGER:?}")
+if [ -n "$ESET" ]; then ESETEL="elements = { $ESET }"; else ESETEL=""; fi
+if [ -n "${NTP_SERVERS:-}" ]; then NTP="elements = { $(join "$NTP_SERVERS") }"; else NTP=""; fi
+if [ -n "${SSH_ALLOWED_FROM:-}" ]; then                       # key optional: password login until a key is added
+  SSHEL="elements = { $(join "$SSH_ALLOWED_FROM") }"
+  SSHRULE='iifname $LAN ip saddr @ssh_src tcp dport 22 ct state new limit rate 10/minute counter accept comment "admin SSH from LAN"'
+else SSHEL=""; SSHRULE="# (SSH disabled)"; fi
+# HA pair: ESET reaches the shared address only (the active node holds it); the channel (HA_PORT), the pairing
+# (HA_PORT + 1) and VRRP with the other node's LAN address only
+DADDR=""; HAIN="# (no HA pair)"; HAOUT="# (no HA pair)"
+if [ -n "${HA_MODE:-}" ]; then
+  P1="${HA_PORT:-6515}"; P2=$(( ${HA_PORT:-6515} + 1 ))
+  DADDR="ip daddr ${HA_VIP%/*} "
+  HAIN="iifname \$LAN ip saddr ${HA_PEER:?} tcp dport { $P1, $P2 } ct state new counter accept comment \"HA pair: channel and pairing\"; iifname \$LAN ip saddr $HA_PEER ip protocol 112 accept comment \"HA pair: VRRP\""
+  HAOUT="oifname \$LAN ip daddr $HA_PEER tcp dport { $P1, $P2 } meta skuid \"root\" counter accept comment \"HA pair: channel and pairing\"; oifname \$LAN ip daddr $HA_PEER ip protocol 112 accept comment \"HA pair: VRRP\""
+fi
+# ESET's own products on the appliance (esetlog edr-install): only to the addresses the local resolver found for
+# ESET's names (set eset_out); the resolver forwards to the configured resolvers as its own user
+DNSU='"root", "systemd-resolve"'; EDROUT="# (no ESET products on the appliance)"
+if [ "${EDR_EGRESS:-no}" = yes ]; then
+  DNSU='"root", "systemd-resolve", "dnsmasq"'
+  EDROUT="oifname \$WAN ip daddr @eset_out tcp dport { 80, 443, 444, 8093, 8883, 53535 } counter accept comment \"ESET products on the appliance\"; oifname \$WAN ip daddr @eset_out udp dport 53535 counter accept comment \"ESET LiveGrid\""
+fi
+sed -e "s|elements = { @@ESET_SYSLOG_SOURCES@@ }|$ESETEL|" -e "s|@@DNS_SERVERS@@|$DNS|" -e "s|@@WAZUH_MANAGER@@|$MGR|" \
+    -e "s|@@NTP_ELEMENTS@@|$NTP|" \
+    -e "s|@@SSH_ELEMENTS@@|$SSHEL|" -e "s|@@SSH_RULE@@|$SSHRULE|" \
+    -e "s|@@ESET_DADDR@@|$DADDR|" -e "s|@@HA_IN@@|$HAIN|" -e "s|@@HA_OUT@@|$HAOUT|" \
+    -e "s|@@DNS_USERS@@|$DNSU|g" -e "s|@@EDR_OUT@@|$EDROUT|" "$TPL" > "$OUT.new"
+nft -c -f "$OUT.new" || { rm -f "$OUT.new"; exit 1; }       # syntax check before replacing
+mv "$OUT.new" "$OUT"; chmod 0600 "$OUT"
+
+# apt: the configured mirror (first name) and the security mirror (second name), as the first start used them
+. /usr/local/lib/esetlog/regions.env
+# shellcheck disable=SC2086
+set -- ${APT_MIRRORS:-deb.debian.org security.debian.org}
+main="$1"; sec="${2:-security.debian.org}"
+mkdir -p /etc/apt/mirrors
+printf '%s/debian\n' "$(apt_mirror_url "$main")" > /etc/apt/mirrors/debian.list
+printf '%s/debian-security\n' "$(apt_mirror_url "$sec")" > /etc/apt/mirrors/debian-security.list
+
+# rsyslog: the only peers of the receiver are the ESET sources and the test sources (next to the firewall)
+mkdir -p /etc/systemd/system/rsyslog.service.d
+printf '# rendered by esetlog-render: ESET and test sources\n[Service]\nIPAddressAllow=127.0.0.1 %s\n' \
+  "$(printf '%s %s' "$CLOUD" "${TEST_SOURCES:-}" | tr -s ' ' | sed 's/ $//')" > /etc/systemd/system/rsyslog.service.d/50-sources.conf
+
+# rsyslog: optional ESET PROTECT tenant filter. A message passes when a pinned tenant is the HOSTNAME of its syslog
+# envelope ($.envten) or the tenant the receiver found for it ($.ten: the tenant_uuid of a JSON event; with an
+# envelope that names none, the tenant field of a CEF or LEEF message); everything else is rejected. Messages from
+# the ESET Cloud Office Security addresses pass: they name no ESET PROTECT tenant (the envelope names the ECOS host).
+# Several tenants may be pinned (separated by spaces): a console with several companies sends the endpoints' events
+# under their company's tenant and its own audit log under the tenant above them.
+TEN=/etc/esetlog/rsyslog-tenant.conf
+if [ -n "${ESET_TENANT_ID:-}" ]; then
+  cond=""; for t in $ESET_TENANT_ID; do cond="$cond and \$.envten != \"$t\" and \$.ten != \"$t\""; done
+  for a in ${ECOS_SOURCES:-}; do cond="$cond and \$fromhost-ip != \"$a\""; done
+  printf '# rendered by esetlog-render: only these ESET PROTECT tenants are accepted: %s\nif %s then {\n  action(type="omfile" file="/var/log/esetlog/eset-rejected.log" template="eset_rejected" fileOwner="esetlog" fileGroup="esetlog" fileCreateMode="0640")\n  stop\n}\n' "$ESET_TENANT_ID" "${cond# and }" > "$TEN.new"
+else
+  printf '# rendered by esetlog-render: no ESET tenant pinned (esetlog set-tenant <id>)\n' > "$TEN.new"
+fi
+chown root:esetlog "$TEN.new" 2>/dev/null || true; chmod 0640 "$TEN.new"; mv "$TEN.new" "$TEN"
+systemctl daemon-reload 2>/dev/null || true
+# HA pair: keepalived and the channel follow the configuration (the shared address, the other node, the port)
+if [ -n "${HA_MODE:-}" ] && [ -x /usr/local/sbin/esetlog-ha ]; then /usr/local/sbin/esetlog-ha render; fi
+echo "rendered: firewall (ESET+test sources: $ESET; Wazuh: $MGR), apt mirrors ($main, $sec), receiver peers, tenant filter (${ESET_TENANT_ID:-none})"

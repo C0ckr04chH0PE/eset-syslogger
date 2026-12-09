@@ -1,0 +1,965 @@
+#!/bin/bash
+# esetlog-install - installer wizard of the eset-syslogger appliance, run from the live installer ISO
+#
+# Interactive (whiptail) or unattended (answers file, docs/INSTALLER.md, "Unattended installation"). Writes the
+# verified appliance image to the chosen disk, puts configuration, TLS material and cloud-init seed on its root
+# filesystem, then reboots into the first boot (which installs packages, hardens and trims itself).
+# Security (docs/INSTALLER.md, "Hardening of the installer itself"): no network services and no addresses in the
+# live system; image and payload are checksum-verified before use; the CA key is plaintext only in RAM (tmpfs) and
+# stored on the target encrypted with a passphrase; secrets never go to the log or the answers file.
+set -u
+export LC_ALL=C.UTF-8 TERM="${TERM:-linux}"
+VERSION="$(cat /usr/local/lib/esetlog/VERSION 2>/dev/null || echo unknown)"
+MEDIUM="${ESETLOG_MEDIUM:-/run/live/medium}"
+APPLIANCE_DIR="$MEDIUM/appliance"
+LIB=/usr/local/lib/esetlog
+LOG=/tmp/esetlog-install.log
+ANSWERS="${ESETLOG_ANSWERS:-}"
+TITLE="eset-syslogger installer $VERSION"
+# shellcheck source=/dev/null
+. "$LIB/regions.env"
+# shellcheck source=/dev/null
+. "$LIB/pki.sh"
+
+SERIAL=""; if [[ -z "${ESETLOG_NO_SERIAL:-}" && -c /dev/ttyS0 ]] && echo > /dev/ttyS0 2>/dev/null; then SERIAL=/dev/ttyS0; fi   # progress copy on the serial console (no secrets are logged)
+log(){ printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; [[ -n "$SERIAL" ]] && printf 'installer: %s\n' "$*" > "$SERIAL" 2>/dev/null; return 0; }
+# keys pressed while the installer was busy (e.g. the integrity check) must not answer the next question
+flush_input(){ local _k; while read -r -s -t 0.05 -n 1 _k < /dev/tty 2>/dev/null; do :; done; }
+# top line of every dialog: position in the wizard and keys; the second button is Back, or Exit at the first question
+BACKTITLE="$TITLE"; CANCEL="Back"
+wt(){ flush_input; whiptail --backtitle "$BACKTITLE" "$@"; }
+die(){ log "FATAL: $*"
+  if [[ -n "$ANSWERS" ]]; then echo "FATAL: $*"; echo "--- last log lines ($LOG):"; tail -n 8 "$LOG"; echo "Unattended installation stopped. Fix the cause and restart the machine."; sleep 3600
+  else wt --title "$TITLE" --msgbox "Error:\n\n$*\n\nDetails: $LOG\n\n$(tail -n 5 "$LOG")" 18 74; fi; exit 1; }
+msg(){ [[ -n "$ANSWERS" ]] && { printf '%b\n' "$*"; return; }; wt --title "$TITLE" --msgbox "$*" 18 74; }
+busy(){ # shown while a long step runs; as high as its text (whiptail shows height - 6 lines of it)
+  [[ -n "$ANSWERS" ]] && { printf '%b\n' "$*"; return; }
+  local h; h=$(( $(printf '%b\n' "$*" | fold -s -w 66 | wc -l) + 6 )); (( h < 8 )) && h=8
+  wt --title "$TITLE" --infobox "$*" "$h" 70
+}
+# text_box <text> <width> [min height]: sets BOX_H so a msgbox or yesno shows the whole text (wrapped as whiptail
+# wraps it), at most the screen height; a longer text gets SCROLL=(--scrolltext)
+BOX_H=24; SCROLL=()
+text_box(){ local lines rows; lines=$(printf '%b\n' "$1" | fold -s -w $(( $2 - 4 )) | wc -l); rows=$(tput lines 2>/dev/null || echo 25); (( rows < 25 )) && rows=25
+  BOX_H=$(( lines + 7 )); if (( BOX_H < ${3:-0} )); then BOX_H=$3; fi
+  SCROLL=(); if (( BOX_H > rows - 1 )); then BOX_H=$(( rows - 1 )); SCROLL=(--scrolltext); fi; return 0; }
+# dialog helpers return 1 on Cancel or Esc: the wizard goes back one step
+ask(){ # ask VAR "prompt" "default"
+  local var="$1" prompt="$2" def="${3:-}" val
+  if [[ -n "$ANSWERS" ]]; then val="${!var:-$def}"; printf -v "$var" '%s' "$val"; return 0; fi
+  local h; h=$(( $(printf '%b\n' "$prompt" | fold -s -w 68 | wc -l) + 9 )); (( h < 12 )) && h=12   # fit the prompt
+  val=$(wt --title "$TITLE" --cancel-button "$CANCEL" --inputbox "$prompt" "$h" 74 "$def" 3>&1 1>&2 2>&3) || return 1
+  val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"   # spaces around the value are ignored
+  printf -v "$var" '%s' "$val"
+}
+ask_secret(){ # ask_secret VAR "prompt" minlen
+  local var="$1" prompt="$2" min="${3:-12}" a b
+  while :; do
+    if [[ -n "$ANSWERS" && -n "${!var:-}" ]]; then a="${!var}"; else
+      [[ -z "$ANSWERS" ]] || die "$var is required in the answers file (minimum $min characters)"
+      a=$(wt --title "$TITLE" --cancel-button "$CANCEL" --passwordbox "$prompt\n(minimum $min characters)" 12 74 3>&1 1>&2 2>&3) || return 1
+      b=$(wt --title "$TITLE" --cancel-button "$CANCEL" --passwordbox "Repeat to confirm" 10 74 3>&1 1>&2 2>&3) || return 1
+      [[ "$a" == "$b" ]] || { wt --title "$TITLE" --msgbox "The entries do not match. Try again." 8 60; continue; }
+    fi
+    [[ ${#a} -ge $min ]] && break
+    [[ -n "$ANSWERS" ]] && die "$var is shorter than $min characters"
+    wt --title "$TITLE" --msgbox "Too short (minimum $min characters). Try again." 8 60
+  done
+  printf -v "$var" '%s' "$a"
+}
+yesno(){ [[ -n "$ANSWERS" ]] && return 0; wt --title "$TITLE" --yesno "$1" 14 74; }   # 0 = Yes, 1 = No, 255 = Esc
+yesno_defno(){ [[ -n "$ANSWERS" ]] && return 0; wt --title "$TITLE" --defaultno --yesno "$1" 14 74; }   # Enter = No
+menu(){ # menu VAR "prompt" tag1 desc1 tag2 desc2 ... (the current value of VAR is preselected)
+  local var="$1" prompt="$2"; shift 2
+  if [[ -n "$ANSWERS" ]]; then [[ -n "${!var:-}" ]] || die "$var is required in the answers file"; return 0; fi
+  local val defitem=(); [[ -n "${!var:-}" ]] && defitem=(--default-item "${!var}")
+  # whiptail does not wrap menu rows: the box fits the longest row (within the screen), longer rows are truncated
+  local -a items=("$@"); local k tagw=0 descw=0 cols width maxd
+  for ((k = 0; k < ${#items[@]}; k += 2)); do (( ${#items[k]} > tagw )) && tagw=${#items[k]}; (( ${#items[k+1]} > descw )) && descw=${#items[k+1]}; done
+  cols=$(tput cols 2>/dev/null || echo 80); (( cols < 60 )) && cols=80
+  width=$(( tagw + descw + 12 )); (( width < 60 )) && width=60; (( width > 76 )) && width=76; (( width > cols - 2 )) && width=$(( cols - 2 ))
+  maxd=$(( width - tagw - 12 ))
+  for ((k = 1; k < ${#items[@]}; k += 2)); do (( ${#items[k]} > maxd )) && items[k]="${items[k]:0:maxd-1}~"; done
+  val=$(wt --title "$TITLE" --cancel-button "$CANCEL" "${defitem[@]}" --menu "$prompt" 20 "$width" 10 "${items[@]}" 3>&1 1>&2 2>&3) || return 1
+  printf -v "$var" '%s' "$val"
+}
+valid_ip(){ [[ "$1" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$ ]]; }   # no leading zeros, octets 0-255
+valid_cidr(){ [[ "$1" =~ ^([0-9.]+)/([0-9]{1,2})$ ]] || return 1; local a="${BASH_REMATCH[1]}" p="${BASH_REMATCH[2]}"; valid_ip "$a" && (( p >= 8 && p <= 30 )); }
+# host names: lower-case labels, at most 253 characters, the last label not all digits (a mistyped IPv4)
+valid_name(){ [[ ${#1} -le 253 && "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$ && ! "${1##*.}" =~ ^[0-9]+$ ]]; }
+valid_years_ca(){ [[ "$1" =~ ^(5|10|15)$ ]]; }
+valid_years_cert(){ [[ "$1" =~ ^(1|2|3)$ ]]; }
+valid_tag(){ [[ "$1" =~ ^[a-z0-9_]+$ ]]; }                 # region and mirror keys become part of variable names
+ip2int(){ local IFS=.; set -- $1; echo $(( ($1 << 24) | ($2 << 16) | ($3 << 8) | $4 )); }
+int2ip(){ echo "$(( ($1 >> 24) & 255 )).$(( ($1 >> 16) & 255 )).$(( ($1 >> 8) & 255 )).$(( $1 & 255 ))"; }
+netmask(){ echo $(( (0xFFFFFFFF << (32 - $1)) & 0xFFFFFFFF )); }                                  # netmask <prefixlen>
+net_of(){ local p="${1#*/}"; echo "$(int2ip $(( $(ip2int "${1%/*}") & $(netmask "$p") )))/$p"; }   # net_of <address/prefix>: network/prefix
+in_prefix(){ local m; m=$(netmask "${2#*/}"); (( ( $(ip2int "$1") & m ) == ( $(ip2int "${2%/*}") & m ) )); }   # in_prefix <ip> <address/prefix>
+in_subnet(){ # in_subnet <ip> <address/prefix>: inside the prefix and not the address itself
+  [[ "$1" != "${2%/*}" ]] && in_prefix "$1" "$2"; }
+host_ok(){ # host_ok <address/prefix>: neither the network nor the broadcast address of the prefix
+  local m h; m=$(netmask "${1#*/}"); h=$(( $(ip2int "${1%/*}") & ~m & 0xFFFFFFFF )); (( h != 0 && h != ( ~m & 0xFFFFFFFF ) )); }
+gw_ok(){ in_subnet "$1" "$2" && host_ok "$1/${2#*/}"; }                                            # gw_ok <ip> <address/prefix>: a gateway on that subnet
+nets_overlap(){ # nets_overlap <address/prefix> <address/prefix>: the two prefixes share addresses
+  local p1="${1#*/}" p2="${2#*/}" m; m=$(netmask $(( p1 < p2 ? p1 : p2 ))); (( ( $(ip2int "${1%/*}") & m ) == ( $(ip2int "${2%/*}") & m ) )); }
+off_lan(){ # off_lan "<addresses or networks>": those outside the LAN prefix (they need the LAN-side gateway)
+  local x out=""; for x in $1; do
+    if in_prefix "${x%/*}" "$LAN_ADDR" && { [[ "$x" != */* ]] || (( ${x#*/} >= ${LAN_ADDR#*/} )); }; then continue; fi; out+="$x "
+  done; echo "${out% }"; }
+valid_cidr_any(){ [[ "$1" =~ ^([0-9.]+)/([0-9]{1,2})$ ]] || return 1; local a="${BASH_REMATCH[1]}" p="${BASH_REMATCH[2]}"; valid_ip "$a" && (( p <= 32 )); }
+valid_ip_list(){ local d; for d in $1; do valid_ip "$d" || return 1; done; }                      # empty list is valid
+valid_ip_list_nonempty(){ [[ -n "${1// /}" ]] && valid_ip_list "$1"; }
+valid_net_list(){ [[ -n "${1// /}" ]] || return 1; local d; for d in $1; do valid_ip "$d" || valid_cidr_any "$d" || return 1; done; }
+valid_identity(){ valid_ip "$1" || valid_name "$1"; }
+valid_tz(){ [[ "$1" =~ ^[A-Za-z0-9_+/-]+$ ]] || return 1; [[ ! -d /usr/share/zoneinfo ]] || [[ -f "/usr/share/zoneinfo/$1" ]]; }
+valid_hour(){ [[ "$1" =~ ^([0-9]|1[0-9]|2[0-3])$ ]]; }
+valid_days(){ [[ "$1" =~ ^([7-9]|1[0-4])$ ]]; }          # retention: 7 to 14 days (sized for the small disk)
+valid_user(){ [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
+  case "$1" in root|esetlog|wazuh|ossec|debian|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|nobody|_apt|sshd|messagebus|systemd-network|systemd-resolve|systemd-timesync|tss|polkitd|_chrony|yes|no|on|off|true|false|null) return 1 ;; esac   # system accounts of the image and YAML keywords
+  # nor a group of the image: useradd would refuse it (USERGROUPS_ENAB) and nobody could log in
+  case "$1" in adm|tty|disk|kmem|dialout|fax|voice|cdrom|floppy|tape|sudo|audio|dip|operator|src|shadow|utmp|video|sasl|plugdev|staff|users|nogroup|systemd-journal|crontab|input|sgx|kvm|render|netdev|_ssh|sugroup) return 1 ;; esac
+  ! getent group "$1" >/dev/null 2>&1; }
+valid_agent_name(){ [[ "$1" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; }
+valid_pubkey(){ [[ "$1" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh.com)\ [A-Za-z0-9+/=]+ ]]; }
+valid_pubkey_or_empty(){ [[ -z "$1" ]] || valid_pubkey "$1"; }
+invalid(){ [[ -n "$ANSWERS" ]] && die "$1"; msg "$1"; return 0; }                                # unattended: fatal; interactive: message, the step repeats
+# step_ask VAR "prompt" "default" [validator "error text"]: 0 next, 1 back (Cancel/Esc), 2 repeat (invalid input)
+step_ask(){ local var="$1" prompt="$2" def="$3" vfn="${4:-}" err="${5:-}"
+  ask "$var" "$prompt" "$def" || return 1
+  if [[ -n "$vfn" ]] && ! "$vfn" "${!var}"; then invalid "$err"; return 2; fi; return 0; }
+
+# --- environment and media integrity -----------------------------------------------------------------
+[[ $EUID -eq 0 ]] || die "run as root"
+[[ -d "$APPLIANCE_DIR" ]] || die "installer medium not found at $MEDIUM (appliance/ missing)"
+# answers file: given explicitly, on the installer medium, or on an attached volume labelled ESETANS
+if [[ -z "$ANSWERS" && -f "$MEDIUM/answers.env" ]]; then ANSWERS="$MEDIUM/answers.env"; fi
+ANSWERS_DEV=""                                    # volume the answers came from (ejected at the end if it is a DVD)
+if [[ -z "$ANSWERS" ]]; then
+  dev=$(blkid -L ESETANS 2>/dev/null || true)
+  if [[ -n "$dev" ]]; then mkdir -p /mnt/answers; mount -o ro "$dev" /mnt/answers 2>/dev/null && [[ -f /mnt/answers/answers.env ]] && { cp /mnt/answers/answers.env /tmp/answers.env; chmod 0600 /tmp/answers.env; ANSWERS=/tmp/answers.env; ANSWERS_DEV="$dev"; }; umount /mnt/answers 2>/dev/null || true; fi
+fi
+log "installer $VERSION starting; answers=${ANSWERS:-none}"
+if [[ -n "$ANSWERS" ]]; then [[ -f "$ANSWERS" ]] || die "answers file $ANSWERS not found"; # shellcheck source=/dev/null
+  . "$ANSWERS"
+  if [[ -n "$SERIAL" ]]; then exec > >(tee -a "$SERIAL") 2>&1; fi   # unattended progress also on the serial console
+elif [[ -t 1 ]]; then exec 2>&1   # dialogs that return a value are drawn on stderr: keep both on the console
+fi
+# live firewall: loopback traffic only (the live system has no addresses either)
+nft -f - <<'NFT' >>"$LOG" 2>&1 || log "WARNING: the live firewall could not be loaded"
+flush ruleset
+table inet live {
+  chain in { type filter hook input priority 0; policy drop; iif "lo" accept; }
+  chain out { type filter hook output priority 0; policy drop; oif "lo" accept; }
+}
+NFT
+[[ -z "$ANSWERS" ]] && wt --title "$TITLE" --msgbox "This installer writes the eset-syslogger appliance to a disk of this virtual machine and configures it:\n\n  1. target disk (will be ERASED)\n  2. network: WAN (ESET) and LAN (Wazuh) interfaces, static addresses,\n     Wazuh server (one manager or the nodes of a cluster), DNS, NTP,\n     one appliance or a node of an HA pair\n  3. identity: host name or public IP ESET connects to, time zone\n  4. ESET services (ESET PROTECT, Cloud Office Security), test source,\n     Debian mirrors, update window, retention\n  5. Wazuh agent name and group, enrollment password\n  6. administrator account (console login with sudo; root stays locked)\n  7. administrative SSH (optional, LAN only, key or account password)\n  8. TLS certificate and root CA (validity, passphrase)\n\nNothing is written before the final confirmation. The live system has no network access." 24 76
+busy "Verifying the integrity of the installer medium (SHA-256 of the appliance image and payload)...\n\nA few seconds to a few minutes, depending on the virtual DVD. Please wait."
+log "verifying the installer medium"
+(cd "$APPLIANCE_DIR" && sha256sum -c --quiet SHA256SUMS) >>"$LOG" 2>&1 || die "integrity check of the installer medium FAILED (appliance/SHA256SUMS). Re-download the ISO."
+log "medium verified"
+IMG="$APPLIANCE_DIR/appliance.qcow2"; PAYLOAD="$APPLIANCE_DIR/rootfs.tar"
+[[ -f "$IMG" && -f "$PAYLOAD" ]] || die "appliance image or payload missing on the medium"
+
+# --- questions: one function per screen; Cancel/Esc goes back one step, invalid input repeats the step ------
+# return codes: 0 next, 1 back, 2 repeat, 3 not applicable (skipped in the current direction), 4 jump to $JUMP_TO
+MEDIUM_SRC=$(findmnt -n -o SOURCE "$MEDIUM" 2>/dev/null || true)
+MEDIUM_DEV=$(lsblk -no PKNAME "$MEDIUM_SRC" 2>/dev/null | head -n 1); [[ -n "$MEDIUM_DEV" ]] || MEDIUM_DEV="${MEDIUM_SRC#/dev/}"   # the whole device behind the medium (sr0, sdb, nvme0n1)
+[[ "${WAN_MODE:-static}" == static ]] || die "WAN_MODE=$WAN_MODE is not supported: both interfaces use static addresses (set WAN_ADDR and WAN_GW)"
+WAN_MODE="static"; TARGET_DISK="${TARGET_DISK:-}"; WAN_IF="${WAN_IF:-}"; LAN_IF="${LAN_IF:-}"; WAN_ADDR="${WAN_ADDR:-}"; WAN_GW="${WAN_GW:-}"
+WAN_MAC=""; LAN_MAC=""; LAN_ADDR="${LAN_ADDR:-}"; LAN_GW="${LAN_GW:-}"; WAZUH_MANAGER="${WAZUH_MANAGER:-}"
+# Wazuh server nodes: one manager, or the nodes of one cluster in the order the agent tries them; asked one address
+# per screen, or WAZUH_MANAGER in an answers file (separated by spaces or commas)
+MAX_NODES=5; NODE=(); NODE_IN=""; NODE_ERR=""
+read -r -a NODE <<<"${WAZUH_MANAGER//,/ }"
+# DNS and NTP: one address per screen (primary, secondary); an answers file may still give the lists
+DNS_SERVER1="${DNS_SERVER1:-}"; DNS_SERVER2="${DNS_SERVER2:-}"; NTP_SERVER1="${NTP_SERVER1:-}"; NTP_SERVER2="${NTP_SERVER2:-}"
+if [[ -n "${DNS_SERVERS:-}" ]]; then read -r _d1 _d2 _ <<<"$DNS_SERVERS"; DNS_SERVER1="${DNS_SERVER1:-$_d1}"; DNS_SERVER2="${DNS_SERVER2:-${_d2:-}}"; fi
+if [[ -n "${NTP_SERVERS:-}" ]]; then read -r _n1 _n2 _ <<<"$NTP_SERVERS"; NTP_SERVER1="${NTP_SERVER1:-$_n1}"; NTP_SERVER2="${NTP_SERVER2:-${_n2:-}}"; fi
+if [[ -z "$ANSWERS" ]]; then DNS_SERVER1="${DNS_SERVER1:-1.1.1.1}"; DNS_SERVER2="${DNS_SERVER2:-8.8.8.8}"; NTP_SERVER1="${NTP_SERVER1:-162.159.200.1}"; NTP_SERVER2="${NTP_SERVER2:-162.159.200.123}"; fi
+DNS_SERVERS=""; NTP_SERVERS=""
+FQDN="${FQDN:-}"; CERT_IP_SAN="${CERT_IP_SAN:-}"; TIMEZONE="${TIMEZONE:-UTC}"; IDENT_IP=0; HOST_SHORT=""; SEED_FQDN=""
+ESET_REGION="${ESET_REGION:-}"; ESET_SYSLOG_SOURCES="${ESET_SYSLOG_SOURCES:-}"; TEST_SOURCES="${TEST_SOURCES:-}"; DEBIAN_MIRROR="${DEBIAN_MIRROR:-}"; APT_MIRRORS=""
+ECOS_REGION="${ECOS_REGION:-}"; ECOS_SOURCES=""   # ESET Cloud Office Security: chosen by data center only
+UPDATE_HOUR="${UPDATE_HOUR:-4}"; RETENTION_DAYS="${RETENTION_DAYS:-7}"; WAZUH_AGENT_NAME="${WAZUH_AGENT_NAME:-}"; WAZUH_AGENT_GROUP="${WAZUH_AGENT_GROUP:-eset-syslogger}"
+WAZUH_ENROLL_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}"; SSH_ALLOWED_FROM="${SSH_ALLOWED_FROM:-}"; SSH_ADMIN_PUBKEY="${SSH_ADMIN_PUBKEY:-}"; SSH_PASSWORD_LOGIN=no   # the SSH key belongs to the administrator account
+CA_YEARS="${CA_YEARS:-10}"; CERT_YEARS="${CERT_YEARS:-2}"; CA_PASSPHRASE="${CA_PASSPHRASE:-}"   # the recommended validities are preselected
+ADMIN_USER="${ADMIN_USER:-admin}"; ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
+# answers file only (the wizard does not ask); the summary shows what applies
+EVENTS_MAX_MB="${EVENTS_MAX_MB:-4096}"; DISK_HIGHWATER="${DISK_HIGHWATER:-80}"; AUTO_REBOOT="${AUTO_REBOOT:-yes}"; ESET_TENANT_ID="${ESET_TENANT_ID:-}"
+# HA pair: single (empty), node a (keeps the certificate and settings of the pair) or node b (takes them from node a
+# at its first start); the other node's LAN address, the shared WAN address, the pairing password (same on both
+# nodes); port, VRRP router id and preferred node are answers-file options
+HA_MODE="${HA_MODE:-}"; [[ "$HA_MODE" == single ]] && HA_MODE=""; HA_PEER="${HA_PEER:-}"; HA_VIP="${HA_VIP:-}"; HA_PAIR_PASSWORD="${HA_PAIR_PASSWORD:-}"
+HA_PORT="${HA_PORT:-6515}"; HA_VRID="${HA_VRID:-65}"; HA_PREFER="${HA_PREFER:-}"
+is_b(){ [[ "$HA_MODE" == b ]]; }
+# ESET's products on the appliance (recommended, optional): installed at the first start from the link of a Linux
+# installer made in ESET PROTECT (EDR_INSTALL_LINK, used once and deleted), or later with "esetlog edr-install";
+# EDR_RECOMMEND=no: decided against, no reminder. With Secure Boot the first restart shows the MOK manager (a blue
+# screen), which asks for EDR_MOK_PASSWORD (used once and deleted)
+EDR_INSTALL_LINK="${EDR_INSTALL_LINK:-}"; EDR_RECOMMEND="${EDR_RECOMMEND:-yes}"; EDR_MOK_PASSWORD="${EDR_MOK_PASSWORD:-}"; EDR_CHOICE=""
+SECURE_BOOT=no
+if [[ -d /sys/firmware/efi ]]; then
+  mountpoint -q /sys/firmware/efi/efivars 2>/dev/null || mount -t efivarfs efivarfs /sys/firmware/efi/efivars >/dev/null 2>&1 || true
+  [[ "$(od -An -t u1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | awk '{print $NF}')" == 1 ]] && SECURE_BOOT=yes
+fi
+MEM_MB=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
+valid_eset_link(){ local re='^https://([A-Za-z0-9-]+[.])*(eset[.]com|eset[.]systems|e5[.]sk)(/[^[:space:]]*)?$'; (( ${#1} <= 600 )) && [[ "$1" =~ $re ]]; }
+size_gb=0; EXISTING=""; JUMP=""; JUMP_TO=0; SUMMARY=""
+
+# reboot and power-off use the direct syscall (systemctl --force --force, nothing stopped first: the live root is a
+# read-only squashfs, the target disk is unmounted and synced). An orderly shutdown would run systemd's shutdown
+# binary, a file of the medium that may just have been ejected: it fails with "Failed to execute shutdown binary" and
+# the machine hangs. sysrq is the last resort. --no-ask-password: the password agent is a program of the medium too.
+# The medium is ejected before the reboot unless it starts the appliance (UEFI without a boot entry for the disk).
+# On eject Hyper-V empties the drive; QEMU/KVM opens the tray and puts the medium back at the next reset, and a
+# medium first in the boot order then starts the appliance from its boot menu.
+eject_medium(){ local dev; dev=$(findmnt -n -o SOURCE "$MEDIUM" 2>/dev/null || true); [[ -n "$dev" && -b "$dev" ]] || return 0; log "ejecting $dev"; eject -m "$dev" >/dev/null 2>&1 || true; sleep 1; }   # -m: the live root stays mounted
+# an answers volume in its own virtual DVD drive holds passwords: always ejected, whatever happens to the medium
+eject_answers(){ [[ "$ANSWERS_DEV" == /dev/sr* && -b "$ANSWERS_DEV" ]] || return 0; log "ejecting the answers volume $ANSWERS_DEV"; eject "$ANSWERS_DEV" >/dev/null 2>&1 || true; }
+# UEFI: a firmware boot entry for the disk, first in the boot order, whatever order the hypervisor set. Without it a
+# VM that tries network boot before the disk (the Hyper-V default for a new VM) spends minutes on it at every start,
+# and the firmware watchdog can reset it before the disk is reached. BOOT_ENTRY=yes: entry in place and first;
+# otherwise the medium stays attached and its boot menu starts the appliance.
+BOOT_ENTRY=no; KEEP_MEDIUM=no
+register_boot_entry(){
+  [[ -d /sys/firmware/efi ]] || return 0
+  command -v efibootmgr >/dev/null 2>&1 || { log "boot entry: efibootmgr is not on the medium"; return 0; }
+  mountpoint -q /sys/firmware/efi/efivars 2>/dev/null || mount -t efivarfs efivarfs /sys/firmware/efi/efivars >>"$LOG" 2>&1 || true
+  local p esp="" num loader="" n first ours
+  for p in $(lsblk -ln -o NAME "/dev/$TARGET_DISK" | tail -n +2); do
+    [[ "$(blkid -o value -s TYPE "/dev/$p" 2>/dev/null)" == vfat ]] && { esp="$p"; break; }
+  done
+  [[ -n "$esp" ]] || { log "boot entry: no EFI system partition found on /dev/$TARGET_DISK"; return 0; }
+  num=$(cat "/sys/class/block/$esp/partition" 2>/dev/null) || true
+  mkdir -p /mnt/esp
+  if mount -o ro "/dev/$esp" /mnt/esp 2>>"$LOG"; then
+    if [[ -f /mnt/esp/EFI/debian/shimx64.efi ]]; then loader='\EFI\debian\shimx64.efi'
+    elif [[ -f /mnt/esp/EFI/debian/grubx64.efi ]]; then loader='\EFI\debian\grubx64.efi'
+    elif [[ -f /mnt/esp/EFI/BOOT/BOOTX64.EFI ]]; then loader='\EFI\BOOT\BOOTX64.EFI'; fi
+    umount /mnt/esp
+  fi
+  [[ -n "$num" && -n "$loader" ]] || { log "boot entry: no boot loader found on /dev/$esp"; return 0; }
+  # remove the entries of an earlier installation on this machine first
+  for n in $(efibootmgr 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\{0,1\}[[:space:]]\{1,\}eset-syslogger.*/\1/p'); do efibootmgr -q -b "$n" -B >>"$LOG" 2>&1 || true; done
+  efibootmgr -q -c -d "/dev/$TARGET_DISK" -p "$num" -L eset-syslogger -l "$loader" >>"$LOG" 2>&1 || { log "boot entry: the firmware did not accept it"; return 0; }
+  first=$(efibootmgr 2>/dev/null | sed -n 's/^BootOrder:[[:space:]]*\([0-9A-Fa-f]\{4\}\).*/\1/p')
+  ours=$(efibootmgr 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\{0,1\}[[:space:]]\{1,\}eset-syslogger.*/\1/p' | head -n 1)
+  if [[ -n "$ours" && "${first^^}" == "${ours^^}" ]]; then BOOT_ENTRY=yes; log "boot entry: Boot$ours ($loader on /dev/$esp) is first in the boot order"
+  else log "boot entry: created but not first in the boot order (first: ${first:-none}, entry: ${ours:-none})"; fi
+  efibootmgr >>"$LOG" 2>&1 || true
+}
+do_reboot(){ log "rebooting"; sync; eject_answers; [[ "$KEEP_MEDIUM" == yes ]] || eject_medium; sync; systemctl --no-ask-password --force --force reboot >/dev/null 2>&1 || { echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger; }; sleep 60; }
+do_poweroff(){ log "powering off"; sync; systemctl --no-ask-password --force --force poweroff >/dev/null 2>&1 || { echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; }; sleep 60; }
+s_exit_confirm(){
+  wt --title "$TITLE" --defaultno --yesno "Exit the installer and power off the machine?\n\nNothing has been written to the disk." 10 70 && { log "exit requested"; do_poweroff; exit 0; }
+  return 0
+}
+s_disk(){
+  local items=() line NAME SIZE MODEL TYPE TRAN RM rp
+  while IFS= read -r line; do
+    eval "$line"   # NAME= SIZE= MODEL= TYPE= TRAN= RM= (quoted key=value pairs from lsblk -P)
+    [[ "$TYPE" == disk && "$RM" == 0 && "$NAME" != "$MEDIUM_DEV" ]] || continue
+    items+=("$NAME" "$SIZE ${MODEL:-} ${TRAN:+($TRAN)}")
+  done < <(lsblk -dn -P -o NAME,SIZE,MODEL,TYPE,TRAN,RM 2>/dev/null)
+  [[ ${#items[@]} -gt 0 ]] || die "no target disk found (attach a non-removable virtual disk of at least 10 GB)"
+  menu TARGET_DISK "Target disk - ALL DATA ON IT WILL BE ERASED:" "${items[@]}" || return 1
+  [[ -b "/dev/$TARGET_DISK" ]] || { invalid "disk /dev/$TARGET_DISK does not exist"; TARGET_DISK=""; return 2; }
+  size_gb=$(( $(blockdev --getsize64 "/dev/$TARGET_DISK") / 1024 / 1024 / 1024 ))
+  (( size_gb >= 10 )) || { invalid "disk /dev/$TARGET_DISK is only ${size_gb} GB (minimum 10 GB)"; return 2; }
+  # an appliance already on this disk? (keeps an unattended install from looping when the medium stays attached)
+  EXISTING=""; rp=$(lsblk -ln -o NAME,FSTYPE "/dev/$TARGET_DISK" 2>/dev/null | awk '$2=="ext4"{print $1; exit}')
+  # noload: nothing is written to the disk before the final confirmation, not even a journal replay
+  if [[ -n "$rp" ]]; then mkdir -p /mnt/probe; if mount -o ro,noload "/dev/$rp" /mnt/probe 2>/dev/null; then [[ -f /mnt/probe/etc/esetlog/version ]] && EXISTING="$(cat /mnt/probe/etc/esetlog/version) ($(grep -E "^FQDN=['\"]" /mnt/probe/etc/esetlog/config 2>/dev/null | head -n 1 | sed "s/^FQDN=['\"]//; s/['\"]\$//"))"; umount /mnt/probe; fi; fi
+  if [[ -n "$EXISTING" ]]; then
+    if [[ -n "$ANSWERS" ]]; then
+      echo "An eset-syslogger appliance $EXISTING is already installed on /dev/$TARGET_DISK."
+      echo "Remove the installer medium (or change the boot order) and start the VM again. Powering off in 20 s."; log "already installed: $EXISTING"; sleep 20; do_poweroff; exit 0
+    fi
+    wt --title "$TITLE" --defaultno --yesno "An eset-syslogger appliance $EXISTING is already installed on /dev/$TARGET_DISK.\n\nReinstall and ERASE it?\n\nNo returns to the disk list; Cancel there exits the installer and powers the machine off (remove the installer medium to boot the installed appliance)." 14 74 || return 2
+  fi
+  return 0
+}
+s_nics(){
+  local n items=() items2=()
+  for n in "${NICS[@]}"; do set -- $n; items+=("$1" "$2 (${3:-unknown})"); done
+  menu WAN_IF "WAN/DMZ interface (ESET connects here; outbound DNS/NTP/updates):" "${items[@]}" || return 1
+  for n in "${NICS[@]}"; do set -- $n; [[ "$1" == "$WAN_IF" ]] && continue; items2+=("$1" "$2 (${3:-unknown})"); done
+  [[ "$LAN_IF" != "$WAN_IF" ]] || LAN_IF=""
+  menu LAN_IF "LAN interface (Wazuh manager, optional admin SSH):" "${items2[@]}" || return 2
+  [[ "$WAN_IF" != "$LAN_IF" ]] || { invalid "WAN and LAN must be different interfaces"; return 2; }
+  [[ -r "/sys/class/net/$WAN_IF/address" && -r "/sys/class/net/$LAN_IF/address" ]] || { invalid "interface $WAN_IF or $LAN_IF does not exist (found: $(nic_list)); an answers file can name an interface by its MAC address"; WAN_IF=""; LAN_IF=""; return 2; }
+  WAN_MAC=$(cat "/sys/class/net/$WAN_IF/address"); LAN_MAC=$(cat "/sys/class/net/$LAN_IF/address"); return 0
+}
+s_wan_addr(){
+  step_ask WAN_ADDR "WAN/DMZ interface $WAN_IF (MAC $WAN_MAC) - static address with prefix (e.g. 203.0.113.10/24):" "$WAN_ADDR" valid_cidr "Use the form address/prefix, e.g. 203.0.113.10/24 (prefix 8-30)." || return $?
+  host_ok "$WAN_ADDR" || { invalid "${WAN_ADDR%/*} is the network or broadcast address of $(net_of "$WAN_ADDR"): enter a host address."; return 2; }; return 0
+}
+s_wan_gw(){
+  step_ask WAN_GW "WAN default gateway (towards the internet and ESET):" "$WAN_GW" valid_ip "The gateway is not a valid IPv4 address." || return $?
+  gw_ok "$WAN_GW" "$WAN_ADDR" || { invalid "The gateway $WAN_GW must be another host address inside the WAN subnet $(net_of "$WAN_ADDR")."; return 2; }; return 0
+}
+s_lan_addr(){
+  step_ask LAN_ADDR "LAN interface $LAN_IF (Wazuh side) - static address with prefix (e.g. 10.10.20.10/24):" "$LAN_ADDR" valid_cidr "Use the form address/prefix, e.g. 10.10.20.10/24 (prefix 8-30)." || return $?
+  host_ok "$LAN_ADDR" || { invalid "${LAN_ADDR%/*} is the network or broadcast address of $(net_of "$LAN_ADDR"): enter a host address."; return 2; }
+  ! nets_overlap "$WAN_ADDR" "$LAN_ADDR" || { invalid "The LAN subnet $(net_of "$LAN_ADDR") overlaps the WAN subnet $(net_of "$WAN_ADDR"): the two interfaces must be on different networks."; return 2; }; return 0
+}
+# --- Wazuh server nodes ---------------------------------------------------------------------------------------
+node_check(){ # node_check <index> <address>: 0 if the address can be a Wazuh node, else the reason in NODE_ERR
+  local k="$1" a="$2" j
+  valid_ip "$a" || { NODE_ERR="Not a valid IPv4 address."; return 1; }
+  [[ "$a" != "${LAN_ADDR%/*}" && "$a" != "${WAN_ADDR%/*}" ]] || { NODE_ERR="$a is an address of this appliance."; return 1; }
+  for j in "${!NODE[@]}"; do if (( j != k )) && [[ "${NODE[j]}" == "$a" ]]; then NODE_ERR="$a is already on the list (node $(( j + 1 )))."; return 1; fi; done
+  ! in_prefix "$a" "$WAN_ADDR" || { NODE_ERR="$a lies in the WAN subnet $(net_of "$WAN_ADDR"): Wazuh nodes are reached through the LAN interface only."; return 1; }
+  if in_prefix "$a" "$LAN_ADDR"; then host_ok "$a/${LAN_ADDR#*/}" || { NODE_ERR="$a is the network or broadcast address of the LAN subnet $(net_of "$LAN_ADDR")."; return 1; }; fi
+  return 0
+}
+s_node(){ # s_node <n>: Wazuh node n; node 1 is required, an empty answer at a later node ends the list
+  local n="$1" k=$(( $1 - 1 )) prompt
+  if (( k > 0 )) && [[ -z "${NODE[k-1]:-}" ]]; then return 3; fi      # the list ended before this node
+  if (( n == 1 )); then
+    prompt="Wazuh server - IPv4 address of the manager, reached through the LAN interface. For a Wazuh cluster enter its first node here (more nodes follow), or the address of the load balancer in front of the cluster:"
+  else
+    prompt="Wazuh cluster node $n (optional, at most $MAX_NODES) - IPv4 address. Leave EMPTY when there are no more nodes. The agent reports to one node at a time, in this order, and moves to the next one when a node stops answering:"
+  fi
+  NODE_IN=""; ask NODE_IN "$prompt" "${NODE[k]:-}" || return 1
+  NODE_IN="${NODE_IN// /}"
+  if [[ -z "$NODE_IN" ]]; then
+    if (( n == 1 )); then invalid "The address of the Wazuh manager is required (WAZUH_MANAGER)."; return 2; fi
+    NODE=("${NODE[@]:0:k}"); return 0                                # the list ends here: later nodes are dropped
+  fi
+  node_check "$k" "$NODE_IN" || { invalid "Wazuh node $n: $NODE_ERR"; return 2; }
+  NODE[k]="$NODE_IN"; return 0
+}
+s_node1(){ s_node 1; }; s_node2(){ s_node 2; }; s_node3(){ s_node 3; }; s_node4(){ s_node 4; }; s_node5(){ s_node 5; }
+s_lan_gw(){
+  # nodes outside the LAN subnet need a router on the LAN side, and so do SSH sources outside it (asked with SSH)
+  WAZUH_MANAGER="${NODE[*]}"
+  (( ${#NODE[@]} <= MAX_NODES )) || { invalid "WAZUH_MANAGER holds ${#NODE[@]} nodes (at most $MAX_NODES)."; return 2; }
+  local off; off=$(off_lan "$WAZUH_MANAGER")
+  if [[ -z "$off" ]]; then
+    [[ -n "$ANSWERS" ]] && return 3
+    # LAN_GW stays only for SSH sources outside the LAN subnet, and only while it still lies inside that subnet
+    if [[ -z "$(off_lan "$SSH_ALLOWED_FROM")" ]] || ! { valid_ip "$LAN_GW" && gw_ok "$LAN_GW" "$LAN_ADDR"; }; then LAN_GW=""; fi
+    return 3
+  fi
+  if [[ -n "$ANSWERS" ]]; then
+    [[ -n "$LAN_GW" ]] || die "LAN_GW is required: the Wazuh node(s) $off lie outside the LAN subnet $(net_of "$LAN_ADDR") and are reached through a router on the LAN side"
+    return 3
+  fi
+  step_ask LAN_GW "Outside the LAN subnet $(net_of "$LAN_ADDR"): $off\n\nLAN-side gateway (a router on the LAN subnet) towards such Wazuh nodes; a host route through it is added for each of them:" "$LAN_GW" valid_ip "Not a valid IPv4 address." || return $?
+  gw_ok "$LAN_GW" "$LAN_ADDR" || { invalid "The gateway $LAN_GW must be another host address inside the LAN subnet $(net_of "$LAN_ADDR")."; return 2; }; return 0
+}
+s_dns1(){ step_ask DNS_SERVER1 "Primary DNS resolver (reached via WAN):" "$DNS_SERVER1" valid_ip "Not a valid IPv4 address."; }
+s_dns2(){
+  ask DNS_SERVER2 "Secondary DNS resolver (leave empty for none):" "$DNS_SERVER2" || return 1
+  [[ -z "$DNS_SERVER2" ]] || valid_ip "$DNS_SERVER2" || { invalid "Not a valid IPv4 address (or leave the field empty)."; return 2; }
+  [[ -z "$DNS_SERVER2" || "$DNS_SERVER2" != "$DNS_SERVER1" ]] || { invalid "The secondary resolver equals the primary one: enter another address or leave the field empty."; return 2; }; return 0
+}
+s_ntp1(){
+  ask NTP_SERVER1 "Primary NTP server (leave empty to rely on the hypervisor clock):" "$NTP_SERVER1" || return 1
+  [[ -z "$NTP_SERVER1" ]] || valid_ip "$NTP_SERVER1" || { invalid "Not a valid IPv4 address (or leave the field empty)."; return 2; }
+  [[ -n "$NTP_SERVER1" ]] || NTP_SERVER2=""; return 0
+}
+s_ntp2(){
+  [[ -n "$NTP_SERVER1" ]] || return 3
+  ask NTP_SERVER2 "Secondary NTP server (leave empty for none):" "$NTP_SERVER2" || return 1
+  [[ -z "$NTP_SERVER2" ]] || valid_ip "$NTP_SERVER2" || { invalid "Not a valid IPv4 address (or leave the field empty)."; return 2; }
+  [[ -z "$NTP_SERVER2" || "$NTP_SERVER2" != "$NTP_SERVER1" ]] || { invalid "The secondary NTP server equals the primary one: enter another address or leave the field empty."; return 2; }; return 0
+}
+
+# --- HA pair ----------------------------------------------------------------------------------------------------
+s_ha_mode(){
+  local m="${HA_MODE:-single}"
+  if [[ -n "$ANSWERS" ]]; then
+    [[ "$m" =~ ^(single|a|b)$ ]] || die "HA_MODE must be single, a or b"; [[ "$m" == single ]] && HA_MODE=""; return 0; fi
+  local HA_CHOICE="$m"
+  menu HA_CHOICE "Operating mode. An HA pair is two appliances with one shared address on the WAN side that only the active node holds; ESET connects to that address. Install node A first:" \
+    single "one appliance (no HA pair)" \
+    a "HA pair, node A: creates the certificate of the pair" \
+    b "HA pair, node B: takes certificate and settings from A" || return 1
+  if [[ "$HA_CHOICE" == single ]]; then HA_MODE=""; else HA_MODE="$HA_CHOICE"; fi
+  return 0
+}
+ha_peer_check(){ # ha_peer_check <address>: 0 if it can be the other node, else the reason in NODE_ERR
+  valid_ip "$1" || { NODE_ERR="Not a valid IPv4 address."; return 1; }
+  [[ "$1" != "${LAN_ADDR%/*}" ]] || { NODE_ERR="$1 is this appliance's own LAN address."; return 1; }
+  in_prefix "$1" "$LAN_ADDR" && host_ok "$1/${LAN_ADDR#*/}" || { NODE_ERR="$1 is not a host address inside the LAN subnet $(net_of "$LAN_ADDR"): the two nodes of a pair share the LAN subnet."; return 1; }
+  local k; for k in "${NODE[@]}"; do [[ "$k" != "$1" ]] || { NODE_ERR="$1 is a Wazuh node."; return 1; }; done
+  return 0
+}
+ha_vip_check(){ # ha_vip_check <address/prefix>
+  valid_cidr "$1" || { NODE_ERR="Use the form address/prefix, e.g. 203.0.113.12/24."; return 1; }
+  [[ "${1#*/}" == "${WAN_ADDR#*/}" ]] && in_prefix "${1%/*}" "$WAN_ADDR" || { NODE_ERR="The shared address must lie in the WAN subnet $(net_of "$WAN_ADDR") with the same prefix (/${WAN_ADDR#*/})."; return 1; }
+  host_ok "$1" || { NODE_ERR="${1%/*} is the network or broadcast address of the WAN subnet."; return 1; }
+  [[ "${1%/*}" != "${WAN_ADDR%/*}" && "${1%/*}" != "$WAN_GW" ]] || { NODE_ERR="The shared address must be a free address, neither this node's WAN address nor the gateway."; return 1; }
+  return 0
+}
+s_ha_peer(){
+  [[ -n "$HA_MODE" ]] || return 3
+  local o=B; is_b && o=A
+  step_ask HA_PEER "LAN address of node $o (the other node of the pair, in the LAN subnet $(net_of "$LAN_ADDR")). The two nodes talk over the LAN: VRRP and the channel on TCP $HA_PORT and $(( HA_PORT + 1 )):" "$HA_PEER" "" "" || return $?
+  ha_peer_check "$HA_PEER" || { invalid "Node $o: $NODE_ERR"; return 2; }; return 0
+}
+s_ha_vip(){
+  [[ -n "$HA_MODE" ]] || return 3
+  step_ask HA_VIP "Shared address with prefix on the WAN side (e.g. 203.0.113.12/24): held only by the active node; your edge forwards TCP 6514 to it, and the same value goes into the other node:" "$HA_VIP" "" "" || return $?
+  ha_vip_check "$HA_VIP" || { invalid "$NODE_ERR"; return 2; }; return 0
+}
+s_ha_pass(){
+  [[ -n "$HA_MODE" ]] || return 3
+  if [[ -z "$ANSWERS" && -n "$HA_PAIR_PASSWORD" ]]; then local rc; yesno "Keep the pairing password entered before?"; rc=$?; (( rc == 255 )) && return 1; (( rc == 0 )) && return 0; HA_PAIR_PASSWORD=""; fi
+  ask_secret HA_PAIR_PASSWORD "Pairing password: the same on both nodes. They pair with it at their first start (it is deleted afterwards and never sent over the network):" 16
+}
+
+s_identity(){
+  is_b && return 3                                                 # node B: the identity of the pair comes from node A
+  ask FQDN "Name ESET will connect to: a fully qualified host name such as syslog.example.com (DNS A record pointing to the public IPv4) or, if you have no DNS name, the bare public IPv4 address:" "$FQDN" || return 1
+  FQDN="${FQDN,,}"                                                 # DNS names are case-insensitive; the certificate gets the lower-case form
+  [[ -n "$FQDN" ]] || { invalid "The host name or public IPv4 address ESET connects to is required (FQDN)."; return 2; }
+  valid_identity "$FQDN" || { invalid "Enter a host name (lower-case letters, digits, hyphens, dots) or an IPv4 address."; return 2; }
+  # ESET can reach neither a name without a domain part nor the documentation example
+  valid_ip "$FQDN" || [[ "$FQDN" == *.* ]] || { invalid "$FQDN has no domain part: enter the fully qualified name (host.domain) or the public IPv4 address."; return 2; }
+  [[ ! "$FQDN" =~ (^|\.)example\.(com|net|org)$ ]] || { invalid "$FQDN is a documentation example: enter the real host name or public IPv4 address ESET connects to (FQDN)."; return 2; }
+  if valid_ip "$FQDN"; then IDENT_IP=1; CERT_IP_SAN=""; HOST_SHORT="eset-syslogger"; SEED_FQDN="eset-syslogger"   # IP identity: certificate with an IP SAN only
+  else IDENT_IP=0; HOST_SHORT="${FQDN%%.*}"; SEED_FQDN="$FQDN"; fi
+  return 0
+}
+s_cert_ip(){
+  is_b && return 3
+  (( IDENT_IP )) && return 3
+  ask CERT_IP_SAN "Public IPv4 address to add to the certificate (leave empty if ESET will use the name only):" "$CERT_IP_SAN" || return 1
+  [[ -z "$CERT_IP_SAN" ]] || valid_ip "$CERT_IP_SAN" || { invalid "Not a valid IPv4 address (or leave the field empty)."; return 2; }
+  return 0
+}
+s_timezone(){ step_ask TIMEZONE "Time zone (tz database name, e.g. UTC or America/New_York):" "$TIMEZONE" valid_tz "Unknown time zone; use a tz database name such as UTC or America/New_York."; }
+# ESET PROTECT (by region) and ESET Cloud Office Security (by data center): either may be left out, not both
+s_region(){
+  is_b && return 3
+  local items=() r v label host
+  for r in $REGIONS; do v="REGION_$r"; IFS='|' read -r label host _ <<<"${!v}"; items+=("$r" "$label - $host"); done
+  items+=(custom "custom list of source addresses" none "ESET PROTECT not used (ESET Cloud Office Security only)")
+  [[ -n "$ANSWERS" && -z "$ESET_REGION" && -n "$ESET_SYSLOG_SOURCES" ]] && ESET_REGION=custom   # answers file with an explicit source list
+  menu ESET_REGION "ESET PROTECT region of your tenant (the console URL shows it), or none:" "${items[@]}" || return 1
+  valid_tag "$ESET_REGION" || { invalid "unknown region $ESET_REGION (use one of: $REGIONS custom none)"; ESET_REGION=""; return 2; }
+  case "$ESET_REGION" in
+    none) ESET_SYSLOG_SOURCES="" ;;
+    custom) ;;
+    *) v="REGION_$ESET_REGION"; [[ -n "${!v:-}" ]] || { invalid "unknown region $ESET_REGION (use one of: $REGIONS custom none)"; ESET_REGION=""; return 2; }; IFS='|' read -r _ _ ESET_SYSLOG_SOURCES <<<"${!v}" ;;
+  esac
+  return 0
+}
+s_sources_custom(){ is_b && return 3; [[ "$ESET_REGION" == custom ]] || return 3; step_ask ESET_SYSLOG_SOURCES "ESET PROTECT source addresses (space separated IPv4):" "$ESET_SYSLOG_SOURCES" valid_ip_list_nonempty "Enter one or more IPv4 addresses separated by spaces."; }
+s_ecos_region(){
+  is_b && return 3
+  local items=(none "ESET Cloud Office Security not used") r v label
+  for r in $ECOS_REGIONS; do v="ECOS_REGION_$r"; IFS='|' read -r label _ <<<"${!v}"; items+=("$r" "$label"); done
+  [[ -n "$ANSWERS" && -z "$ECOS_REGION" ]] && ECOS_REGION=none   # an answers file without it: not used
+  menu ECOS_REGION "ESET Cloud Office Security (Microsoft 365, Google Workspace): data center of your ECOS instance (About in the ECOS console), or none:" "${items[@]}" || return 1
+  valid_tag "$ECOS_REGION" || { invalid "unknown ECOS data center $ECOS_REGION (use one of: none $ECOS_REGIONS)"; ECOS_REGION=""; return 2; }
+  if [[ "$ECOS_REGION" == none ]]; then ECOS_SOURCES=""
+  else v="ECOS_REGION_$ECOS_REGION"; [[ -n "${!v:-}" ]] || { invalid "unknown ECOS data center $ECOS_REGION (use one of: none $ECOS_REGIONS)"; ECOS_REGION=""; return 2; }; IFS='|' read -r _ ECOS_SOURCES <<<"${!v}"; fi
+  [[ -n "$ESET_SYSLOG_SOURCES$ECOS_SOURCES" ]] || { invalid "Neither ESET PROTECT nor ESET Cloud Office Security is selected: choose a data center here, or go back (Esc) to the ESET PROTECT region."; ECOS_REGION=""; return 2; }
+  return 0
+}
+s_test_sources(){
+  is_b && return 3
+  ask TEST_SOURCES "Address allowed to port 6514 for a commissioning test, e.g. your workstation (leave empty for none; more can be added later with 'esetlog set-test-sources'):" "$TEST_SOURCES" || return 1
+  [[ -z "$TEST_SOURCES" ]] || valid_ip_list "$TEST_SOURCES" || { invalid "Not a valid IPv4 address (or leave the field empty)."; return 2; }; return 0
+}
+s_mirror(){
+  local items=() m v label hosts
+  for m in $MIRRORS; do v="MIRROR_$m"; IFS='|' read -r label hosts <<<"${!v}"; items+=("$m" "$label: $hosts"); done
+  [[ -n "$ANSWERS" && -z "$DEBIAN_MIRROR" ]] && DEBIAN_MIRROR="${MIRRORS%% *}"   # no choice: the first (CDN) entry
+  menu DEBIAN_MIRROR "Debian mirrors for the first start and the daily updates (opened in the firewall only while an update runs):" "${items[@]}" || return 1
+  valid_tag "$DEBIAN_MIRROR" || { invalid "unknown mirror choice $DEBIAN_MIRROR (use one of: $MIRRORS)"; DEBIAN_MIRROR=""; return 2; }
+  v="MIRROR_$DEBIAN_MIRROR"; [[ -n "${!v:-}" ]] || { invalid "unknown mirror choice $DEBIAN_MIRROR (use one of: $MIRRORS)"; DEBIAN_MIRROR=""; return 2; }; IFS='|' read -r _ APT_MIRRORS <<<"${!v}"; return 0
+}
+s_update_hour(){ is_b && return 3; step_ask UPDATE_HOUR "Local hour of the daily update window (0-23). When an update needs it (kernel, system libraries, receiver, firewall), the appliance restarts in that window; ESET does not send again what it could not deliver meanwhile, so choose a quiet hour:" "$UPDATE_HOUR" valid_hour "Enter an hour from 0 to 23."; }
+s_retention(){ is_b && return 3; step_ask RETENTION_DAYS "Keep event files for how many days (7 to 14; events wait here during a Wazuh outage and are delivered once the manager is back):" "$RETENTION_DAYS" valid_days "Enter a number of days from 7 to 14."; }
+# --- ESET's products on this appliance (recommended, optional) -------------------------------------------------
+s_edr(){
+  if [[ -n "$ANSWERS" ]]; then return 0; fi
+  [[ -n "$EDR_CHOICE" ]] || { EDR_CHOICE=later; [[ -n "$EDR_INSTALL_LINK" ]] && EDR_CHOICE=now; [[ "$EDR_RECOMMEND" == no ]] && EDR_CHOICE=no; }
+  menu EDR_CHOICE "ESET's own products on this appliance: ESET Management Agent and ESET Server Security (it appears in your ESET PROTECT and is protected). Recommended, not required. They need 2 vCPU, 4 GB of memory and a 20 GB disk; this machine has ${MEM_MB} MB of memory:" \
+    now "install them at the first start (link from ESET PROTECT)" \
+    later "later: esetlog edr-install (the banner reminds)" \
+    no "not on this appliance (no reminder)" || return 1
+  case "$EDR_CHOICE" in
+    now) EDR_RECOMMEND=yes ;;
+    later) EDR_INSTALL_LINK=""; EDR_MOK_PASSWORD=""; EDR_RECOMMEND=yes ;;
+    no) EDR_INSTALL_LINK=""; EDR_MOK_PASSWORD=""; EDR_RECOMMEND=no ;;
+  esac
+  return 0
+}
+s_edr_link(){
+  if [[ -n "$ANSWERS" ]]; then return 0; fi
+  [[ "$EDR_CHOICE" == now ]] || return 3
+  step_ask EDR_INSTALL_LINK "Download link of a Linux installer from ESET PROTECT (Installers: create an installer for Linux, then Copy link). The first start downloads and runs it; the link is deleted afterwards:" "$EDR_INSTALL_LINK" valid_eset_link "An https link to an ESET domain (eset.com, eset.systems, e5.sk), as ESET PROTECT copies it."
+}
+s_edr_mok(){
+  if [[ -n "$ANSWERS" ]]; then return 0; fi
+  [[ "$EDR_CHOICE" == now && "$SECURE_BOOT" == yes ]] || return 3
+  if [[ -n "$EDR_MOK_PASSWORD" ]]; then local rc; yesno "Keep the password for ESET's key entered before?"; rc=$?; (( rc == 255 )) && return 1; (( rc == 0 )) && return 0; EDR_MOK_PASSWORD=""; fi
+  ask_secret EDR_MOK_PASSWORD "Secure Boot is on. At the first restart a blue screen (MOK manager) asks to confirm the key that signs ESET's kernel modules: press a key within 10 seconds, then Enroll MOK, Continue, Yes and this password. Choose it now: 8 to 16 letters and digits (digits are safest: that screen has a US keyboard)" 8 || return 1
+  [[ "$EDR_MOK_PASSWORD" =~ ^[A-Za-z0-9]{8,16}$ ]] || { EDR_MOK_PASSWORD=""; invalid "Use 8 to 16 letters and digits only."; return 2; }
+  return 0
+}
+s_agent_name(){
+  local def="${WAZUH_AGENT_NAME:-$HOST_SHORT}"
+  if is_b; then def="${WAZUH_AGENT_NAME:-eset-syslogger-b}"; elif [[ -n "$HA_MODE" ]]; then def="${WAZUH_AGENT_NAME:-${HOST_SHORT}-a}"; fi
+  step_ask WAZUH_AGENT_NAME "Wazuh agent name for this appliance (must be unique on the manager$( [[ -n "$HA_MODE" ]] && echo "; each node of the pair has its own" )):" "$def" valid_agent_name "Letters, digits, dots, hyphens and underscores only." || return $?
+  # node B has no identity of its own: its host name follows the agent name
+  if is_b; then HOST_SHORT=$(printf '%s' "$WAZUH_AGENT_NAME" | tr 'A-Z_.' 'a-z--' | cut -c1-63); HOST_SHORT="${HOST_SHORT%-}"; SEED_FQDN="$HOST_SHORT"; fi
+  return 0
+}
+s_agent_group(){
+  is_b && return 3
+  # groups exist on the manager only: a dedicated group (to be created there), the built-in default, or another one
+  if [[ -n "$ANSWERS" ]]; then WAZUH_AGENT_GROUP="${WAZUH_AGENT_GROUP:-eset-syslogger}"; valid_agent_name "$WAZUH_AGENT_GROUP" || die "invalid WAZUH_AGENT_GROUP"; return 0; fi
+  local GROUP_CHOICE rc
+  case "$WAZUH_AGENT_GROUP" in ""|eset-syslogger) GROUP_CHOICE=eset-syslogger ;; default) GROUP_CHOICE=default ;; *) GROUP_CHOICE=custom ;; esac
+  menu GROUP_CHOICE "Wazuh agent group (groups are created on the manager, not by the appliance; the summary shows the command):" \
+    eset-syslogger "dedicated group, created by you on the manager" \
+    default "the manager's built-in group, nothing to create" \
+    custom "another group that exists on the manager" || return 1
+  case "$GROUP_CHOICE" in
+    eset-syslogger) WAZUH_AGENT_GROUP=eset-syslogger ;;
+    default) WAZUH_AGENT_GROUP=default ;;
+    custom)
+      [[ "$WAZUH_AGENT_GROUP" =~ ^(eset-syslogger|default)$ ]] && WAZUH_AGENT_GROUP=""
+      step_ask WAZUH_AGENT_GROUP "Name of the existing group on the manager:" "$WAZUH_AGENT_GROUP" valid_agent_name "Letters, digits, dots, hyphens and underscores only."; rc=$?; (( rc == 0 )) || return 2 ;;
+  esac
+  return 0
+}
+s_enroll(){
+  is_b && return 3                                                 # node B: the enrollment password comes from node A
+  # mandatory: the appliance only enrolls into a manager whose authd requires a password
+  if [[ -n "$ANSWERS" ]]; then [[ -n "$WAZUH_ENROLL_PASSWORD" ]] || die "WAZUH_ENROLL_PASSWORD is required (the manager's authd password)"; [[ ${#WAZUH_ENROLL_PASSWORD} -ge 8 ]] || die "WAZUH_ENROLL_PASSWORD is shorter than 8 characters"; return 0; fi
+  if [[ -n "$WAZUH_ENROLL_PASSWORD" ]]; then local rc; yesno "Keep the Wazuh enrollment password entered before?"; rc=$?; (( rc == 255 )) && return 1; (( rc == 0 )) && return 0; WAZUH_ENROLL_PASSWORD=""; fi
+  local where="the manager's authd"; (( ${#NODE[@]} > 1 )) && where="the authd of every listed node"
+  ask_secret WAZUH_ENROLL_PASSWORD "Wazuh enrollment password (required: $where must be configured with 'use_password' and this password in /var/ossec/etc/authd.pass):" 8
+}
+s_ssh(){
+  [[ -z "$ANSWERS" ]] || return 3
+  # default No; asked again after SSH was enabled (going back, or the summary's jump menu), Yes is the default, so
+  # Enter keeps the SSH settings like every other answer
+  local rc q="Enable administrative SSH on the LAN interface for the administrator account $ADMIN_USER?\n\nLogin with the account's key, or with its password until you add a key (ssh-copy-id). Choose No for a console-only appliance (the SSH server stays disabled; it can be enabled later with 'esetlog ssh-enable')."
+  if [[ -n "$SSH_ALLOWED_FROM" ]]; then yesno "$q"; rc=$?; else yesno_defno "$q"; rc=$?; fi
+  (( rc == 255 )) && return 1
+  if (( rc == 1 )); then SSH_ALLOWED_FROM=""; SSH_ADMIN_PUBKEY=""; [[ -n "$(off_lan "${NODE[*]}")" ]] || LAN_GW=""; return 0; fi
+  step_ask SSH_ALLOWED_FROM "Network or address allowed to SSH (e.g. 10.10.20.0/24; more can be added later with 'esetlog ssh-enable'):" "${SSH_ALLOWED_FROM:-$(net_of "$LAN_ADDR")}" valid_net_list "Enter an IPv4 address or a network (a.b.c.d/nn)."; rc=$?; (( rc == 0 )) || return 2
+  # sources outside the LAN subnet go through the LAN-side router (the same one as Wazuh nodes outside it)
+  local offs; offs=$(off_lan "$SSH_ALLOWED_FROM")
+  if [[ -n "$offs" ]] && ! { valid_ip "$LAN_GW" && gw_ok "$LAN_GW" "$LAN_ADDR"; }; then
+    LAN_GW=""; step_ask LAN_GW "Outside the LAN subnet $(net_of "$LAN_ADDR"): $offs\n\nLAN-side gateway (a router on the LAN subnet) towards such SSH sources:" "" valid_ip "Not a valid IPv4 address."; rc=$?; (( rc == 0 )) || { LAN_GW=""; return 2; }
+    gw_ok "$LAN_GW" "$LAN_ADDR" || { invalid "The gateway $LAN_GW must be another host address inside the LAN subnet $(net_of "$LAN_ADDR")."; LAN_GW=""; return 2; }
+  fi
+  [[ -n "$offs" || -n "$(off_lan "${NODE[*]}")" ]] || LAN_GW=""          # nothing needs a LAN-side gateway
+  step_ask SSH_ADMIN_PUBKEY "Public key for $ADMIN_USER (one line, ssh-ed25519 ... or ssh-rsa ...). Leave EMPTY to log in with the account password until you add a key with ssh-copy-id:" "$SSH_ADMIN_PUBKEY" valid_pubkey_or_empty "This does not look like an OpenSSH public key (ssh-ed25519 AAAA... or ssh-rsa AAAA...); leave the field empty for password login."; rc=$?; (( rc == 0 )) || return 2
+  return 0
+}
+s_ca_years(){ is_b && return 3; menu CA_YEARS "Validity of the private root CA (the certificate you paste into the ESET console):" 5 "5 years" 10 "10 years (recommended)" 15 "15 years"; }
+s_cert_years(){ is_b && return 3; menu CERT_YEARS "Validity of the server certificate (renewed on the appliance with 'esetlog cert-renew'):" 1 "1 year" 2 "2 years (recommended)" 3 "3 years"; }
+s_pki_notice(){
+  [[ -z "$ANSWERS" ]] || return 3
+  is_b && return 3
+  local every="every $CERT_YEARS years"; [[ "$CERT_YEARS" == 1 ]] && every="every year"
+  wt --title "$TITLE" --msgbox "The root CA key is generated now and stored on the appliance ENCRYPTED\nwith a passphrase (AES-256). You need the passphrase only to renew the\nserver certificate ($every, 'esetlog cert-renew').\n\nRecommendations:\n  * use a long passphrase (16+ characters) kept in your password\n    manager,\n  * after the installation export the encrypted key with\n    'esetlog cert-export-ca' to offline storage and optionally remove\n    it from the appliance with 'esetlog cert-forget-ca',\n  * the root CA certificate (public) is shown at the end and anytime\n    with 'esetlog show-ca'." 20 76 || return 1
+  return 0
+}
+s_ca_pass(){
+  is_b && return 3
+  if [[ -z "$ANSWERS" && -n "$CA_PASSPHRASE" ]]; then local rc; yesno "Keep the CA passphrase entered before?"; rc=$?; (( rc == 255 )) && return 1; (( rc == 0 )) && return 0; CA_PASSPHRASE=""; fi
+  ask_secret CA_PASSPHRASE "Passphrase protecting the root CA key:" 16
+}
+s_admin_user(){ step_ask ADMIN_USER "Administrator account (console login; gets sudo with its password; root stays locked):" "$ADMIN_USER" valid_user "Lower-case letters, digits, hyphens and underscores; not root, esetlog or wazuh."; }
+# the password rules of the appliance (CIS 5.3.3.2, pwquality): 14 characters or more, a lower-case and an
+# upper-case letter, a digit and another character
+pw_classes(){ [[ "$1" =~ [a-z] && "$1" =~ [A-Z] && "$1" =~ [0-9] && "$1" =~ [^A-Za-z0-9] ]]; }
+s_admin_pass(){
+  if [[ -z "$ANSWERS" && -n "$ADMIN_PASSWORD" ]]; then local rc; yesno "Keep the administrator password entered before?"; rc=$?; (( rc == 255 )) && return 1; (( rc == 0 )) && return 0; ADMIN_PASSWORD=""; fi
+  while :; do
+    ask_secret ADMIN_PASSWORD "Password of the administrator account $ADMIN_USER (console login and sudo; a lower-case and an upper-case letter, a digit and another character):" 14 || return 1
+    pw_classes "$ADMIN_PASSWORD" && return 0
+    [[ -z "$ANSWERS" ]] || die "ADMIN_PASSWORD needs a lower-case and an upper-case letter, a digit and another character"
+    wt --title "$TITLE" --msgbox "The password needs a lower-case and an upper-case letter, a digit and another character. Try again." 8 70
+    ADMIN_PASSWORD=""
+  done
+}
+# summary line: one line when it fits the box (74 columns), else the second part on an aligned line of its own
+two(){ local l="$1 $2"; if (( ${#l} <= 74 )); then printf '%s' "$l"; else printf '%s\n               %s' "$1" "$2"; fi; }
+s_summary(){
+  DNS_SERVERS="$DNS_SERVER1${DNS_SERVER2:+ $DNS_SERVER2}"; NTP_SERVERS="$NTP_SERVER1${NTP_SERVER2:+ $NTP_SERVER2}"
+  local ident="Identity:      $FQDN"
+  is_b && ident="Identity:      of the pair, from node A (host name $HOST_SHORT)"
+  if (( IDENT_IP )); then ident=$(two "$ident" "(IP identity, host name $HOST_SHORT)"); elif [[ -n "$CERT_IP_SAN" ]]; then ident=$(two "$ident" "+ IP $CERT_IP_SAN"); fi
+  local group_txt="Group setup:   none (built-in group)"
+  local edr_txt="later with esetlog edr-install (the banner reminds)"
+  [[ "$EDR_RECOMMEND" == no ]] && edr_txt="not on this appliance"
+  [[ -n "$EDR_INSTALL_LINK" ]] && edr_txt="installed at the first start$( [[ "$SECURE_BOOT" == yes ]] && printf '\n               (Secure Boot: confirm their key at the first restart)' )"
+  if [[ "$WAZUH_AGENT_GROUP" != default ]]; then
+    group_txt=$(two "Group setup:   agent_groups -a -g $WAZUH_AGENT_GROUP -q" "(on the $( (( ${#NODE[@]} > 1 )) && echo "master node" || echo "manager" ))")
+  fi
+  # the Wazuh nodes in the order the agent tries them, three per line
+  WAZUH_MANAGER="${NODE[*]}"
+  local nodes_txt="Wazuh server:  ${NODE[0]:-}" k
+  if (( ${#NODE[@]} > 1 )); then
+    nodes_txt="Wazuh nodes:   "
+    for k in "${!NODE[@]}"; do
+      if (( k > 0 )); then if (( k % 3 == 0 )); then nodes_txt+=$'\n               '; else nodes_txt+="  "; fi; fi
+      nodes_txt+="$(( k + 1 ))) ${NODE[k]}"
+    done
+  fi
+  SUMMARY="Target disk:   /dev/$TARGET_DISK (${size_gb} GB) - WILL BE ERASED
+$(two "WAN:           $WAN_IF ($WAN_MAC) $WAN_ADDR" "gw $WAN_GW")
+LAN:           $LAN_IF ($LAN_MAC) $LAN_ADDR${LAN_GW:+
+               gateway $LAN_GW (for addresses outside the LAN)}
+$ident
+ESET PROTECT:  $( is_b && echo "settings from node A after the pairing" && exit; [[ -n "$ESET_SYSLOG_SOURCES" ]] && echo "region $ESET_REGION ($(echo "$ESET_SYSLOG_SOURCES" | wc -w) source addresses allowed on 6514)" || echo "not used" )${ESET_TENANT_ID:+
+               only the tenant(s) $ESET_TENANT_ID}
+ECOS:          $( is_b && echo "settings from node A after the pairing" && exit; [[ -n "$ECOS_SOURCES" ]] && echo "ESET Cloud Office Security, data center $ECOS_REGION ($ECOS_SOURCES)" || echo "ESET Cloud Office Security not used" )
+Test sources:  ${TEST_SOURCES:-none}
+$(two "DNS / NTP:     $DNS_SERVERS" "/ ${NTP_SERVERS:-hypervisor clock}")
+$(two "Updates:       daily at ${UPDATE_HOUR}:00 from $APT_MIRRORS" "$( [[ "$AUTO_REBOOT" == yes ]] && echo "(restarts by itself when an update needs it)" || echo "(no automatic restart)" )")
+$(two "Retention:     $RETENTION_DAYS days" "(earlier above $EVENTS_MAX_MB MB of events or $DISK_HIGHWATER % disk use)")
+ESET products: $edr_txt
+$nodes_txt
+$(two "Wazuh agent:   $WAZUH_AGENT_NAME," "group $WAZUH_AGENT_GROUP")
+$group_txt
+$(two "Administrator: $ADMIN_USER" "(console; sudo with password; root locked)")
+SSH:           $( [[ -n "$SSH_ALLOWED_FROM" ]] && printf '%s from %s\n               %s' "$ADMIN_USER" "$SSH_ALLOWED_FROM" "$( [[ -n "$SSH_ADMIN_PUBKEY" ]] && echo "login by key" || echo "login by password until a key is added" )" || echo disabled )
+PKI:           $( is_b && echo "certificate of the pair from node A" || echo "CA $CA_YEARS years, server certificate $CERT_YEARS year$( [[ "$CERT_YEARS" == 1 ]] || echo s )" )$( [[ -n "$HA_MODE" ]] && printf '\n%s' "$(two "HA pair:       node ${HA_MODE^^}, other node $HA_PEER," "shared address $HA_VIP")" )"
+  log "summary: $SUMMARY"
+  if [[ -n "$ANSWERS" ]]; then echo "$SUMMARY"; echo "Unattended installation starts in 10 seconds (Ctrl+C to abort)..."; sleep 10; return 0; fi
+  # the box grows with the summary up to the screen height; a longer summary scrolls (arrow keys)
+  text_box "$SUMMARY\n\nInstall now?" 78 24
+  wt --title "$TITLE - confirm" "${SCROLL[@]}" --defaultno --yesno "$SUMMARY\n\nInstall now?" "$BOX_H" 78 && return 0
+  # the wizard's parts in order, with their numbers (the questions after the chosen one are asked again)
+  JUMP=""; menu JUMP "Nothing was written. Go back to:" disk "1: target disk" network "2: interfaces and addresses" nodes "2: Wazuh nodes, LAN-side gateway, DNS, NTP, HA pair" identity "3: identity and time zone" eset "4: ESET services, test source, mirrors, retention" wazuh "5: Wazuh agent name, group, enrollment password" account "6: administrator account and password" ssh "7: administrative SSH" pki "8: certificate validity and CA passphrase" exit "exit the installer (power off)" || return 2
+  case "$JUMP" in
+    disk) JUMP_TO=$(step_index s_disk) ;; network) JUMP_TO=$(step_index s_nics) ;; nodes) JUMP_TO=$(step_index s_node1) ;;
+    identity) JUMP_TO=$(step_index s_identity) ;;
+    eset) JUMP_TO=$(step_index s_region) ;; wazuh) JUMP_TO=$(step_index s_agent_name) ;; ssh) JUMP_TO=$(step_index s_ssh) ;;
+    pki) JUMP_TO=$(step_index s_ca_years) ;; account) JUMP_TO=$(step_index s_admin_user) ;; exit) s_exit_confirm; return 2 ;;
+  esac
+  return 4
+}
+
+# --- network interfaces are discovered once, then the questions run ------------------------------------------
+for i in /sys/class/net/*; do n=$(basename "$i"); [[ "$n" == lo ]] && continue; ip link set "$n" up 2>/dev/null; done; sleep 2
+mapfile -t NICS < <(for i in /sys/class/net/*; do n=$(basename "$i"); [[ "$n" == lo ]] && continue; printf '%s %s %s\n' "$n" "$(cat "$i/address")" "$(cat "$i/carrier" 2>/dev/null | sed 's/1/link/; s/0/no-link/')"; done)
+[[ ${#NICS[@]} -ge 2 ]] || die "two network interfaces are required (WAN/DMZ and LAN); found ${#NICS[@]}"
+nic_list(){ local n name mac out=""; for n in "${NICS[@]}"; do read -r name mac _ <<<"$n"; out+="$name ($mac), "; done; echo "${out%, }"; }
+# an answers file may name an interface by its MAC address, known from the hypervisor before the first start; the
+# name depends on the hypervisor (eth0 on Hyper-V, names like ens3, enp1s0 or ens192 elsewhere)
+for v in WAN_IF LAN_IF; do
+  [[ "${!v}" =~ ^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$ ]] || continue
+  want=$(tr 'A-F-' 'a-f:' <<<"${!v}"); found=""
+  for n in "${NICS[@]}"; do read -r name mac _ <<<"$n"; [[ "$mac" != "$want" ]] || found=$name; done
+  [[ -n "$found" ]] || die "$v: no network interface has the MAC address ${!v} (found: $(nic_list))"
+  log "$v: ${!v} is $found"
+  printf -v "$v" '%s' "$found"
+done
+STEPS=(s_disk s_nics s_wan_addr s_wan_gw s_lan_addr s_node1 s_node2 s_node3 s_node4 s_node5 s_lan_gw s_dns1 s_dns2 s_ntp1 s_ntp2 s_ha_mode s_ha_peer s_ha_vip s_ha_pass s_identity s_cert_ip s_timezone s_region s_sources_custom s_ecos_region s_test_sources s_mirror s_update_hour s_retention s_edr s_edr_link s_edr_mok s_agent_name s_agent_group s_enroll s_admin_user s_admin_pass s_ssh s_ca_years s_cert_years s_pki_notice s_ca_pass s_summary)
+step_index(){ local k; for k in "${!STEPS[@]}"; do [[ "${STEPS[$k]}" == "$1" ]] && { echo "$k"; return; }; done; echo 0; }
+# the part of the wizard a question belongs to, numbered as on the welcome screen
+part_of(){ case "$1" in
+    s_disk) echo "Part 1 of 8: target disk" ;;
+    s_nics|s_wan_*|s_lan_*|s_node*|s_dns*|s_ntp*|s_ha_*) echo "Part 2 of 8: network" ;;
+    s_identity|s_cert_ip|s_timezone) echo "Part 3 of 8: identity" ;;
+    s_region|s_sources_custom|s_ecos_region|s_test_sources|s_mirror|s_update_hour|s_retention|s_edr*) echo "Part 4 of 8: ESET and updates" ;;
+    s_agent_*|s_enroll) echo "Part 5 of 8: Wazuh agent" ;;
+    s_admin_*) echo "Part 6 of 8: administrator account" ;;
+    s_ssh) echo "Part 7 of 8: administrative SSH" ;;
+    s_ca_*|s_cert_years|s_pki_notice) echo "Part 8 of 8: certificate and root CA" ;;
+    *) echo "Summary" ;;
+  esac; }
+i=0; dir=1
+while (( i < ${#STEPS[@]} )); do
+  # top line (at most 78 characters): position in the wizard and keys; the first question has no "back"
+  if (( i == 0 )); then CANCEL="Exit"; else CANCEL="Back"; fi
+  BACKTITLE="$(part_of "${STEPS[$i]}")   Tab: move   Enter: confirm   Esc: $( (( i == 0 )) && echo "exit" || echo "back" )"
+  "${STEPS[$i]}"; rc=$?
+  case $rc in
+    0) dir=1; i=$((i+1)) ;;
+    1) if (( i == 0 )); then s_exit_confirm; else dir=-1; i=$((i-1)); fi ;;
+    2) dir=1 ;;
+    3) i=$((i+dir)); (( i < 0 )) && { i=0; dir=1; } ;;
+    4) i=$JUMP_TO; dir=1 ;;
+    *) die "internal error in step ${STEPS[$i]} (rc=$rc)" ;;
+  esac
+done
+BACKTITLE="$TITLE"; CANCEL="Back"
+# final checks: the wizard validated its input step by step, an answers file is checked here
+if is_b; then
+  # node B: the identity, the ESET settings, the enrollment password and the certificate come from node A
+  FQDN=""; CERT_IP_SAN=""; ESET_REGION=""; ESET_SYSLOG_SOURCES=""; ECOS_REGION=""; ECOS_SOURCES=""; TEST_SOURCES=""; ESET_TENANT_ID=""; WAZUH_ENROLL_PASSWORD=""; CA_PASSPHRASE=""
+  [[ -n "$HOST_SHORT" ]] || { HOST_SHORT=$(printf '%s' "$WAZUH_AGENT_NAME" | tr 'A-Z_.' 'a-z--' | cut -c1-63); HOST_SHORT="${HOST_SHORT%-}"; SEED_FQDN="$HOST_SHORT"; }
+fi
+if [[ -n "$HA_MODE" ]]; then
+  [[ "$HA_MODE" =~ ^(a|b)$ ]] || die "HA_MODE must be single, a or b"
+  ha_peer_check "$HA_PEER" || die "HA_PEER: $NODE_ERR"
+  ha_vip_check "$HA_VIP" || die "HA_VIP: $NODE_ERR"
+  [[ ${#HA_PAIR_PASSWORD} -ge 16 ]] || die "HA_PAIR_PASSWORD is shorter than 16 characters"
+  [[ "$HA_PORT" =~ ^[0-9]+$ ]] && (( HA_PORT >= 1024 && HA_PORT <= 65000 )) || die "HA_PORT must be a port from 1024 to 65000"
+  [[ "$HA_VRID" =~ ^[0-9]+$ ]] && (( HA_VRID >= 1 && HA_VRID <= 255 )) || die "HA_VRID must be 1 to 255"
+  [[ "$HA_PREFER" =~ ^(a|b)?$ ]] || die "HA_PREFER must be a, b or empty"
+fi
+is_b || [[ -n "$ESET_SYSLOG_SOURCES$ECOS_SOURCES" ]] || die "no ESET cloud service selected (ESET_REGION, ECOS_REGION)"
+[[ -z "$ESET_SYSLOG_SOURCES" ]] || valid_ip_list_nonempty "$ESET_SYSLOG_SOURCES" || die "no valid ESET PROTECT source addresses"
+[[ -z "$ECOS_SOURCES" ]] || valid_ip_list_nonempty "$ECOS_SOURCES" || die "no valid ESET Cloud Office Security source address"
+if [[ -n "$SSH_ALLOWED_FROM" && -z "$SSH_ADMIN_PUBKEY" ]]; then SSH_PASSWORD_LOGIN=yes; else SSH_PASSWORD_LOGIN=no; fi
+[[ -z "$SSH_ADMIN_PUBKEY" ]] || valid_pubkey "$SSH_ADMIN_PUBKEY" || die "the SSH public key does not look valid"
+[[ -z "$SSH_ALLOWED_FROM" ]] || valid_net_list "$SSH_ALLOWED_FROM" || die "SSH_ALLOWED_FROM is not a list of IPv4 addresses or networks"
+[[ -n "$TARGET_DISK" && -n "$WAN_IF" && -n "$LAN_IF" && -n "$WAN_ADDR" && -n "$WAN_GW" && -n "$LAN_ADDR" && -n "$WAZUH_MANAGER" && -n "$DNS_SERVERS" && -n "$ADMIN_USER" && -n "$ADMIN_PASSWORD" ]] || die "incomplete configuration (missing answers?)"
+is_b || [[ -n "$WAZUH_ENROLL_PASSWORD" && -n "$FQDN" && -n "$CA_YEARS" && -n "$CERT_YEARS" && -n "$CA_PASSPHRASE" ]] || die "incomplete configuration (missing answers?)"
+[[ -b "/dev/$TARGET_DISK" ]] || die "TARGET_DISK /dev/$TARGET_DISK does not exist"
+valid_cidr "$WAN_ADDR" && host_ok "$WAN_ADDR" && valid_ip "$WAN_GW" && gw_ok "$WAN_GW" "$WAN_ADDR" || die "WAN_ADDR must be a host address/prefix (8-30) and WAN_GW another host address inside it"
+valid_cidr "$LAN_ADDR" && host_ok "$LAN_ADDR" || die "LAN_ADDR must be a host address/prefix (8-30)"
+! nets_overlap "$WAN_ADDR" "$LAN_ADDR" || die "the LAN subnet $(net_of "$LAN_ADDR") overlaps the WAN subnet $(net_of "$WAN_ADDR")"
+[[ -z "$LAN_GW" ]] || { valid_ip "$LAN_GW" && gw_ok "$LAN_GW" "$LAN_ADDR"; } || die "LAN_GW must be another host address inside the LAN subnet $(net_of "$LAN_ADDR")"
+(( ${#NODE[@]} >= 1 && ${#NODE[@]} <= MAX_NODES )) || die "WAZUH_MANAGER must hold one to $MAX_NODES IPv4 addresses (a manager, or the nodes of one cluster)"
+for k in "${!NODE[@]}"; do node_check "$k" "${NODE[k]}" || die "WAZUH_MANAGER, node $(( k + 1 )): $NODE_ERR"; done
+WAZUH_MANAGER="${NODE[*]}"
+OFF_LAN=$(off_lan "$WAZUH_MANAGER $SSH_ALLOWED_FROM")
+[[ -z "$OFF_LAN" || -n "$LAN_GW" ]] || die "LAN_GW is required: $OFF_LAN lie outside the LAN subnet $(net_of "$LAN_ADDR") and are reached through a router on the LAN side"
+valid_ip_list_nonempty "$DNS_SERVERS" || die "DNS_SERVERS must hold one or two IPv4 addresses"
+[[ -z "$NTP_SERVERS" ]] || valid_ip_list "$NTP_SERVERS" || die "NTP_SERVERS must hold IPv4 addresses"
+[[ -z "$TEST_SOURCES" ]] || valid_ip_list "$TEST_SOURCES" || die "TEST_SOURCES must hold IPv4 addresses"
+is_b || valid_identity "$FQDN" || die "FQDN is not a host name or an IPv4 address"
+[[ -z "$CERT_IP_SAN" ]] || valid_ip "$CERT_IP_SAN" || die "CERT_IP_SAN is not an IPv4 address"
+valid_tz "$TIMEZONE" || die "TIMEZONE is not a known tz database name"
+valid_hour "$UPDATE_HOUR" || die "UPDATE_HOUR must be 0-23"; valid_days "$RETENTION_DAYS" || die "RETENTION_DAYS must be 7-14"
+valid_agent_name "$WAZUH_AGENT_NAME" || die "WAZUH_AGENT_NAME: letters, digits, dots, hyphens and underscores only"
+valid_agent_name "$WAZUH_AGENT_GROUP" || die "WAZUH_AGENT_GROUP: letters, digits, dots, hyphens and underscores only"
+is_b || [[ ${#WAZUH_ENROLL_PASSWORD} -ge 8 ]] || die "WAZUH_ENROLL_PASSWORD is shorter than 8 characters"
+valid_user "$ADMIN_USER" || die "ADMIN_USER is not an acceptable account name (lower-case, not a system account)"
+[[ ${#ADMIN_PASSWORD} -ge 14 ]] || die "ADMIN_PASSWORD is shorter than 14 characters"
+pw_classes "$ADMIN_PASSWORD" || die "ADMIN_PASSWORD needs a lower-case and an upper-case letter, a digit and another character"
+is_b || [[ ${#CA_PASSPHRASE} -ge 16 ]] || die "CA_PASSPHRASE is shorter than 16 characters"
+is_b || { valid_years_ca "$CA_YEARS" || die "CA_YEARS must be 5, 10 or 15"; valid_years_cert "$CERT_YEARS" || die "CERT_YEARS must be 1, 2 or 3"; }
+[[ "$EVENTS_MAX_MB" =~ ^[1-9][0-9]*$ ]] || die "EVENTS_MAX_MB must be a number of megabytes"
+[[ "$DISK_HIGHWATER" =~ ^([5-8][0-9]|9[0-5])$ ]] || die "DISK_HIGHWATER must be a percentage from 50 to 95"
+[[ "$AUTO_REBOOT" == yes || "$AUTO_REBOOT" == no ]] || die "AUTO_REBOOT must be yes or no"
+[[ "$EDR_RECOMMEND" == yes || "$EDR_RECOMMEND" == no ]] || die "EDR_RECOMMEND must be yes or no"
+[[ -z "$EDR_INSTALL_LINK" ]] || valid_eset_link "$EDR_INSTALL_LINK" || die "EDR_INSTALL_LINK must be the https download link of an installer from ESET PROTECT (eset.com, eset.systems, e5.sk)"
+[[ -z "$EDR_MOK_PASSWORD" || "$EDR_MOK_PASSWORD" =~ ^[A-Za-z0-9]{8,16}$ ]] || die "EDR_MOK_PASSWORD: 8 to 16 letters and digits"
+[[ -z "$EDR_INSTALL_LINK" ]] || (( MEM_MB >= 1900 )) || log "warning: ${MEM_MB} MB of memory: ESET Server Security needs 2 GB, the first start will report it (esetlog edr-install after adding memory)"
+[[ "$ESET_TENANT_ID" =~ ^([A-Za-z0-9._:-]{1,64}( [A-Za-z0-9._:-]{1,64}){0,7})?$ ]] || die "ESET_TENANT_ID: up to 8 identifiers separated by single spaces, each of letters, digits, dots, colons, hyphens and underscores (the values shown as tenant= in the audit log)"
+
+# --- install -------------------------------------------------------------------------------------------------
+progress(){ [[ -n "$ANSWERS" ]] && { echo "[$1%] $2"; return; }; echo "XXX"; echo "$1"; echo "$2"; echo "XXX"; }
+install_steps() {
+  W="$(mktemp -d)"; chmod 0700 "$W"
+  if ! is_b; then
+    progress 5 "Generating the root CA and the server certificate..."
+    pki_new_ca "$W/pki" $(( CA_YEARS * 365 )) "$CA_PASSPHRASE" || { log "CA generation failed"; return 1; }
+    pki_issue "$W/pki" "$W/tls" "$FQDN" $(( CERT_YEARS * 365 )) "$CA_PASSPHRASE" "$CERT_IP_SAN" || { log "certificate issue failed"; return 1; }
+  fi
+  progress 15 "Writing the appliance image to /dev/$TARGET_DISK (this takes a few minutes)..."
+  wipefs -a "/dev/$TARGET_DISK" >>"$LOG" 2>&1 || true
+  # -n: write into the existing block device; no O_DIRECT (the medium is read-only ISO9660/squashfs)
+  qemu-img convert -f qcow2 -O raw -n "$IMG" "/dev/$TARGET_DISK" >>"$LOG" 2>&1 || { log "image write failed"; return 1; }
+  blockdev --flushbufs "/dev/$TARGET_DISK" 2>/dev/null || true
+  sync; partprobe "/dev/$TARGET_DISK" >>"$LOG" 2>&1 || true; sleep 2; command -v udevadm >/dev/null && udevadm settle 2>/dev/null || true
+  progress 60 "Placing configuration, TLS material and the first-boot seed on the new system..."
+  ROOTP=""
+  for p in $(lsblk -ln -o NAME "/dev/$TARGET_DISK" | tail -n +2); do
+    [[ -e "/dev/$p" ]] || { read -r maj min < <(tr ':' ' ' < "/sys/class/block/$p/dev"); mknod "/dev/$p" b "$maj" "$min" 2>/dev/null || true; }   # no udev (e.g. minimal environments)
+    [[ "$(blkid -o value -s TYPE "/dev/$p" 2>/dev/null)" == ext4 ]] && { ROOTP="$p"; break; }
+  done
+  [[ -n "$ROOTP" ]] || { log "root partition not found on /dev/$TARGET_DISK"; return 1; }
+  mkdir -p /mnt/target; mount "/dev/$ROOTP" /mnt/target || { log "mount failed"; return 1; }
+  tar -C /mnt/target -xpf "$PAYLOAD" || { log "payload extraction failed"; return 1; }
+  if [[ -f "$APPLIANCE_DIR/wazuh-agent.deb" ]]; then   # pinned agent package: the first boot needs no download
+    mkdir -p /mnt/target/var/cache/esetlog; cp "$APPLIANCE_DIR/wazuh-agent.deb" /mnt/target/var/cache/esetlog/wazuh-agent.deb; chmod 0644 /mnt/target/var/cache/esetlog/wazuh-agent.deb
+  fi
+  T=/mnt/target/etc/esetlog; mkdir -p "$T/tls" "$T/pki" "$T/state"
+  # sourced by the appliance's shell scripts: values are single-quoted, so nothing an operator types is interpreted
+  cfg(){ printf "%s='%s'\n" "$1" "${2//\'/\'\\\'\'}"; }
+  { cfg FQDN "$FQDN"; cfg TIMEZONE "$TIMEZONE"; cfg WAN_MAC "$WAN_MAC"; cfg LAN_MAC "$LAN_MAC"; cfg WAN_MODE "$WAN_MODE"
+    cfg WAN_ADDR "$WAN_ADDR"; cfg WAN_GW "$WAN_GW"; cfg LAN_ADDR "$LAN_ADDR"; cfg LAN_GW "$LAN_GW"
+    cfg WAZUH_MANAGER "$WAZUH_MANAGER"; cfg WAZUH_AGENT_NAME "$WAZUH_AGENT_NAME"; cfg WAZUH_AGENT_GROUP "$WAZUH_AGENT_GROUP"
+    cfg WAZUH_ENROLL_PASSWORD "$WAZUH_ENROLL_PASSWORD"; cfg WAZUH_VERSION "$(cat "$APPLIANCE_DIR/WAZUH_VERSION" 2>/dev/null || echo 4.14.9-1)"
+    cfg ESET_REGION "$ESET_REGION"; cfg ESET_SYSLOG_SOURCES "$ESET_SYSLOG_SOURCES"; cfg ECOS_REGION "$ECOS_REGION"; cfg ECOS_SOURCES "$ECOS_SOURCES"
+    cfg TEST_SOURCES "$TEST_SOURCES"; cfg ESET_TENANT_ID "$ESET_TENANT_ID"
+    cfg DNS_SERVERS "$DNS_SERVERS"; cfg NTP_SERVERS "$NTP_SERVERS"; cfg APT_MIRRORS "$APT_MIRRORS"; cfg UPDATE_HOUR "$UPDATE_HOUR"; cfg AUTO_REBOOT "$AUTO_REBOOT"
+    cfg RETENTION_DAYS "$RETENTION_DAYS"; cfg DISK_HIGHWATER "$DISK_HIGHWATER"; cfg EVENTS_MAX_MB "$EVENTS_MAX_MB"
+    cfg ADMIN_USER "$ADMIN_USER"; cfg SSH_ALLOWED_FROM "$SSH_ALLOWED_FROM"; cfg SSH_ADMIN_USER "$ADMIN_USER"; cfg SSH_ADMIN_PUBKEY "$SSH_ADMIN_PUBKEY"; cfg SSH_PASSWORD_LOGIN "$SSH_PASSWORD_LOGIN"
+    cfg CERT_IP_SAN "$CERT_IP_SAN"; cfg CERT_DAYS "$(( CERT_YEARS * 365 ))"
+    cfg HA_MODE "$HA_MODE"; cfg HA_PEER "$HA_PEER"; cfg HA_VIP "$HA_VIP"; cfg HA_PORT "$HA_PORT"; cfg HA_VRID "$HA_VRID"; cfg HA_PREFER "$HA_PREFER"
+    cfg HA_PAIR_PASSWORD "$HA_PAIR_PASSWORD"; cfg EDR_RECOMMEND "$EDR_RECOMMEND"; cfg EDR_INSTALL_LINK "$EDR_INSTALL_LINK"
+    cfg EDR_MOK_PASSWORD "$EDR_MOK_PASSWORD"; } > "$T/config"
+  if ! is_b; then
+    cp "$W/tls/ca.pem" "$W/tls/server.crt" "$W/tls/server.key" "$T/tls/"
+    cp "$W/pki/ca.pem" "$W/pki/ca.key.enc" "$W/pki/serial" "$T/pki/"
+  fi
+  echo "$VERSION" > "$T/version"
+  chmod 0700 "$T" "$T/tls" "$T/pki" "$T/state"; chmod 0600 "$T/config"; chmod 0644 "$T/version"
+  if ! is_b; then chmod 0600 "$T/tls/server.key" "$T/pki/ca.key.enc" "$T/pki/serial"; chmod 0644 "$T/tls/ca.pem" "$T/tls/server.crt" "$T/pki/ca.pem"; fi
+  # cloud-init NoCloud seed directory on the target: network for the first boot and the first-boot script
+  S=/mnt/target/var/lib/cloud/seed/nocloud; mkdir -p "$S" /mnt/target/etc/cloud/cloud.cfg.d
+  # yescrypt when mkpasswd is on the medium, else SHA-512-crypt; the password goes through stdin, never an argument
+  HASH=$(printf '%s' "$ADMIN_PASSWORD" | mkpasswd -m yescrypt --stdin 2>/dev/null) || HASH=$(openssl passwd -6 -stdin <<<"$ADMIN_PASSWORD")
+  BID=$(date -u +%Y%m%d-%H%M%S)
+  printf 'instance-id: eset-syslogger-%s\nlocal-hostname: %s\n' "$BID" "$HOST_SHORT" > "$S/meta-data"
+  dns_list=$(echo "$DNS_SERVERS" | sed 's/ /, /g')
+  wan_block="    dhcp4: false
+    dhcp6: false
+    addresses: [ \"$WAN_ADDR\" ]
+    routes:
+      - { to: default, via: $WAN_GW }
+    nameservers: { addresses: [ $dns_list ] }"
+  # first boot: a host route via the LAN-side gateway per Wazuh node outside the LAN subnet (the network files the
+  # first boot writes for the appliance also cover SSH sources outside it)
+  lan_routes=""
+  if [[ -n "$LAN_GW" ]]; then
+    for _r in $(off_lan "$WAZUH_MANAGER"); do lan_routes+="${lan_routes:+$'\n'}      - { to: $_r/32, via: $LAN_GW }"; done
+    [[ -z "$lan_routes" ]] || lan_routes="    routes:"$'\n'"$lan_routes"
+  fi
+  cat > "$S/network-config" <<NET
+version: 2
+ethernets:
+  eth0:
+    match: { macaddress: "$WAN_MAC" }
+    set-name: eth0
+    link-local: []
+$wan_block
+  eth1:
+    match: { macaddress: "$LAN_MAC" }
+    set-name: eth1
+    link-local: []
+    dhcp4: false
+    dhcp6: false
+    addresses: [ "$LAN_ADDR" ]
+$lan_routes
+NET
+  # the first start takes its packages from the chosen mirror, like every later update: cloud-init writes these two
+  # addresses into apt's mirror lists before its package stage
+  read -r apt_main apt_sec _ <<<"${APT_MIRRORS:-deb.debian.org security.debian.org}"; apt_sec="${apt_sec:-security.debian.org}"
+  cat > "$S/user-data" <<UD
+#cloud-config
+# SSH stays stopped and masked until the first boot has loaded the firewall (esetlog-ssh-setup unmasks it)
+bootcmd:
+  - [ systemctl, mask, --now, ssh.service, ssh.socket ]
+hostname: $HOST_SHORT
+fqdn: $SEED_FQDN
+prefer_fqdn_over_hostname: true
+manage_etc_hosts: true
+timezone: $TIMEZONE
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: "$ADMIN_USER"
+    gecos: eset-syslogger administrator
+    groups: [ sudo, adm ]
+    shell: /bin/bash
+    lock_passwd: false
+    passwd: "$HASH"
+chpasswd:
+  expire: false
+growpart: { mode: auto, devices: ["/"] }
+resize_rootfs: true
+apt:
+  generate_mirrorlists: true
+  primary:
+    - { arches: [ default ], uri: "$(apt_mirror_url "$apt_main")/debian" }
+  security:
+    - { arches: [ default ], uri: "$(apt_mirror_url "$apt_sec")/debian-security" }
+package_update: true
+package_upgrade: true
+packages: [ rsyslog, rsyslog-openssl, nftables, chrony, jq, ca-certificates ]
+runcmd:
+  - [ sh, -c, "mkdir -p /var/log/esetlog && /usr/local/sbin/esetlog-firstboot 2>&1 | tee -a /var/log/esetlog/firstboot.log" ]
+power_state:
+  mode: reboot
+  message: "eset-syslogger: first boot finished, rebooting"
+  timeout: 30
+  condition: test -f /etc/esetlog/state/firstboot.done
+UD
+  printf 'datasource_list: [ NoCloud, None ]\n' > /mnt/target/etc/cloud/cloud.cfg.d/90-esetlog.cfg
+  chmod 0600 "$S/user-data"
+  if is_b; then : > /tmp/ca-to-paste.pem; else cp "$W/pki/ca.pem" /tmp/ca-to-paste.pem; fi
+  sync; umount /mnt/target
+  rm -rf "$W"
+  progress 100 "Done."
+  touch /tmp/esetlog-installed                                      # completion marker, checked by the caller
+  return 0
+}
+rm -f /tmp/esetlog-installed
+if [[ -n "$ANSWERS" ]]; then install_steps || die "installation failed (see $LOG)"
+else install_steps 2>>"$LOG" | wt --title "$TITLE" --gauge "Installing..." 8 74 0; [[ ${PIPESTATUS[0]} -eq 0 ]] || die "installation failed (see $LOG)"; fi
+[[ -f /tmp/esetlog-installed ]] || die "installation did not complete (see $LOG)"
+unset CA_PASSPHRASE ADMIN_PASSWORD WAZUH_ENROLL_PASSWORD HASH HA_PAIR_PASSWORD EDR_INSTALL_LINK EDR_MOK_PASSWORD
+CAFP=""; is_b || CAFP=$(openssl x509 -in /tmp/ca-to-paste.pem -noout -fingerprint -sha256 | cut -d= -f2)
+busy "Registering the disk in the firmware boot order..."
+register_boot_entry
+# after the reboot the machine starts from its boot entry (UEFI), from the boot menu of the medium (UEFI firmware that
+# took no entry: the medium stays attached) or by the BIOS boot order (a medium still there starts it from its menu)
+if [[ ! -d /sys/firmware/efi ]]; then
+  F1="Installation finished. BIOS firmware: the installer medium is ejected"
+  F2="at the reboot; if it stays, its boot menu starts the appliance by itself."
+  RTXT="BIOS firmware: the installer medium is ejected. If the hypervisor keeps it attached or puts it back at the reboot, its boot menu starts the installed appliance by itself after 5 seconds."
+elif [[ "$BOOT_ENTRY" == yes ]]; then
+  F1="Installation finished. The firmware now starts the appliance from the"
+  F2="disk first (boot entry eset-syslogger); the medium is ejected on reboot."
+  RTXT="The machine starts the appliance from its disk (firmware boot entry 'eset-syslogger', first in the boot order). The installer medium is ejected."
+else
+  KEEP_MEDIUM=yes
+  F1="Installation finished. The firmware took no boot entry for the disk: the"
+  F2="medium stays attached and its boot menu starts the appliance by itself."
+  RTXT="The firmware did not accept a boot entry for the disk, so the installer medium stays attached: its boot menu starts the appliance by itself. To detach the medium, first move the hard disk to the top of the boot order of the virtual machine."
+fi
+# at most 17 lines of up to 74 characters: a 24x78 box on an 80x25 console (a longer host name grows or scrolls it)
+WHERE="manager"; (( ${#NODE[@]} > 1 )) && WHERE="master node"       # rules and groups of a cluster live on its master
+GROUP_TXT=""; [[ "$WAZUH_AGENT_GROUP" == default ]] || GROUP_TXT=" and create
+the group: agent_groups -a -g $WAZUH_AGENT_GROUP -q"
+HOST_TXT="$FQDN${CERT_IP_SAN:+ or $CERT_IP_SAN}"
+# two lines of settings per ESET cloud service in use; with both, the empty line before the root CA goes (17 lines)
+NEXT_ESET=""; SEP=$'\n'; ECOS_HOST="the same host"
+if [[ -n "$ESET_SYSLOG_SOURCES" ]]; then NEXT_ESET+="
+ESET PROTECT, Syslog Forwarder: host $HOST_TXT, port 6514,
+JSON, Syslog envelope, octet framing, CA validation with the root CA."
+else ECOS_HOST="host $HOST_TXT"; fi
+[[ -z "$ECOS_SOURCES" ]] || NEXT_ESET+="
+ESET Cloud Office Security, Syslogs: $ECOS_HOST, port 6514, JSON,
+newline on, custom certificate: the chain from 'esetlog show-chain'."
+[[ -z "$ESET_SYSLOG_SOURCES" || -z "$ECOS_SOURCES" ]] || SEP=""
+if is_b; then
+FINAL="$F1
+$F2
+
+FIRST START (1-6 minutes): the appliance installs its packages and
+hardens itself, then RESTARTS ONCE BY ITSELF. Node B then pairs with
+node A at $HA_PEER (same pairing password) and takes the certificate,
+the ESET settings and the enrollment password from it: nothing to set
+in the ESET consoles for node B. Log in as $ADMIN_USER (root is locked)
+and run 'esetlog ha status'.
+Wazuh: node B is an agent of its own ($WAZUH_AGENT_NAME), in the group
+of node A."
+else
+FINAL="$F1
+$F2
+
+FIRST START (1-6 minutes): the appliance installs its packages and
+hardens itself; the console shows a notice and progress lines. Then it
+RESTARTS ONCE BY ITSELF and shows the status banner. Log in as
+$ADMIN_USER (root is locked) and run 'esetlog status'.
+${SEP}Root CA certificate: next screen and anytime with 'esetlog show-ca'.
+SHA-256: ${CAFP:0:47}
+         ${CAFP:48}
+Next: install the rules (wazuh/) on the Wazuh $WHERE$GROUP_TXT, export the
+encrypted CA key offline (esetlog cert-export-ca) and set up ESET:$NEXT_ESET"
+[[ -z "$HA_MODE" ]] || FINAL="$FINAL
+HA pair: ESET gets the shared address (or the public address your edge
+forwards to it); node B follows with the same pairing password."
+fi
+log "installation finished (boot entry: $BOOT_ENTRY, medium kept: $KEEP_MEDIUM)"
+if [[ -n "$ANSWERS" ]]; then echo "$FINAL"; echo; [[ -s /tmp/ca-to-paste.pem ]] && cat /tmp/ca-to-paste.pem; echo "Rebooting in 15 seconds..."; sleep 15; do_reboot
+else
+  text_box "$FINAL" 78 24; wt --title "$TITLE - finished" "${SCROLL[@]}" --msgbox "$FINAL" "$BOX_H" 78
+  [[ -s /tmp/ca-to-paste.pem ]] && wt --title "$TITLE - root CA" --textbox /tmp/ca-to-paste.pem 24 78
+  RQ="Reboot now?\n\n$RTXT\n\nNo powers the machine off."; text_box "$RQ" 70 13
+  if wt --title "$TITLE" "${SCROLL[@]}" --yesno "$RQ" "$BOX_H" 70; then do_reboot; else do_poweroff; fi
+fi
+exit 0

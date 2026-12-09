@@ -1,0 +1,75 @@
+#!/bin/sh
+# esetlog-ssh-setup - configure the optional administrative SSH access from /etc/esetlog/config
+# used by esetlog-firstboot and esetlog ssh-enable / ssh-keys-only (these pass a staged copy in ESETLOG_CONFIG and
+# keep it only when this succeeds). Administrator account only, LAN address only, sources limited by the firewall.
+# Login with the account's public key; until one is installed and with SSH_PASSWORD_LOGIN=yes, the account password,
+# so no key has to be typed at the console.
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+CFG="${ESETLOG_CONFIG:-/etc/esetlog/config}"
+# shellcheck source=/dev/null
+. "$CFG"
+[ -n "${SSH_ALLOWED_FROM:-}" ] || { echo "SSH_ALLOWED_FROM not set"; exit 1; }
+U="${ADMIN_USER:-${SSH_ADMIN_USER:-admin}}"
+id "$U" >/dev/null 2>&1 || { echo "administrator account $U does not exist"; exit 1; }
+dpkg -s openssh-server >/dev/null 2>&1 || apt-get -y -q install openssh-server
+rm -f /etc/sudoers.d/90-esetlog-admin                      # no passwordless sudo on this appliance
+# the account itself (runuser) handles its keys: root never writes or follows a path in the home directory, which
+# the account controls; root writes only the sshd drop-in below
+asu(){ runuser -u "$U" -- "$@"; }
+AK="/home/$U/.ssh/authorized_keys"
+asu mkdir -p -m 0700 "/home/$U/.ssh" && asu chmod 0700 "/home/$U/.ssh" || { echo "cannot prepare /home/$U/.ssh as $U"; exit 1; }
+case "${SSH_ADMIN_PUBKEY:-}" in
+  ""|"(installed"*) ;;                                      # no new key given: the account keeps the keys it has
+  *) printf '%s\n' "$SSH_ADMIN_PUBKEY" | asu sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "$AK" || { echo "cannot write $AK as $U"; exit 1; } ;;
+esac
+haskey=0; asu grep -Eqs '^(ssh-|ecdsa-|sk-)' "$AK" && haskey=1
+if [ "${SSH_PASSWORD_LOGIN:-no}" = yes ] && [ "$haskey" = 0 ]; then
+  AUTH="PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthenticationMethods publickey password"
+  MODE="account password until a key is added: ssh-copy-id, then esetlog ssh-keys-only"
+else
+  [ "$haskey" = 1 ] || { echo "no public key installed for $U: add one with ssh-copy-id, or allow the password login with 'esetlog ssh-enable'"; exit 1; }
+  AUTH="PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthenticationMethods publickey"
+  MODE="keys only"
+  sed -i "s|^SSH_PASSWORD_LOGIN=.*|SSH_PASSWORD_LOGIN='no'|" "$CFG"
+fi
+mkdir -p /etc/ssh/sshd_config.d
+# sshd takes the first value of a keyword: this file must sort before the cloud image's 50-cloud-init.conf
+# (PasswordAuthentication no), which is removed as well
+rm -f /etc/ssh/sshd_config.d/90-esetlog.conf /etc/ssh/sshd_config.d/50-cloud-init.conf
+cat > /etc/ssh/sshd_config.d/00-esetlog.conf <<SSHD
+ListenAddress ${LAN_ADDR%%/*}
+AddressFamily inet
+PermitRootLogin no
+$AUTH
+AllowUsers $U
+X11Forwarding no
+AllowTcpForwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+DisableForwarding yes
+PermitTunnel no
+MaxAuthTries 3
+MaxSessions 2
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
+SSHD
+mkdir -p /etc/systemd/system/ssh.service.d
+# like the receiver, SSH runs only with the firewall up. RuntimeDirectoryPreserve: /run/sshd stays when this server
+# stops (the channel of an HA pair, a second sshd, needs it)
+printf '[Unit]\nRequires=nftables.service\nAfter=network-online.target nftables.service\nWants=network-online.target\n[Service]\nRestart=on-failure\nRestartSec=5\nRuntimeDirectoryPreserve=yes\n' > /etc/systemd/system/ssh.service.d/esetlog.conf
+systemctl daemon-reload
+# masked while SSH is off (first boot before the firewall, declined SSH, esetlog ssh-disable)
+systemctl unmask ssh.service ssh.socket >/dev/null 2>&1
+systemctl enable ssh >/dev/null 2>&1
+systemctl restart ssh 2>/dev/null || true
+[ "$haskey" = 1 ] && sed -i 's|^SSH_ADMIN_PUBKEY=.*|SSH_ADMIN_PUBKEY="(installed in /home/'"$U"'/.ssh/authorized_keys)"|' "$CFG"
+sed -i 's|^SSH_ADMIN_USER=.*|SSH_ADMIN_USER="'"$U"'"|' "$CFG"
+echo "SSH configured: user $U ($MODE; sudo asks for the password), listening on ${LAN_ADDR%%/*}, allowed from $SSH_ALLOWED_FROM"

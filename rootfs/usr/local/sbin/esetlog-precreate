@@ -1,0 +1,54 @@
+#!/bin/sh
+# esetlog-precreate - creates the empty hourly event files (UTC) for the current and the next hour, and the
+# diagnostic log files the receiver writes; runs at boot (before wazuh-agent and rsyslog) and hourly at :45 (timer)
+# The Wazuh logcollector opens a newly found file at its end (like tail -f); one it finds while still empty has
+# position 0, so everything rsyslog appends later is read.
+# Runs as root: the event store is root's with the sticky bit (group esetlog may add files, not rename or replace
+# those of others) and the event files are created there with the receiver's rights, so no symbolic link can
+# redirect what root does there. Elsewhere symbolic links are never followed and anything but a regular file is
+# left alone.
+set -u
+. /usr/local/lib/esetlog/outage.sh
+LOGD=/var/log/eset; META=/var/log/esetlog
+mkdir -p "$LOGD" "$META"
+[ -L "$LOGD" ] || [ -L "$META" ] && { logger -t esetlog-precreate "ERROR: $LOGD or $META is a symbolic link"; exit 1; }
+# ESET's products on the appliance log below it too (efs, eei, RemoteAdministrator), some as daemons of their own:
+# with them the directory may be passed through (1771: no listing; the event files stay 0640)
+_mode=1770; [ -d /opt/eset ] && _mode=1771
+chown -h root:esetlog "$LOGD" 2>/dev/null || chown -h root:root "$LOGD"; chmod "$_mode" "$LOGD"
+# the receiver reaches its files in $META, creates nothing there
+chown -h root:esetlog "$META" 2>/dev/null || chown -h root:root "$META"; chmod 0750 "$META"
+mk(){ # mk <path> <owner> <group> <mode>: create when missing
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then logger -t esetlog-precreate "WARNING: $1 is not a regular file, left alone"; return 0; fi
+  [ -e "$1" ] && return 0
+  if [ "$2" = esetlog ] && [ "$(dirname "$1")" = "$LOGD" ]; then
+    setpriv --reuid=esetlog --regid=esetlog --clear-groups install -m "$4" /dev/null "$1" 2>/dev/null && return 0
+  fi
+  install -m "$4" -o "$2" -g "$3" /dev/null "$1" 2>/dev/null || install -m "$4" /dev/null "$1"
+}
+now=$(date -u +%s)
+for off in 0 3600; do mk "$LOGD/eset-$(date -u -d "@$((now+off))" +%Y%m%d-%H).json" esetlog esetlog 0640; done
+# rsyslog (user esetlog) must be able to append to every current file, also to those created before the user existed
+getent passwd esetlog >/dev/null && find "$LOGD" -maxdepth 1 -type f -name 'eset-*.json' ! -user esetlog -exec chown -h esetlog:esetlog {} + 2>/dev/null
+for f in heartbeat.log eset-audit.log eset-nonjson.log eset-rejected.log firewall.log kernel.log rsyslogd.log tasks.log; do mk "$META/$f" esetlog esetlog 0640; done
+mk "$META/rsyslog-stats.log" esetlog esetlog 0600
+# files created before the service user existed (first boot) belong to root: hand them to the receiver, which
+# appends to them (the directory is root's, so none of them can be a planted link)
+if getent passwd esetlog >/dev/null; then
+  for f in heartbeat.log eset-audit.log eset-nonjson.log eset-rejected.log firewall.log kernel.log rsyslogd.log tasks.log rsyslog-stats.log; do
+    [ -f "$META/$f" ] && [ ! -L "$META/$f" ] && [ "$(stat -c %U "$META/$f")" != esetlog ] && chown -h esetlog:esetlog "$META/$f"
+  done
+fi
+# root services append to these; the agent reads them
+for f in update.log selfcheck.log trim.log; do mk "$META/$f" root adm 0640; done
+# lookup table of the pinned output file (outage.sh): rsyslog needs the file at start; created with an empty value,
+# which means the hourly files
+mkdir -p "$(dirname "$ESETLOG_FREEZE")"
+if [ ! -f "$ESETLOG_FREEZE" ]; then freeze_table "" > "$ESETLOG_FREEZE"; chmod 0644 "$ESETLOG_FREEZE"; fi
+# the two local logs may pre-exist from the image (owned by root); /var/log belongs to root, so a regular file there
+# can be handed to the receiver safely
+for f in /var/log/syslog /var/log/auth.log; do
+  mk "$f" esetlog esetlog 0640
+  if [ -f "$f" ] && [ ! -L "$f" ] && getent passwd esetlog >/dev/null; then chown -h esetlog:esetlog "$f"; chmod 0640 "$f"; fi
+done
+exit 0

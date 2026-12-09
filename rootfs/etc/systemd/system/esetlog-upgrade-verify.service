@@ -1,0 +1,7 @@
+[Unit]
+Description=eset-syslogger: check the appliance after an upgrade, roll back when it is not healthy
+After=network-online.target rsyslog.service nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/esetlog-upgrade verify

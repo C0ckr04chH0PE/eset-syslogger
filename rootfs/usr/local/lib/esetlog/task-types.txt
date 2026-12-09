@@ -1,0 +1,32 @@
+# task-types.txt - the types of ESET PROTECT client tasks as ESET's audit log names them ("of type ...")
+# esetlog set-task-type checks a type entered by hand against it; the Wazuh rules match them case-insensitively
+Modules update
+Modules update rollback
+Check for application update
+Delete ransomware remediation backup
+Diagnostics
+End computer isolation from network
+Export managed application configuration
+Isolate computer from network
+Product activation
+On-demand scan
+Quarantine management
+Restore ransomware remediation backup
+Run SysInspector script
+Server scan
+Software install
+SysInspector log request
+Upload quarantined file
+Vulnerability scan
+Reset cloned agent
+Rogue Detection Sensor database reset
+Stop managing (uninstall ESET Management Agent)
+Upgrade agent
+Display message
+Log out
+Operating system update
+Run command
+Shutdown computer
+Software uninstall
+Anti-Theft actions
+Live Terminal

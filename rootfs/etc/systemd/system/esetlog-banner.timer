@@ -1,0 +1,9 @@
+[Unit]
+Description=eset-syslogger: refresh the console banner every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

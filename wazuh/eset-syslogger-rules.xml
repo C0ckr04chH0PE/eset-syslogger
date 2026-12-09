@@ -1,0 +1,1760 @@
+<!--
+  eset-syslogger-rules.xml - Wazuh manager rules for what the eset-syslogger appliance delivers: ESET PROTECT
+  events, heartbeats and messages in other formats, ESET Cloud Office Security messages (JSON lines from
+  /var/log/eset/eset-*.json, decoded by the built-in json decoder) and the appliance's own logs. Rule IDs
+  100500-100833.
+
+  Install: copy to /var/ossec/etc/rules/ on the manager, chown root:wazuh, chmod 660, check with wazuh-analysisd -t,
+  restart the manager. Test: wazuh-logtest -l /var/log/eset/eset-20260101-00.json (rule 100600 requires that
+  location). The stock rules 42001-42009 expect a BSD syslog header with program name ERAServer and do not match.
+
+  Field names follow ESET's "Events exported to JSON format", with the variants seen in real exports:
+  occured/occurred, "ESET Inspect Alert"/"EnterpriseInspectorAlert_Event", "Incident_Event"/"Incidents",
+  "HipsAggregated_Event"/"HIPSAggregated_Event". Members whose names start with collector_ come from the appliance:
+  collector_truncated and collector_rest on an event ESET shortened, collector_event on the objects it writes itself
+  (heartbeats, messages that are not a JSON event, task_run: the run of a client task with its looked-up type).
+  $(hostname) in descriptions expands to the agent name (the appliance), so $(ipv4) is used; the endpoint name is in
+  data.hostname. No suppression rules by design: every event produces an alert, only the level differs. Correlations
+  use the groups eset_threat, eset_detection, eset_edr and eset_firewall, so every detection counts whatever its level.
+  Wazuh mails level 12 and above (email_alert_level, default 12); that is kept for what needs a person now, and
+  potentially unwanted or unsafe applications stay below it (wazuh/README.md, "Levels and e-mail").
+-->
+<group name="eset,eset_protect,">
+
+  <!-- parent of every line of the event files; alone it means a JSON object without an event type -->
+  <rule id="100600" level="3">
+    <decoded_as>json</decoded_as>
+    <location>/var/log/eset/</location>
+    <description>ESET PROTECT: message without an event type</description>
+  </rule>
+
+  <!-- every ESET event (a JSON object with an event type) -->
+  <rule id="100500" level="3">
+    <if_sid>100600</if_sid>
+    <field name="event_type">\.+</field>
+    <description>ESET PROTECT: $(event_type) on $(ipv4)</description>
+    <options>no_full_log</options>
+  </rule>
+
+  <!-- event types without a rule of their own, level by ESET severity (Information, Notice, Warning, Error, Critical,
+       Fatal). Wazuh evaluates sibling rules from the highest level down, so these must not be siblings of the
+       specific ones (they would shadow the audit and EDR chains, for one): hence the hop through 100509. -->
+  <rule id="100509" level="3">
+    <if_sid>100500</if_sid>
+    <field name="event_type" negate="yes">^Threat_Event$|^FirewallAggregated_Event$|^HipsAggregated_Event$|^HIPSAggregated_Event$|^FilteredWebsites_Event$|^BlockedFiles_Event$|^EnterpriseInspectorAlert_Event$|^ESET Inspect Alert$|^Incident_Event$|^Incidents$|^Audit_Event$|^Test$</field>
+    <description>ESET PROTECT: $(event_type) on $(ipv4)</description>
+  </rule>
+  <rule id="100501" level="5">
+    <if_sid>100509</if_sid>
+    <field name="severity">^Warning$</field>
+    <description>ESET PROTECT [Warning] $(event_type) on $(ipv4)</description>
+  </rule>
+  <rule id="100502" level="7">
+    <if_sid>100509</if_sid>
+    <field name="severity">^Error$</field>
+    <description>ESET PROTECT [Error] $(event_type) on $(ipv4)</description>
+  </rule>
+  <rule id="100503" level="12">
+    <if_sid>100509</if_sid>
+    <field name="severity">^Critical$|^Fatal$</field>
+    <description>ESET PROTECT [$(severity)] $(event_type) on $(ipv4)</description>
+    <group>eset_r100503,</group>
+  </rule>
+
+  <!-- the test message of the console's syslog settings ("Test log"): no endpoint, no tenant -->
+  <rule id="100508" level="3">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^Test$</field>
+    <description>ESET PROTECT: test message from the console ($(message), $(source))</description>
+    <group>eset_test,</group>
+  </rule>
+
+  <!-- Antivirus: the level says what was found and whether ESET dealt with it. Mailed (12 and up): every malware
+       detection, also one ESET removed, ransomware, a web shell, a detection that needs the endpoint restarted.
+       Potentially unwanted or unsafe applications (threat types "Potentially unwanted application", "Potentially
+       unsafe application", "Application", "Suspicious application", EICAR's "test file") stay below 12: real
+       exports show the same ones again at every scheduled scan of the endpoints that keep them. -->
+  <rule id="100510" level="12">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^Threat_Event$</field>
+    <description>ESET detection: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
+    <group>malware,eset_threat,eset_detection,eset_r100510,</group>
+  </rule>
+  <rule id="100518" level="14">
+    <if_sid>100510</if_sid>
+    <field name="threat_name" type="pcre2">(?i)filecoder|ransom</field>
+    <description>ESET detection of RANSOMWARE: $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken), handled: $(threat_handled)</description>
+    <mitre><id>T1486</id></mitre>
+    <group>malware,ransomware,eset_threat,eset_detection,eset_r100518,</group>
+  </rule>
+  <rule id="100511" level="12">
+    <if_sid>100510</if_sid>
+    <field name="threat_handled">^false$</field>
+    <description>ESET detection NOT HANDLED: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri) (user $(username), process $(processname))</description>
+    <group>malware,eset_threat,eset_detection,eset_r100511,</group>
+  </rule>
+  <rule id="100519" level="12">
+    <if_sid>100511</if_sid>
+    <field name="threat_name" type="pcre2">(?i)webshell</field>
+    <description>ESET detection NOT HANDLED: web shell $(threat_name) on $(ipv4), object $(object_uri)</description>
+    <mitre><id>T1505.003</id></mitre>
+    <group>malware,webshell,eset_threat,eset_detection,eset_r100519,</group>
+  </rule>
+  <rule id="100517" level="9">
+    <if_sid>100511</if_sid>
+    <field name="threat_type">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <description>ESET detection not handled, potentially unwanted or unsafe application: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri)</description>
+    <group>pua,eset_threat,eset_detection,</group>
+  </rule>
+  <rule id="100504" level="12">
+    <if_sid>100510</if_sid>
+    <field name="threat_handled">^true$</field>
+    <field name="threat_name" type="pcre2">(?i)webshell</field>
+    <description>ESET detection: web shell $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
+    <mitre><id>T1505.003</id></mitre>
+    <group>malware,webshell,eset_threat,eset_detection,eset_r100504,</group>
+  </rule>
+  <rule id="100512" level="12">
+    <if_sid>100510</if_sid>
+    <field name="need_restart">^true$</field>
+    <description>ESET detection $(threat_name) ($(threat_type)) on $(ipv4): endpoint restart required</description>
+    <group>malware,eset_threat,eset_detection,eset_r100512,</group>
+  </rule>
+  <rule id="100782" level="12">
+    <if_sid>100510</if_sid>
+    <field name="scanner_id" type="pcre2">(?i)memory</field>
+    <description>ESET detection in MEMORY (advanced memory scanner): $(threat_name) ($(threat_type)) on $(ipv4), action: $(action_taken)</description>
+    <group>malware,eset_threat,eset_notification_equivalent,eset_detection,eset_r100782,</group>
+  </rule>
+  <rule id="100516" level="6">
+    <if_sid>100510</if_sid>
+    <field name="threat_handled">^true$</field>
+    <field name="threat_type">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <field name="threat_name" type="pcre2" negate="yes">(?i)webshell|filecoder|ransom</field>
+    <description>ESET detection, potentially unwanted or unsafe application: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
+    <group>pua,eset_threat,eset_detection,</group>
+  </rule>
+  <!-- correlations over every detection, whatever its final level (group eset_threat); the threat type of the
+       detection that completes the count decides between malware and potentially unwanted applications -->
+  <rule id="100513" level="12" frequency="3" timeframe="3600">
+    <global_frequency />
+    <if_matched_group>eset_threat</if_matched_group>
+    <field name="event_type">^Threat_Event$</field>
+    <field name="threat_type" negate="yes">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <same_field>threat_name</same_field>
+    <different_field>ipv4</different_field>
+    <description>ESET: the same malware $(threat_name) 3 times within an hour, on more than one endpoint (possible outbreak)</description>
+    <group>malware,outbreak,eset_detection,</group>
+  </rule>
+  <rule id="100506" level="8" frequency="3" timeframe="3600">
+    <global_frequency />
+    <if_matched_group>eset_threat</if_matched_group>
+    <field name="event_type">^Threat_Event$</field>
+    <field name="threat_type">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <same_field>threat_name</same_field>
+    <different_field>ipv4</different_field>
+    <description>ESET: the same potentially unwanted or unsafe application $(threat_name) 3 times within an hour, on more than one endpoint</description>
+    <group>pua,eset_detection,</group>
+  </rule>
+  <rule id="100514" level="12" frequency="4" timeframe="1800">
+    <global_frequency />
+    <if_matched_group>eset_threat</if_matched_group>
+    <field name="event_type">^Threat_Event$</field>
+    <field name="threat_type" negate="yes">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <same_field>ipv4</same_field>
+    <description>ESET: repeated malware detections (>=4 in 30 min) on endpoint $(ipv4)</description>
+    <group>malware,eset_detection,</group>
+  </rule>
+  <rule id="100507" level="7" frequency="4" timeframe="1800">
+    <global_frequency />
+    <if_matched_group>eset_threat</if_matched_group>
+    <field name="event_type">^Threat_Event$</field>
+    <field name="threat_type">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <same_field>ipv4</same_field>
+    <description>ESET: repeated detections of potentially unwanted or unsafe applications (>=4 in 30 min) on endpoint $(ipv4)</description>
+    <group>pua,eset_detection,</group>
+  </rule>
+
+  <!-- Firewall -->
+  <rule id="100520" level="5">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^FirewallAggregated_Event$</field>
+    <description>ESET firewall: $(event) from $(source_address):$(source_port) to $(target_address):$(target_port) ($(protocol)) on $(ipv4), x$(aggregate_count)</description>
+    <group>firewall,eset_firewall,</group>
+  </rule>
+  <rule id="100521" level="8">
+    <if_sid>100520</if_sid>
+    <field name="threat_name">\.+</field>
+    <description>ESET firewall/IDS: $(threat_name) from $(source_address) on $(ipv4)</description>
+    <group>ids,eset_firewall,</group>
+  </rule>
+  <rule id="100522" level="9">
+    <if_sid>100520</if_sid>
+    <field name="severity">^Critical$|^Fatal$</field>
+    <description>ESET firewall [$(severity)]: $(event) from $(source_address):$(source_port) to $(target_address):$(target_port) ($(protocol)) on $(ipv4), x$(aggregate_count)</description>
+    <group>firewall,eset_firewall,</group>
+  </rule>
+
+  <!-- HIPS -->
+  <rule id="100530" level="6">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^HipsAggregated_Event$|^HIPSAggregated_Event$</field>
+    <description>ESET HIPS: $(application), $(operation) $(target) on $(ipv4), rule $(rule_name), action $(action)</description>
+    <group>hips,</group>
+  </rule>
+
+  <!-- Web protection -->
+  <rule id="100540" level="5">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^FilteredWebsites_Event$</field>
+    <description>ESET web protection: $(event) $(object_uri) on $(ipv4) (user $(username), $(action_taken))</description>
+    <group>web,</group>
+  </rule>
+
+  <!-- Blocked files -->
+  <rule id="100550" level="7">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^BlockedFiles_Event$</field>
+    <description>ESET blocked file: $(object_uri) on $(ipv4) ($(cause), $(action))</description>
+    <group>malware,</group>
+  </rule>
+
+  <!-- HIPS, web protection and blocked-file events that ESET rates Critical or Fatal -->
+  <rule id="100505" level="9">
+    <if_sid>100530,100540,100550</if_sid>
+    <field name="severity">^Critical$|^Fatal$</field>
+    <description>ESET PROTECT [$(severity)] $(event_type) on $(ipv4)</description>
+  </rule>
+
+  <!-- ESET Inspect (EDR): level by severity_score (0-100) and severity. Mailed: a detection ESET rates Critical or
+       Fatal, a score of 90 or more, a burst of detections on one endpoint. -->
+  <rule id="100560" level="5">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^EnterpriseInspectorAlert_Event$|^ESET Inspect Alert$</field>
+    <description>ESET Inspect (low): $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <group>edr,eset_edr,</group>
+  </rule>
+  <rule id="100562" level="8">
+    <if_sid>100560</if_sid>
+    <field name="severity_score" type="pcre2">^[4-6][0-9]$</field>
+    <description>ESET Inspect (medium): $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <group>edr,eset_edr,</group>
+  </rule>
+  <rule id="100563" level="10">
+    <if_sid>100560</if_sid>
+    <field name="severity_score" type="pcre2">^[7-8][0-9]$</field>
+    <description>ESET Inspect (high): $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <group>edr,eset_edr,</group>
+  </rule>
+  <rule id="100565" level="12">
+    <if_sid>100560</if_sid>
+    <field name="severity_score" type="pcre2">^(?:9[0-9]|100)$</field>
+    <description>ESET Inspect (very high): $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <group>edr,eset_edr,eset_r100565,</group>
+  </rule>
+  <rule id="100561" level="12">
+    <if_sid>100560</if_sid>
+    <field name="severity">^Critical$|^Fatal$</field>
+    <description>ESET Inspect CRITICAL: $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <group>edr,eset_edr,eset_r100561,</group>
+  </rule>
+  <rule id="100564" level="12" frequency="5" timeframe="600">
+    <global_frequency />
+    <if_matched_group>eset_edr</if_matched_group>
+    <same_field>ipv4</same_field>
+    <description>ESET Inspect: burst of EDR alerts (>=5 in 10 min) on endpoint $(ipv4)</description>
+    <group>edr,</group>
+  </rule>
+
+  <!-- Incidents (ESET PROTECT 6.2+): mailed when new and rated Warning or higher by ESET -->
+  <rule id="100570" level="8">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^Incident_Event$|^Incidents$</field>
+    <description>ESET incident $(action): $(name) [$(status)] devices: $(device_count), indicators: $(indicator_count) - $(url)</description>
+    <group>incident,</group>
+  </rule>
+  <rule id="100571" level="12">
+    <if_sid>100570</if_sid>
+    <action type="pcre2">^Create$</action>
+    <field name="severity">^Warning$|^Error$|^Critical$|^Fatal$</field>
+    <description>ESET NEW incident [$(severity)]: $(name), devices: $(device_count), indicators: $(indicator_count) - $(url)</description>
+    <group>incident,eset_r100571,</group>
+  </rule>
+  <rule id="100572" level="10">
+    <if_sid>100570</if_sid>
+    <action type="pcre2">^Create$</action>
+    <description>ESET new incident: $(name), devices: $(device_count), indicators: $(indicator_count) - $(url)</description>
+    <group>incident,</group>
+  </rule>
+
+  <!-- console audit log. Mailed: every failed login, changes of console accounts, the syslog export switched off or
+       deleted (the feed into Wazuh stops). Exclusions are what an intruder sets to blind the protection. ESET
+       Inspect's own console logs here too, domain "ESET Inspect". -->
+  <rule id="100580" level="3">
+    <if_sid>100500</if_sid>
+    <field name="event_type">^Audit_Event$</field>
+    <description>ESET audit: $(domain) / $(action) $(target) by $(dstuser): $(result)</description>
+    <group>audit,</group>
+  </rule>
+  <rule id="100581" level="12">
+    <if_sid>100580</if_sid>
+    <action>Login attempt</action>
+    <field name="result">^Failure$|^Failed$|^Fail</field>
+    <description>ESET audit: FAILED login to the ESET console, account $(target) - $(detail)</description>
+    <group>authentication_failed,</group>
+  </rule>
+  <rule id="100582" level="12" frequency="5" timeframe="300">
+    <global_frequency />
+    <if_matched_sid>100581</if_matched_sid>
+    <same_field>target</same_field>
+    <description>ESET audit: multiple failed logins to the ESET console (>=5 in 5 min), account $(target)</description>
+    <mitre><id>T1110</id></mitre>
+    <group>authentication_failures,</group>
+  </rule>
+  <rule id="100583" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Native user$</field>
+    <action type="pcre2">^(Create|Delete|Modify)$</action>
+    <description>ESET audit: console account change - $(action) $(target) by $(dstuser)</description>
+    <group>account_changed,eset_r100583,</group>
+  </rule>
+  <rule id="100584" level="5">
+    <if_sid>100580</if_sid>
+    <field name="severity">^Warning$|^Error$|^Critical$|^Fatal$</field>
+    <description>ESET audit [$(severity)]: $(domain) / $(action) $(target) by $(dstuser): $(result) - $(detail)</description>
+    <group>audit,</group>
+  </rule>
+  <rule id="100585" level="10">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Exclusion$</field>
+    <description>ESET audit: exclusion $(action) by $(dstuser): $(result) - $(detail)</description>
+    <mitre><id>T1562.001</id></mitre>
+    <group>audit,policy_changed,</group>
+  </rule>
+  <rule id="100586" level="6">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Policy$</field>
+    <description>ESET audit: policy $(action) by $(dstuser): $(result) - $(detail)</description>
+    <group>audit,policy_changed,</group>
+  </rule>
+  <rule id="100587" level="8">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Syslog export$</field>
+    <description>ESET audit: syslog export (the feed into Wazuh) $(action) by $(dstuser): $(result) - $(detail)</description>
+    <group>audit,</group>
+  </rule>
+  <rule id="100588" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Syslog export$</field>
+    <field name="detail" type="pcre2">(?i)disabled|deleted|removed</field>
+    <description>ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(detail) (no more ESET events to Wazuh)</description>
+    <mitre><id>T1562.008</id></mitre>
+    <group>audit,eset_r100588,</group>
+  </rule>
+  <rule id="100589" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Syslog export$</field>
+    <action type="pcre2">^(Delete|Disable|Remove)</action>
+    <description>ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(action) (no more ESET events to Wazuh)</description>
+    <mitre><id>T1562.008</id></mitre>
+    <group>audit,eset_r100589,</group>
+  </rule>
+  <!-- remote terminal session to an endpoint (Live Terminal in the console, "Connect via Terminal" in ESET Inspect).
+       ESET logs the session as domain "Computer", actions "Terminal connection" and "Terminal disconnection"
+       (computer, group, session and process in the detail). The client task "Live Terminal" that opens it has rules
+       of its own (100739 created, level 10; 100771 run, level 12), so a session opened from the console mails twice:
+       the run of its task and the connection. -->
+  <rule id="100640" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Computer$</field>
+    <action type="pcre2">^Terminal connection$</action>
+    <description>ESET Live Terminal: REMOTE TERMINAL SESSION opened by $(dstuser), endpoint $(ipv4): $(detail)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>audit,eset_terminal,eset_r100640,</group>
+  </rule>
+  <rule id="100641" level="5">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Computer$</field>
+    <action type="pcre2">^Terminal disconnection$</action>
+    <description>ESET Live Terminal: session closed by $(dstuser), endpoint $(ipv4): $(detail)</description>
+    <group>audit,eset_terminal,</group>
+  </rule>
+  <!-- other wordings: a domain or action that names a terminal or a remote shell (the end of a session excepted),
+       an ESET Inspect entry whose action or detail does -->
+  <rule id="100642" level="12">
+    <if_sid>100580</if_sid>
+    <regex type="pcre2">"(?:domain|action)":"(?!Terminal disconnection")(?:[^"\\]|\\.)*(?i:terminal|remote shell|live response)</regex>
+    <description>ESET audit: REMOTE TERMINAL session - $(domain) / $(action) by $(dstuser): $(detail)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>audit,eset_terminal,eset_r100642,</group>
+  </rule>
+  <rule id="100643" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^ESET Inspect$</field>
+    <regex type="pcre2">"(?:action|detail)":"(?![^"]*(?i:disconnect))(?:[^"\\]|\\.)*(?i:terminal|remote shell|shell session|live response)</regex>
+    <description>ESET Inspect audit: REMOTE TERMINAL session - $(action) by $(dstuser): $(detail)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>audit,eset_terminal,eset_r100643,</group>
+  </rule>
+
+  <!-- client and server tasks created in the console: the audit entry names the task type ("Creating client task
+       ''NAME'' of type ''TYPE''."), one rule per type; a type without a rule of its own takes 100700 -->
+  <!-- task types created: begin -->
+  <rule id="100701" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:(?:application )?modules? update)''</field>
+    <description>ESET task created, type Modules update: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100702" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:(?:application )?modules? update rollback|modules rollback)''</field>
+    <description>ESET task created, type Modules update rollback: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100703" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:check for (?:application |product )?updates?)''</field>
+    <description>ESET task created, type Check for application update: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100704" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:delete ransomware remediation backups?)''</field>
+    <description>ESET task created, type Delete ransomware remediation backup: $(detail) by $(dstuser)</description>
+    <mitre><id>T1490</id></mitre>
+    <group>audit,eset_task,eset_r100704,</group>
+  </rule>
+  <rule id="100705" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:diagnostics?)''</field>
+    <description>ESET task created, type Diagnostics: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100706" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:end (?:computer )?isolation from network|end network isolation)''</field>
+    <description>ESET task created, type End computer isolation from network: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100707" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:export managed (?:application|product)s? configuration)''</field>
+    <description>ESET task created, type Export managed application configuration: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100708" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:isolate (?:computer )?from network|network isolation|isolate computer)''</field>
+    <description>ESET task created, type Isolate computer from network: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,eset_r100708,</group>
+  </rule>
+  <rule id="100709" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:product activation)''</field>
+    <description>ESET task created, type Product activation: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100710" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:on-?demand scan)''</field>
+    <description>ESET task created, type On-demand scan: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100711" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:quarantine management)''</field>
+    <description>ESET task created, type Quarantine management: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100712" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:restore ransomware remediation backups?)''</field>
+    <description>ESET task created, type Restore ransomware remediation backup: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,eset_r100712,</group>
+  </rule>
+  <rule id="100713" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:run sysinspector script)''</field>
+    <description>ESET task created, type Run SysInspector script: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100714" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:server scan)''</field>
+    <description>ESET task created, type Server scan: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100715" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:software install(?:ation)?)''</field>
+    <description>ESET task created, type Software install: $(detail) by $(dstuser)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100716" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:sysinspector log request(?: \(windows only\))?)''</field>
+    <description>ESET task created, type SysInspector log request: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100717" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:upload quarantined file)''</field>
+    <description>ESET task created, type Upload quarantined file: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100718" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:vulnerability scan)''</field>
+    <description>ESET task created, type Vulnerability scan: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100719" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:reset cloned agent)''</field>
+    <description>ESET task created, type Reset cloned agent: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100720" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:rogue detection sensor database reset)''</field>
+    <description>ESET task created, type Rogue Detection Sensor database reset: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100721" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:stop managing(?: \(uninstall eset management agent\))?|uninstall eset management agent)''</field>
+    <description>ESET task created, type Stop managing (uninstall ESET Management Agent): $(detail) by $(dstuser)</description>
+    <mitre><id>T1562.001</id></mitre>
+    <group>audit,eset_task,eset_r100721,</group>
+  </rule>
+  <rule id="100722" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:upgrade (?:eset management )?agent|(?:eset management )?agent upgrade)''</field>
+    <description>ESET task created, type Upgrade agent: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100723" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:display message)''</field>
+    <description>ESET task created, type Display message: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100724" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:log ?out)''</field>
+    <description>ESET task created, type Log out: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100725" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:operating system update)''</field>
+    <description>ESET task created, type Operating system update: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100726" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:run command)''</field>
+    <description>ESET task created, type Run command: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <mitre><id>T1072</id></mitre>
+    <group>audit,eset_task,eset_r100726,</group>
+  </rule>
+  <rule id="100727" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:shut ?down computer)''</field>
+    <description>ESET task created, type Shutdown computer: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100728" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:software uninstall(?:ation)?)''</field>
+    <description>ESET task created, type Software uninstall: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100729" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:anti-?theft actions?)''</field>
+    <description>ESET task created, type Anti-Theft actions: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,eset_r100729,</group>
+  </rule>
+  <rule id="100730" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:delete not connecting computers?)''</field>
+    <description>ESET task created, type Delete not connecting computers: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100731" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:generate report)''</field>
+    <description>ESET task created, type Generate report: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100732" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:rename computers?)''</field>
+    <description>ESET task created, type Rename computers: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100733" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:disable user)''</field>
+    <description>ESET task created, type Disable user: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100734" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:enable user)''</field>
+    <description>ESET task created, type Enable user: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100735" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:reset user passwords?)''</field>
+    <description>ESET task created, type Reset user passwords: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100736" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:revoke sessions?)''</field>
+    <description>ESET task created, type Revoke sessions: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100737" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:disable all associated devices)''</field>
+    <description>ESET task created, type Disable all associated devices: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100738" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:enable all associated devices)''</field>
+    <description>ESET task created, type Enable all associated devices: $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100739" level="10">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">(?i)of type ''(?:live terminal)''</field>
+    <description>ESET task created, type Live Terminal: $(detail) by $(dstuser)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>audit,eset_task,</group>
+  </rule>
+  <rule id="100700" level="3">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Client task$|^Server task$</field>
+    <action type="pcre2">^Create$</action>
+    <description>ESET task created (a type without a rule of its own): $(detail) by $(dstuser)</description>
+    <group>audit,eset_task,</group>
+  </rule>
+  <!-- task types created: end -->
+
+  <!-- objects the appliance writes itself into the event files (member collector_event): heartbeats, events ESET
+       shortened before their event type, messages not in JSON. An event shortened after its event type keeps the
+       rule of its type above and carries collector_truncated: yes. -->
+  <rule id="100601" level="3">
+    <if_sid>100600</if_sid>
+    <field name="collector_event">\.+</field>
+    <description>ESET PROTECT: $(collector_event) message received by the appliance</description>
+  </rule>
+  <rule id="100602" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^heartbeat$</field>
+    <description>ESET PROTECT heartbeat from $(srcip)</description>
+    <options>no_full_log</options>
+    <group>eset_heartbeat,</group>
+  </rule>
+  <rule id="100603" level="6">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^truncated$</field>
+    <description>ESET PROTECT: event shortened by ESET before its event type (the members that arrived are in the alert, the rest of the text in collector_rest)</description>
+    <group>eset_truncated,</group>
+  </rule>
+  <rule id="100604" level="6">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^unparsed$</field>
+    <description>ESET PROTECT: message from $(srcip) that is neither JSON, CEF nor LEEF (as received in the field message)</description>
+    <group>eset_unparsed,</group>
+  </rule>
+  <!-- CEF and LEEF: the message as received, plus what its header says (category, name and severity_number:
+       2 Information, 3 Notice, 5 Warning, 7 Error, 8 Critical, 10 Fatal). The rules above are written for JSON. -->
+  <rule id="100605" level="3">
+    <if_sid>100604</if_sid>
+    <field name="format">^cef$|^leef$</field>
+    <description>ESET PROTECT ($(format)): $(category): $(name)</description>
+  </rule>
+  <rule id="100606" level="5">
+    <if_sid>100605</if_sid>
+    <field name="severity_number">^5$|^6$</field>
+    <description>ESET PROTECT ($(format)) [Warning] $(category): $(name)</description>
+  </rule>
+  <rule id="100607" level="7">
+    <if_sid>100605</if_sid>
+    <field name="severity_number">^7$</field>
+    <description>ESET PROTECT ($(format)) [Error] $(category): $(name)</description>
+  </rule>
+  <rule id="100608" level="12">
+    <if_sid>100605</if_sid>
+    <field name="severity_number">^8$|^9$|^10$</field>
+    <description>ESET PROTECT ($(format)) [Critical] $(category): $(name)</description>
+  </rule>
+  <rule id="100609" level="8">
+    <if_sid>100605</if_sid>
+    <field name="category">^ESET Threat Event$</field>
+    <description>ESET detection ($(format)): $(name)</description>
+    <group>malware,</group>
+  </rule>
+  <rule id="100610" level="10">
+    <if_sid>100605</if_sid>
+    <field name="category">^ESET Incident Event$</field>
+    <description>ESET incident ($(format)): $(name)</description>
+    <group>incident,</group>
+  </rule>
+
+  <!-- runs of client tasks: ESET's audit entry ("Client trigger" / "Assign": "Assigning client task ''NAME'' to
+       computer ''TARGET'' with trigger ''TRIGGER''.") names the task, not its type. The appliance writes a task_run
+       object next to it with the type it learned from the task's creation (task_type_source learned), one set with
+       esetlog set-task-type (taught), or none when it never saw the task created (unknown).
+       See wazuh/README.md, "Client tasks". -->
+  <!-- task types run: begin -->
+  <rule id="100741" level="8">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type_source">^unknown$</field>
+    <description>ESET task run, type not known to the appliance (it never saw the task created; esetlog set-task-type): task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100742" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:(?:application )?modules? update)$</field>
+    <description>ESET task run, type Modules update: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100743" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:(?:application )?modules? update rollback|modules rollback)$</field>
+    <description>ESET task run, type Modules update rollback: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100744" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:check for (?:application |product )?updates?)$</field>
+    <description>ESET task run, type Check for application update: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100745" level="12">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:delete ransomware remediation backups?)$</field>
+    <description>ESET task run, type Delete ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <mitre><id>T1490</id></mitre>
+    <group>eset_task_run,eset_r100745,</group>
+  </rule>
+  <rule id="100746" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:diagnostics?)$</field>
+    <description>ESET task run, type Diagnostics: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100747" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:end (?:computer )?isolation from network|end network isolation)$</field>
+    <description>ESET task run, type End computer isolation from network: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100748" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:export managed (?:application|product)s? configuration)$</field>
+    <description>ESET task run, type Export managed application configuration: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100749" level="12">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:isolate (?:computer )?from network|network isolation|isolate computer)$</field>
+    <description>ESET task run, type Isolate computer from network: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,eset_r100749,</group>
+  </rule>
+  <rule id="100750" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:product activation)$</field>
+    <description>ESET task run, type Product activation: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100751" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:on-?demand scan)$</field>
+    <description>ESET task run, type On-demand scan: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100752" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:quarantine management)$</field>
+    <description>ESET task run, type Quarantine management: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100753" level="12">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:restore ransomware remediation backups?)$</field>
+    <description>ESET task run, type Restore ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,eset_r100753,</group>
+  </rule>
+  <rule id="100754" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:run sysinspector script)$</field>
+    <description>ESET task run, type Run SysInspector script: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100755" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:server scan)$</field>
+    <description>ESET task run, type Server scan: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100756" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:software install(?:ation)?)$</field>
+    <description>ESET task run, type Software install: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100757" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:sysinspector log request(?: \(windows only\))?)$</field>
+    <description>ESET task run, type SysInspector log request: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100758" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:upload quarantined file)$</field>
+    <description>ESET task run, type Upload quarantined file: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100759" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:vulnerability scan)$</field>
+    <description>ESET task run, type Vulnerability scan: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100760" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:reset cloned agent)$</field>
+    <description>ESET task run, type Reset cloned agent: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100761" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:rogue detection sensor database reset)$</field>
+    <description>ESET task run, type Rogue Detection Sensor database reset: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100762" level="12">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:stop managing(?: \(uninstall eset management agent\))?|uninstall eset management agent)$</field>
+    <description>ESET task run, type Stop managing (uninstall ESET Management Agent): task $(task_name) on $(task_target) by $(dstuser)</description>
+    <mitre><id>T1562.001</id></mitre>
+    <group>eset_task_run,eset_r100762,</group>
+  </rule>
+  <rule id="100763" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:upgrade (?:eset management )?agent|(?:eset management )?agent upgrade)$</field>
+    <description>ESET task run, type Upgrade agent: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100764" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:display message)$</field>
+    <description>ESET task run, type Display message: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100765" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:log ?out)$</field>
+    <description>ESET task run, type Log out: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100766" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:operating system update)$</field>
+    <description>ESET task run, type Operating system update: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100767" level="12">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:run command)$</field>
+    <description>ESET task run, type Run command: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>eset_task_run,eset_r100767,</group>
+  </rule>
+  <rule id="100768" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:shut ?down computer)$</field>
+    <description>ESET task run, type Shutdown computer: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100769" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:software uninstall(?:ation)?)$</field>
+    <description>ESET task run, type Software uninstall: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <rule id="100770" level="12">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:anti-?theft actions?)$</field>
+    <description>ESET task run, type Anti-Theft actions: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,eset_r100770,</group>
+  </rule>
+  <rule id="100771" level="12">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <field name="task_type" type="pcre2">(?i)^(?:live terminal)$</field>
+    <description>ESET task run, type Live Terminal: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <mitre><id>T1072</id></mitre>
+    <group>eset_task_run,eset_r100771,</group>
+  </rule>
+  <rule id="100740" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^task_run$</field>
+    <description>ESET task run, type $(task_type): task $(task_name) on $(task_target) by $(dstuser)</description>
+    <group>eset_task_run,</group>
+  </rule>
+  <!-- task types run: end -->
+
+  <!-- ESET Cloud Office Security (Microsoft 365, Google Workspace) in JSON: flat objects whose member LogType names
+       the kind of message (scanResultLog, auditLog), members in Pascal case (From, To, Subject, Action, Status, User,
+       TimeStamp...). ECOS in CEF or LEEF takes the rules 100604-100610. -->
+  <rule id="100630" level="3">
+    <if_sid>100600</if_sid>
+    <field name="LogType">\.+</field>
+    <description>ESET Cloud Office Security: $(LogType)</description>
+    <group>ecos,</group>
+  </rule>
+  <rule id="100631" level="3">
+    <if_sid>100630</if_sid>
+    <field name="LogType">^scanResultLog$</field>
+    <description>ESET Cloud Office Security scan result: $(Subject) (from $(From) to $(To))</description>
+    <group>ecos,ecos_scan,</group>
+  </rule>
+  <rule id="100632" level="3">
+    <if_sid>100631</if_sid>
+    <field name="Subject">^ESET Cloud Office Security test message$</field>
+    <description>ESET Cloud Office Security: test message from the console (Syslogs, Send test log)</description>
+    <group>ecos,eset_test,</group>
+  </rule>
+  <!-- ESET does not document the member that carries the scan result: these rules take any member, except the
+       addresses and the subject, whose value is the result (Malware, also "Malware (detected by ESET LiveGuard
+       Advanced)", or Error) -->
+  <rule id="100633" level="12">
+    <if_sid>100631</if_sid>
+    <regex type="pcre2">"(?!(?:Subject|From|To|Sender|MailboxOwner|FileName)")[A-Za-z]+":"(?i:malware)</regex>
+    <description>ESET Cloud Office Security: MALWARE (from $(From) to $(To), subject $(Subject))</description>
+    <group>ecos,ecos_scan,malware,eset_r100633,</group>
+  </rule>
+  <rule id="100634" level="12">
+    <if_sid>100631</if_sid>
+    <regex type="pcre2">"(?!(?:Subject|From|To|Sender|MailboxOwner|FileName)")[A-Za-z]+":"Error"</regex>
+    <description>ESET Cloud Office Security: scan ERROR (from $(From) to $(To), subject $(Subject))</description>
+    <group>ecos,ecos_scan,eset_r100634,</group>
+  </rule>
+  <rule id="100636" level="3">
+    <if_sid>100630</if_sid>
+    <field name="LogType">^auditLog$</field>
+    <description>ESET Cloud Office Security audit: $(Action) ($(Section)) by $(User) from $(IpAddress): $(Status)</description>
+    <group>ecos,audit,</group>
+  </rule>
+  <rule id="100637" level="6">
+    <if_sid>100636</if_sid>
+    <!-- "Status" is the name of a static field of Wazuh: the rule reads the member in the event itself -->
+    <regex type="pcre2">"Status":"(?!Succeeded")[^"]*"</regex>
+    <description>ESET Cloud Office Security audit: $(Action) ($(Section)) by $(User) from $(IpAddress) did not succeed: $(Status)</description>
+    <group>ecos,audit,</group>
+  </rule>
+
+  <!-- ESET PROTECT's default notifications that the syslog export can stand for, rebuilt with ESET's thresholds
+       (malware outbreak: 100 detections in 10 minutes; network attack: 100 firewall events in a minute; detection
+       in memory; HIPS of high severity; a new computer). What only ESET knows stays its notification; when one
+       fires, its audit entry ("Notification" / "Start") is 100785, level 10, never mailed: ESET mails it already
+       (wazuh/README.md, "ESET's notifications in Wazuh"). The outbreak rule is level 13 because Wazuh stops
+       counting at an event that a correlation of the same level or higher used (100513): at 12 it would not fire
+       while the same malware spreads. -->
+  <rule id="100780" level="13" frequency="100" timeframe="600">
+    <global_frequency />
+    <if_matched_group>eset_detection</if_matched_group>
+    <field name="event_type">^Threat_Event$</field>
+    <description>ESET: MALWARE OUTBREAK, 100 or more antivirus detections within 10 minutes (ESET's default notification)</description>
+    <group>malware,outbreak,eset_notification_equivalent,eset_detection,</group>
+  </rule>
+  <rule id="100781" level="12" frequency="100" timeframe="60">
+    <global_frequency />
+    <if_matched_group>eset_firewall</if_matched_group>
+    <field name="event_type">^FirewallAggregated_Event$</field>
+    <description>ESET: NETWORK ATTACK, 100 or more firewall events within a minute (ESET's default notification)</description>
+    <group>firewall,attack,eset_notification_equivalent,eset_firewall,</group>
+  </rule>
+  <rule id="100783" level="12">
+    <if_sid>100530</if_sid>
+    <field name="severity">^Critical$|^Fatal$</field>
+    <description>ESET HIPS of HIGH SEVERITY: $(application), $(operation) $(target) on $(ipv4), rule $(rule_name), action $(action)</description>
+    <group>hips,eset_notification_equivalent,eset_r100783,</group>
+  </rule>
+  <rule id="100784" level="12">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Computer$</field>
+    <action type="pcre2">^Create$</action>
+    <field name="detail" type="pcre2">^Creating found computer</field>
+    <description>ESET: NEW COMPUTER connected for the first time: $(detail)</description>
+    <group>audit,eset_notification_equivalent,eset_r100784,</group>
+  </rule>
+  <rule id="100785" level="10">
+    <if_sid>100580</if_sid>
+    <field name="domain">^Notification$</field>
+    <action type="pcre2">^Start$</action>
+    <description>ESET notification fired in the console: $(detail)</description>
+    <options>no_email_alert</options>
+    <group>audit,eset_notification,</group>
+  </rule>
+
+
+  <!-- 100800-100833: the same event a second time (sent again by the appliance after a failure, or by ESET after a
+       broken connection). Each mailing rule for one event has a group of its own (eset_r<id>) and a repeat rule: a
+       copy with the same collector_id (the appliance's hash of the event as received) and time (occured; TimeStamp
+       for ECOS) as an alert of that rule in the last 15 minutes, from either node of a pair, is logged at level 3
+       and not mailed. A copy can only pass for an alert that says the same. The manager keeps alerts in memory only
+       (memory_size, 8192 of all agents by default): a copy that comes much later, through another node of a Wazuh
+       cluster or after a restart of the manager is mailed again. No repeat rule for 100581: identical failed logins
+       of one second are separate attempts, and 100582 has to count them.
+       See wazuh/README.md, "The same event twice (100800-100833)". -->
+  <rule id="100800" level="3" frequency="2" timeframe="900">
+    <if_sid>100503</if_sid>
+    <if_matched_group>eset_r100503</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100503, not mailed: ESET PROTECT [$(severity)] $(event_type) on $(ipv4)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100801" level="3" frequency="2" timeframe="900">
+    <if_sid>100504</if_sid>
+    <if_matched_group>eset_r100504</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100504, not mailed: ESET detection: web shell $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100802" level="3" frequency="2" timeframe="900">
+    <if_sid>100510</if_sid>
+    <if_matched_group>eset_r100510</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100510, not mailed: ESET detection: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100803" level="3" frequency="2" timeframe="900">
+    <if_sid>100511</if_sid>
+    <if_matched_group>eset_r100511</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100511, not mailed: ESET detection NOT HANDLED: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri) (user $(username), process $(processname))</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100804" level="3" frequency="2" timeframe="900">
+    <if_sid>100512</if_sid>
+    <if_matched_group>eset_r100512</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100512, not mailed: ESET detection $(threat_name) ($(threat_type)) on $(ipv4): endpoint restart required</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100805" level="3" frequency="2" timeframe="900">
+    <if_sid>100518</if_sid>
+    <if_matched_group>eset_r100518</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100518, not mailed: ESET detection of RANSOMWARE: $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken), handled: $(threat_handled)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100806" level="3" frequency="2" timeframe="900">
+    <if_sid>100519</if_sid>
+    <if_matched_group>eset_r100519</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100519, not mailed: ESET detection NOT HANDLED: web shell $(threat_name) on $(ipv4), object $(object_uri)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100807" level="3" frequency="2" timeframe="900">
+    <if_sid>100561</if_sid>
+    <if_matched_group>eset_r100561</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100561, not mailed: ESET Inspect CRITICAL: $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100808" level="3" frequency="2" timeframe="900">
+    <if_sid>100565</if_sid>
+    <if_matched_group>eset_r100565</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100565, not mailed: ESET Inspect (very high): $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100809" level="3" frequency="2" timeframe="900">
+    <if_sid>100571</if_sid>
+    <if_matched_group>eset_r100571</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100571, not mailed: ESET NEW incident [$(severity)]: $(name), devices: $(device_count), indicators: $(indicator_count) - $(url)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100810" level="3" frequency="2" timeframe="900">
+    <if_sid>100583</if_sid>
+    <if_matched_group>eset_r100583</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100583, not mailed: ESET audit: console account change - $(action) $(target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100811" level="3" frequency="2" timeframe="900">
+    <if_sid>100588</if_sid>
+    <if_matched_group>eset_r100588</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100588, not mailed: ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(detail) (no more ESET events to Wazuh)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100812" level="3" frequency="2" timeframe="900">
+    <if_sid>100589</if_sid>
+    <if_matched_group>eset_r100589</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100589, not mailed: ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(action) (no more ESET events to Wazuh)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100813" level="3" frequency="2" timeframe="900">
+    <if_sid>100640</if_sid>
+    <if_matched_group>eset_r100640</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100640, not mailed: ESET Live Terminal: REMOTE TERMINAL SESSION opened by $(dstuser), endpoint $(ipv4): $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100814" level="3" frequency="2" timeframe="900">
+    <if_sid>100642</if_sid>
+    <if_matched_group>eset_r100642</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100642, not mailed: ESET audit: REMOTE TERMINAL session - $(domain) / $(action) by $(dstuser): $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100815" level="3" frequency="2" timeframe="900">
+    <if_sid>100643</if_sid>
+    <if_matched_group>eset_r100643</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100643, not mailed: ESET Inspect audit: REMOTE TERMINAL session - $(action) by $(dstuser): $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100816" level="3" frequency="2" timeframe="900">
+    <if_sid>100704</if_sid>
+    <if_matched_group>eset_r100704</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100704, not mailed: ESET task created, type Delete ransomware remediation backup: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100817" level="3" frequency="2" timeframe="900">
+    <if_sid>100708</if_sid>
+    <if_matched_group>eset_r100708</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100708, not mailed: ESET task created, type Isolate computer from network: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100818" level="3" frequency="2" timeframe="900">
+    <if_sid>100712</if_sid>
+    <if_matched_group>eset_r100712</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100712, not mailed: ESET task created, type Restore ransomware remediation backup: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100819" level="3" frequency="2" timeframe="900">
+    <if_sid>100721</if_sid>
+    <if_matched_group>eset_r100721</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100721, not mailed: ESET task created, type Stop managing (uninstall ESET Management Agent): $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100820" level="3" frequency="2" timeframe="900">
+    <if_sid>100726</if_sid>
+    <if_matched_group>eset_r100726</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100726, not mailed: ESET task created, type Run command: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100821" level="3" frequency="2" timeframe="900">
+    <if_sid>100729</if_sid>
+    <if_matched_group>eset_r100729</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100729, not mailed: ESET task created, type Anti-Theft actions: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100822" level="3" frequency="2" timeframe="900">
+    <if_sid>100745</if_sid>
+    <if_matched_group>eset_r100745</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100745, not mailed: ESET task run, type Delete ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100823" level="3" frequency="2" timeframe="900">
+    <if_sid>100749</if_sid>
+    <if_matched_group>eset_r100749</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100749, not mailed: ESET task run, type Isolate computer from network: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100824" level="3" frequency="2" timeframe="900">
+    <if_sid>100753</if_sid>
+    <if_matched_group>eset_r100753</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100753, not mailed: ESET task run, type Restore ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100825" level="3" frequency="2" timeframe="900">
+    <if_sid>100762</if_sid>
+    <if_matched_group>eset_r100762</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100762, not mailed: ESET task run, type Stop managing (uninstall ESET Management Agent): task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100826" level="3" frequency="2" timeframe="900">
+    <if_sid>100767</if_sid>
+    <if_matched_group>eset_r100767</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100767, not mailed: ESET task run, type Run command: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100827" level="3" frequency="2" timeframe="900">
+    <if_sid>100770</if_sid>
+    <if_matched_group>eset_r100770</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100770, not mailed: ESET task run, type Anti-Theft actions: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100828" level="3" frequency="2" timeframe="900">
+    <if_sid>100771</if_sid>
+    <if_matched_group>eset_r100771</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100771, not mailed: ESET task run, type Live Terminal: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100829" level="3" frequency="2" timeframe="900">
+    <if_sid>100782</if_sid>
+    <if_matched_group>eset_r100782</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100782, not mailed: ESET detection in MEMORY (advanced memory scanner): $(threat_name) ($(threat_type)) on $(ipv4), action: $(action_taken)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100830" level="3" frequency="2" timeframe="900">
+    <if_sid>100783</if_sid>
+    <if_matched_group>eset_r100783</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100783, not mailed: ESET HIPS of HIGH SEVERITY: $(application), $(operation) $(target) on $(ipv4), rule $(rule_name), action $(action)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100831" level="3" frequency="2" timeframe="900">
+    <if_sid>100784</if_sid>
+    <if_matched_group>eset_r100784</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>occured</same_field>
+    <global_frequency />
+    <description>Repeat of 100784, not mailed: ESET: NEW COMPUTER connected for the first time: $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100832" level="3" frequency="2" timeframe="900">
+    <if_sid>100633</if_sid>
+    <if_matched_group>eset_r100633</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>TimeStamp</same_field>
+    <global_frequency />
+    <description>Repeat of 100633, not mailed: ESET Cloud Office Security: MALWARE (from $(From) to $(To), subject $(Subject))</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+  <rule id="100833" level="3" frequency="2" timeframe="900">
+    <if_sid>100634</if_sid>
+    <if_matched_group>eset_r100634</if_matched_group>
+    <same_field>collector_id</same_field>
+    <same_field>TimeStamp</same_field>
+    <global_frequency />
+    <description>Repeat of 100634, not mailed: ESET Cloud Office Security: scan ERROR (from $(From) to $(To), subject $(Subject))</description>
+    <options>no_email_alert</options>
+    <group>eset_repeat,</group>
+  </rule>
+
+  <!-- the appliance itself: firewall drops (kernel log via nftables, decoded by the stock kernel decoder and
+       claimed by stock rule 4100), update window, retention, tenant filter, self-check -->
+  <rule id="100590" level="4">
+    <if_sid>4100</if_sid>
+    <match>nft-drop-in: </match>
+    <description>eset-syslogger: inbound connection dropped by the firewall (WAN/LAN)</description>
+    <group>firewall_drop,</group>
+  </rule>
+  <rule id="100591" level="9" frequency="8" timeframe="60">
+    <if_matched_sid>100590</if_matched_sid>
+    <description>eset-syslogger: burst of firewall drops (the appliance logs at most 10 per minute): scan or misconfiguration</description>
+    <group>firewall_drop,recon,</group>
+  </rule>
+  <rule id="100592" level="6">
+    <if_sid>4100</if_sid>
+    <match>nft-drop-out: </match>
+    <description>eset-syslogger: OUTBOUND connection blocked by the firewall (unexpected traffic from the appliance)</description>
+    <group>firewall_drop,</group>
+  </rule>
+  <rule id="100593" level="7">
+    <program_name>^esetlog-update$</program_name>
+    <match>ERROR</match>
+    <description>eset-syslogger: OS update window failed</description>
+  </rule>
+  <rule id="100594" level="5">
+    <program_name>^esetlog-cleanup$</program_name>
+    <match>WARNING</match>
+    <description>eset-syslogger: event file removed early or before the Wazuh manager had confirmed it completely</description>
+  </rule>
+  <rule id="100595" level="6">
+    <program_name>^esetlog-cleanup$</program_name>
+    <match>DISK</match>
+    <description>eset-syslogger: disk high-water mark reached, oldest event files deleted early</description>
+  </rule>
+  <rule id="100596" level="8">
+    <location>/var/log/esetlog/eset-rejected.log</location>
+    <match>REJECTED (tenant not pinned here)</match>
+    <description>eset-syslogger: message from another ESET tenant rejected (tenant filter)</description>
+    <group>eset,access_control,</group>
+  </rule>
+  <rule id="100597" level="7">
+    <program_name>^esetlog-selfcheck$</program_name>
+    <match>WARNING</match>
+    <description>eset-syslogger self-check warning (the message names the condition; see the full log)</description>
+  </rule>
+  <rule id="100598" level="12">
+    <if_sid>100597</if_sid>
+    <match>no ESET heartbeat</match>
+    <description>eset-syslogger: ESET stopped sending (no heartbeat): check the ESET console, certificate and source addresses</description>
+    <group>eset,availability,</group>
+  </rule>
+
+  <!-- delivery to the manager: the outage guard (esetlog-watchdog) and the hooks of the agent's unit
+       (esetlog-agent), both from the appliance's system log -->
+  <rule id="100611" level="3">
+    <program_name>^esetlog-watchdog$</program_name>
+    <description>eset-syslogger outage guard (the message is in the full log)</description>
+  </rule>
+  <rule id="100612" level="12">
+    <if_sid>100611</if_sid>
+    <match>manager not answering</match>
+    <description>eset-syslogger: the Wazuh manager did not answer the appliance: event reading was paused, the events waited on the appliance</description>
+    <group>availability,</group>
+  </rule>
+  <rule id="100613" level="5">
+    <if_sid>100611</if_sid>
+    <match>event reading continued where it stopped</match>
+    <description>eset-syslogger: event reading continued after a pause, nothing is repeated</description>
+  </rule>
+  <rule id="100614" level="7">
+    <if_sid>100611</if_sid>
+    <match>restarting the agent, it reads again</match>
+    <description>eset-syslogger: events are read again from the positions the manager had confirmed (some events arrive a second time)</description>
+    <group>availability,</group>
+  </rule>
+  <rule id="100615" level="4">
+    <if_sid>100611</if_sid>
+    <match>event reading held back</match>
+    <description>eset-syslogger: event reading held back while the agent sends a backlog</description>
+  </rule>
+  <rule id="100616" level="5">
+    <if_sid>100611</if_sid>
+    <match>the receiver continues in</match>
+    <description>eset-syslogger: the event file written while no reader followed has passed 1 GB, a new one was started</description>
+  </rule>
+  <rule id="100617" level="3">
+    <program_name>^esetlog-agent$</program_name>
+    <description>eset-syslogger: start or stop of the Wazuh agent on the appliance (the message is in the full log)</description>
+  </rule>
+  <rule id="100618" level="5">
+    <if_sid>100617</if_sid>
+    <match>are sent again</match>
+    <description>eset-syslogger: after the agent's start, what was read before and not confirmed is sent again (some events arrive a second time)</description>
+  </rule>
+  <rule id="100619" level="10">
+    <if_sid>100617</if_sid>
+    <match>ERROR</match>
+    <description>eset-syslogger: the confirmed read positions could not be set at the agent's start</description>
+  </rule>
+  <rule id="100620" level="6">
+    <if_sid>100617</if_sid>
+    <match>waiting for a Wazuh node</match>
+    <description>eset-syslogger: the agent's start waited for a Wazuh node to answer</description>
+    <group>availability,</group>
+  </rule>
+
+  <!-- the log of the Wazuh agent on the appliance (ossec.log; the level word follows the program name). Lines of its
+       file reader end in the manager's own rule 700 (level 0) first: 100623 takes them from there. -->
+  <rule id="100621" level="5">
+    <location>/var/ossec/logs/ossec.log</location>
+    <match>WARNING: </match>
+    <description>eset-syslogger: warning of the Wazuh agent on the appliance (the message is in the full log)</description>
+  </rule>
+  <rule id="100622" level="7">
+    <location>/var/ossec/logs/ossec.log</location>
+    <match>ERROR: |CRITICAL: </match>
+    <description>eset-syslogger: error of the Wazuh agent on the appliance (the message is in the full log)</description>
+  </rule>
+  <rule id="100623" level="9">
+    <if_sid>100621, 100622, 700</if_sid>
+    <match>message queue is full|Agent buffer is full|Socket busy, discarding|Unable to send message to|Partial write to server|Error creating encrypted message</match>
+    <description>eset-syslogger: the Wazuh agent on the appliance dropped a message; the outage guard has the files read again from the confirmed positions</description>
+    <group>availability,</group>
+  </rule>
+
+  <!-- HA pair (docs/HA.md): the pair's daemon, the pairing and keepalived's role changes log under the tag
+       esetlog-ha, the pair's update window under esetlog-update; the self-check repeats a lasting condition
+       (children of 100597). Level 12: a takeover without a plan, both or neither node holding the shared address,
+       a stopped update of the pair. -->
+  <rule id="100650" level="3">
+    <program_name>^esetlog-ha$</program_name>
+    <description>eset-syslogger HA pair: event of the pair (the message is in the full log)</description>
+    <group>ha,</group>
+  </rule>
+  <rule id="100651" level="12">
+    <if_sid>100650</if_sid>
+    <match>TAKEOVER: </match>
+    <description>eset-syslogger HA pair: the standby node took over the shared address without a plan (the active node stopped answering or failed)</description>
+    <group>ha,availability,</group>
+  </rule>
+  <rule id="100652" level="12">
+    <if_sid>100650</if_sid>
+    <match>BOTH NODES ACTIVE|NO ACTIVE NODE</match>
+    <description>eset-syslogger HA pair: both or neither node holds the shared address</description>
+    <group>ha,availability,</group>
+  </rule>
+  <rule id="100653" level="12">
+    <if_sid>100650</if_sid>
+    <match>UPDATE STOPPED</match>
+    <description>eset-syslogger HA pair: a node was not healthy after the restart of its update; the other node does not update</description>
+    <group>ha,availability,</group>
+  </rule>
+  <rule id="100654" level="10">
+    <if_sid>100650</if_sid>
+    <match>PEER UNREACHABLE</match>
+    <description>eset-syslogger HA pair: the other node does not answer on the channel</description>
+    <group>ha,availability,</group>
+  </rule>
+  <rule id="100655" level="10">
+    <if_sid>100650</if_sid>
+    <match>NOT ELIGIBLE|GAVE UP the active role|SWITCHOVER FAILED</match>
+    <description>eset-syslogger HA pair: a node is not eligible for the shared address, gave up the active role, or a switchover failed</description>
+    <group>ha,availability,</group>
+  </rule>
+  <rule id="100656" level="8">
+    <if_sid>100650</if_sid>
+    <match>SETTINGS DIFFER|CERTIFICATE DIFFERS</match>
+    <description>eset-syslogger HA pair: the nodes have had different settings or certificates for 10 minutes</description>
+    <group>ha,</group>
+  </rule>
+  <rule id="100657" level="8">
+    <if_sid>100650</if_sid>
+    <match>PAIRED: |unpaired: </match>
+    <description>eset-syslogger HA pair: the nodes paired, or a node forgot the other one</description>
+    <group>ha,</group>
+  </rule>
+  <rule id="100658" level="5">
+    <if_sid>100650</if_sid>
+    <match>planned switchover|role ACTIVE|role standby|held as standby|eligible again</match>
+    <description>eset-syslogger HA pair: role of a node (planned switchover, start, maintenance)</description>
+    <group>ha,</group>
+  </rule>
+  <rule id="100659" level="12">
+    <program_name>^esetlog-update$</program_name>
+    <match>UPDATE STOPPED</match>
+    <description>eset-syslogger HA pair: the update window of the pair stopped (a node failed its update or did not take over)</description>
+    <group>ha,availability,</group>
+  </rule>
+  <!-- upgrade of the appliance's own code (esetlog upgrade, esetlog-upgrade): staged, installed, checked after the
+       restart; level 12 when the new version was not healthy and the old one was put back -->
+  <rule id="100680" level="3">
+    <program_name>^esetlog-upgrade$</program_name>
+    <description>eset-syslogger: upgrade of the appliance (the message is in the full log)</description>
+    <group>upgrade,</group>
+  </rule>
+  <rule id="100681" level="5">
+    <if_sid>100680</if_sid>
+    <match>staged:|installed|finished</match>
+    <description>eset-syslogger: upgrade of the appliance staged, installed or finished</description>
+    <group>upgrade,</group>
+  </rule>
+  <rule id="100682" level="10">
+    <if_sid>100680</if_sid>
+    <match>ERROR</match>
+    <description>eset-syslogger: upgrade of the appliance failed (the old version stays or was put back)</description>
+    <group>upgrade,</group>
+  </rule>
+  <rule id="100683" level="12">
+    <if_sid>100680</if_sid>
+    <match>UPGRADE ROLLED BACK</match>
+    <description>eset-syslogger: the upgraded appliance was not healthy after its restart, the old version was put back</description>
+    <group>upgrade,availability,</group>
+  </rule>
+  <!-- the CIS settings of the appliance (esetlog-harden), applied at the first boot and by every upgrade -->
+  <rule id="100684" level="3">
+    <program_name>^esetlog-harden$</program_name>
+    <description>eset-syslogger: CIS settings of the appliance (the message is in the full log)</description>
+    <group>hardening,</group>
+  </rule>
+  <rule id="100685" level="7">
+    <if_sid>100684</if_sid>
+    <match>ERROR: |WARNING: </match>
+    <description>eset-syslogger: a step of the CIS settings of the appliance failed (the next upgrade runs it again)</description>
+    <group>hardening,</group>
+  </rule>
+  <rule id="100660" level="12">
+    <if_sid>100597</if_sid>
+    <match>HA pair: BOTH nodes|HA pair: NO node holds</match>
+    <description>eset-syslogger self-check: both or neither node of the HA pair holds the shared address</description>
+    <group>ha,availability,</group>
+  </rule>
+  <rule id="100661" level="10">
+    <if_sid>100597</if_sid>
+    <match>does not answer on the channel|NOT ELIGIBLE for the shared address|HA pair: not paired</match>
+    <description>eset-syslogger self-check: the HA pair is incomplete (the other node silent, this node not eligible, or not paired)</description>
+    <group>ha,availability,</group>
+  </rule>
+  <rule id="100662" level="8">
+    <if_sid>100597</if_sid>
+    <match>HA pair: </match>
+    <description>eset-syslogger self-check: HA pair (different certificates or settings, held as standby, a service of the pair restarted)</description>
+    <group>ha,</group>
+  </rule>
+
+  <!-- ESET's own products on the appliance (docs/EDR.md), recommended but optional: the self-check reports them
+       missing once a day while recommended, and an agent or protection that does not work -->
+  <rule id="100670" level="3">
+    <if_sid>100597</if_sid>
+    <match>ESET on this appliance: not installed</match>
+    <description>eset-syslogger: ESET's products are not installed on the appliance (recommended; reported once a day)</description>
+    <group>eset_on_appliance,</group>
+  </rule>
+  <rule id="100671" level="10">
+    <if_sid>100597</if_sid>
+    <match>ESET on this appliance: the ESET Management Agent is|protection runs WITHOUT|ESET on this appliance: protection is</match>
+    <description>eset-syslogger: ESET's agent or protection on the appliance does not work</description>
+    <group>eset_on_appliance,availability,</group>
+  </rule>
+  <rule id="100672" level="10">
+    <if_sid>100597</if_sid>
+    <match>ESET on this appliance: the scanning does not exclude</match>
+    <description>eset-syslogger: ESET's scanning on the appliance does not exclude the event store (an event file can be quarantined before Wazuh reads it)</description>
+    <group>eset_on_appliance,</group>
+  </rule>
+  <rule id="100676" level="5">
+    <if_sid>100597</if_sid>
+    <match>protection waits for its signing key</match>
+    <description>eset-syslogger: ESET's protection on the appliance waits for its module signing key (restart and confirm at the console)</description>
+    <group>eset_on_appliance,</group>
+  </rule>
+  <rule id="100673" level="3">
+    <program_name>^esetlog-edr$</program_name>
+    <description>eset-syslogger: ESET's products on the appliance (the message is in the full log)</description>
+    <group>eset_on_appliance,</group>
+  </rule>
+  <rule id="100674" level="8">
+    <if_sid>100673</if_sid>
+    <match>running |products removed|outbound to ESET open|outbound to ESET closed|key is queued</match>
+    <description>eset-syslogger: ESET's products installed or removed on the appliance, or its outbound path to ESET changed</description>
+    <group>eset_on_appliance,</group>
+  </rule>
+  <rule id="100675" level="7">
+    <if_sid>100673</if_sid>
+    <match>ERROR: |warning: </match>
+    <description>eset-syslogger: a step of the installation of ESET's products on the appliance failed</description>
+    <group>eset_on_appliance,</group>
+  </rule>
+</group>

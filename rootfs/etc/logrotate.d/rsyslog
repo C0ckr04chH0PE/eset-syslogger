@@ -1,0 +1,2 @@
+# eset-syslogger: replaces Debian's rsyslog stanza. The Wazuh agent reads /var/log/syslog and /var/log/auth.log, so
+# esetlog-rotate rotates them (/etc/esetlog/logrotate-agent.conf), not this file.

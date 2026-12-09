@@ -1,0 +1,12 @@
+# local configuration and secrets (never commit)
+config.env
+pki/
+out/
+cache/
+work/
+*.iso
+*.vhdx
+*.qcow2
+*.vmdk
+*.raw
+node_modules/

@@ -1,0 +1,9 @@
+[Unit]
+Description=eset-syslogger: OS update window (mirrors are opened in the firewall only for the duration)
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/esetlog-update
+TimeoutStartSec=3h

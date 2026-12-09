@@ -1,0 +1,2 @@
+// eset-syslogger (CIS 1.4.2): the bootloader configuration readable by root only, also after a kernel or GRUB update
+DPkg::Post-Invoke { "if [ -f /boot/grub/grub.cfg ]; then chmod 0600 /boot/grub/grub.cfg; fi"; };

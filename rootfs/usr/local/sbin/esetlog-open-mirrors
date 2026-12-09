@@ -1,0 +1,21 @@
+#!/bin/sh
+# esetlog-open-mirrors - allow the addresses of named hosts through the firewall for a limited time (apt, first boot)
+#   esetlog-open-mirrors <hours> <host> [host ...]
+#   esetlog-open-mirrors --close                    remove the pins and flush the set
+# names resolve through the allowed resolvers; the addresses go into the nft set mirror and are pinned in /etc/hosts,
+# so the clients connect to exactly these addresses
+set -u
+if [ "${1:-}" = "--close" ]; then sed -i '/ # esetlog-mirror$/d' /etc/hosts; nft flush set inet filter mirror 2>/dev/null; exit 0; fi
+hours="${1:?hours}"; shift
+sed -i '/ # esetlog-mirror$/d' /etc/hosts
+rc=0
+for host in "$@"; do
+  ips="$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u)"
+  if [ -z "$ips" ]; then echo "ERROR: cannot resolve $host (DNS blocked?)"; rc=1; continue; fi
+  echo "$host resolves to $(printf '%s' "$ips" | tr '\n' ' ')"
+  for ip in $ips; do
+    nft add element inet filter mirror "{ $ip timeout ${hours}h }" 2>/dev/null || echo "warning: nft add $ip failed"
+    printf '%s %s # esetlog-mirror\n' "$ip" "$host" >> /etc/hosts
+  done
+done
+exit $rc

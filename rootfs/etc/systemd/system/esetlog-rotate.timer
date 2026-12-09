@@ -1,0 +1,10 @@
+[Unit]
+Description=eset-syslogger: hourly rotation run for the logs the Wazuh agent reads
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

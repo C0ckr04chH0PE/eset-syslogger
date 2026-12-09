@@ -1,0 +1,794 @@
+#!/bin/sh
+# esetlog - administration tool of the eset-syslogger appliance (docs/OPERATIONS.md, "Console tool")
+# run by the administrator on the console or over SSH; needs root and re-executes itself through sudo
+set -u
+[ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
+CFG=/etc/esetlog/config; TLS=/etc/esetlog/tls; PKI=/etc/esetlog/pki; LOGD=/var/log/eset; META=/var/log/esetlog
+LIB=/usr/local/lib/esetlog
+# the receiver owns TASKD: root reads it with the receiver's rights and never writes there; TAUGHT (types set by
+# hand) is root's file, which the receiver's helper reads
+TASKD=/var/lib/esetlog-tasks; TAUGHT=/etc/esetlog/tasks-taught
+as_receiver(){ setpriv --reuid=esetlog --regid=esetlog --clear-groups -- "$@"; }
+VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
+# shellcheck source=/dev/null
+. "$CFG" 2>/dev/null || true
+# shellcheck source=/dev/null
+[ -f "$LIB/regions.env" ] && . "$LIB/regions.env"
+# shellcheck source=/dev/null
+[ -f "$LIB/pki.sh" ] && . "$LIB/pki.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/wazuh.env" ] && . "$LIB/wazuh.env"
+# shellcheck source=/dev/null
+[ -f "$LIB/outage.sh" ] && . "$LIB/outage.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/delivery.sh" ] && . "$LIB/delivery.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/nodes.sh" ] && . "$LIB/nodes.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/ha.sh" ] && . "$LIB/ha.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/edr.sh" ] && . "$LIB/edr.sh"
+c(){ printf '\033[1m%s\033[0m\n' "$*"; }
+NL='
+'
+re(){ # re <value> <ERE>: the value is a single line and matches (a value with a newline never does)
+  case "$1" in *"$NL"*) return 1 ;; esac; printf '%s\n' "$1" | grep -Eq -- "$2"; }
+OLDCFG=""                                       # the configuration before the first change of this command (undo)
+keep_old(){ [ -n "$OLDCFG" ] || OLDCFG=$(cat "$CFG") || exit 1; }
+setcfg(){ # setcfg KEY "value" [file]: written single-quoted, so any character is safe when the file is sourced;
+  # without [file] it changes the configuration and keeps the previous content for undo
+  case "$2" in *"$NL"*) echo "ERROR: $1 takes one line only: nothing changed"; exit 1 ;; esac
+  _f="${3:-$CFG}"; [ "$_f" != "$CFG" ] || keep_old
+  _v=$(printf '%s' "$2" | sed "s/'/'\\\\''/g")
+  (umask 077; { grep -v "^$1=" "$_f"; printf "%s='%s'\n" "$1" "$_v"; } > "$_f.new") && cat "$_f.new" > "$_f"; rm -f "$_f.new"
+}
+undo(){ # undo "what failed": writes the configuration back as it was before this command, renders it again, fails
+  echo "ERROR: $1"
+  [ -n "$OLDCFG" ] || exit 1
+  printf '%s\n' "$OLDCFG" > "$CFG"
+  if /usr/local/sbin/esetlog-render >/dev/null && nft -f /etc/nftables.conf; then echo "the previous configuration is restored and applied: nothing changed"
+  else echo "ERROR: the previous configuration is restored but does not apply either (esetlog doctor)"; fi
+  exit 1
+}
+stage(){ # stage: a private copy of the configuration ($N) for changes that are saved only once they worked
+  N=$(mktemp) && cat "$CFG" > "$N" || exit 1; trap 'rm -f "$N"' EXIT; }
+ssh_setup(){ # esetlog-ssh-setup on the staged copy; the copy replaces the configuration only when the setup succeeded
+  ESETLOG_CONFIG="$N" /usr/local/sbin/esetlog-ssh-setup || { echo "ERROR: the SSH setup failed: the configuration is unchanged"; exit 1; }
+  keep_old; cat "$N" > "$CFG"; }
+valid_ip(){ re "$1" '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$' && [ "$1" != "0.0.0.0" ]; }
+valid_net(){ case "$1" in */*) valid_ip "${1%/*}" && re "${1#*/}" '^([89]|[12][0-9]|3[0-2])$' ;; *) valid_ip "$1" ;; esac; }
+valid_list(){ re "$1" '^ *[0-9./]+( +[0-9./]+)* *$' || return 1; for _x in $1; do valid_net "$_x" || return 1; done; }
+valid_name(){ [ "${#1}" -le 253 ] && re "$1" '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$' && re "${1##*.}" '[^0-9]'; }
+reload_fw(){ /usr/local/sbin/esetlog-render && nft -f /etc/nftables.conf || undo "the firewall could not be rendered or loaded"; }
+# systemd's start limit (5 starts in 10 s) is meant for a crash loop and would leave the receiver stopped after a few
+# configuration changes in a row: a deliberate restart resets the counter first
+restart_receiver(){ systemctl reset-failed rsyslog 2>/dev/null; systemctl restart rsyslog; }
+# the receiver restarts too: its own peer list changes with the sources
+reload_receiver(){ reload_fw; restart_receiver || { echo "ERROR: rsyslog did not restart (esetlog doctor)"; exit 1; }; }
+read_secret(){ # read_secret VAR "prompt"
+  printf '%s: ' "$2"; stty -echo 2>/dev/null; IFS= read -r _s; stty echo 2>/dev/null; echo; eval "$1=\$_s"; unset _s
+}
+tls_apply(){ # owner and modes of the TLS material as the first boot sets them, restart the receiver, then the
+  # doctor's local handshake (the listener may need a moment after the restart)
+  chown root:esetlog $TLS $TLS/server.key $TLS/server.crt $TLS/ca.pem && chmod 0750 $TLS && chmod 0640 $TLS/server.key $TLS/server.crt $TLS/ca.pem &&
+    restart_receiver || { echo "ERROR: the receiver did not restart with the new TLS material (esetlog doctor)"; return 1; }
+  for _i in 1 2 3 4 5; do
+    # a completed handshake with a verified chain: "Verify return code: 0" alone is printed after a failed one too
+    timeout 10 openssl s_client -connect 127.0.0.1:6514 -CAfile $TLS/ca.pem -verify_return_error </dev/null 2>&1 | grep -q '^New, TLS' && return 0; sleep 2
+  done
+  echo "ERROR: the local TLS handshake on 127.0.0.1:6514 fails with the new material (esetlog test-tls, $META/rsyslogd.log)"; return 1
+}
+tkey(){ printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '"' "'"; }   # a task name as esetlog-tasks keys it
+task_type_of(){ # the listed type (task-types.txt) matching a type entered by hand, ignoring case
+  grep -v '^#' "$LIB/task-types.txt" | while IFS= read -r _t; do
+    [ "$(printf '%s' "$_t" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" ] && { printf '%s' "$_t"; break; }
+  done; }
+name_ok(){ # a name typed on the command line: one line of printable characters, at most $2 long
+  [ -n "$1" ] && [ "${#1}" -le "$2" ] && ! printf '%s' "$1" | grep -q '[[:cntrl:]]'; }
+adm_haskey(){ _u="${ADMIN_USER:-admin}"; runuser -u "$_u" -- grep -Eqs '^(ssh-|ecdsa-|sk-)' "/home/$_u/.ssh/authorized_keys" 2>/dev/null; }
+ip2int(){ printf '%s\n' "$1" | { IFS=. read -r _a _b _c _d; echo $(( (_a << 24) + (_b << 16) + (_c << 8) + _d )); }; }
+lan_net(){ # the LAN subnet in the form network/prefix (default source of the administrative SSH)
+  _p=${LAN_ADDR#*/}; _n=$(( $(ip2int "${LAN_ADDR%/*}") & ((0xFFFFFFFF << (32 - _p)) & 0xFFFFFFFF) ))
+  echo "$(( _n >> 24 )).$(( (_n >> 16) & 255 )).$(( (_n >> 8) & 255 )).$(( _n & 255 ))/$_p"; }
+lan_routes(){ # lan_routes [--no-reload]: rewrite the LAN interface's routes from the configuration (Wazuh nodes and
+  # SSH sources outside the LAN prefix go through LAN_GW, when set) and let systemd-networkd apply them
+  _f=/etc/systemd/network/10-eth1.network; [ -f "$_f" ] || { echo "ERROR: $_f missing"; return 1; }
+  # shellcheck source=/dev/null
+  . "$CFG"
+  _rt=""
+  if [ -n "${LAN_GW:-}" ]; then
+    _lp=${LAN_ADDR#*/}; _lm=$(( (0xFFFFFFFF << (32 - _lp)) & 0xFFFFFFFF )); _ln=$(( $(ip2int "${LAN_ADDR%/*}") & _lm ))
+    for _s in $(nodes_off_lan "$WAZUH_MANAGER" "$LAN_ADDR"); do _rt="$_rt $_s/32"; done   # LAN nodes: reached directly
+    for _s in ${SSH_ALLOWED_FROM:-}; do
+      _p=32; case "$_s" in */*) _p=${_s#*/} ;; esac
+      _n=$(( $(ip2int "${_s%/*}") & ((0xFFFFFFFF << (32 - _p)) & 0xFFFFFFFF) ))
+      [ "$_p" -ge "$_lp" ] && [ $(( _n & _lm )) -eq "$_ln" ] && continue        # in the LAN prefix: reached directly
+      _rt="$_rt $(( _n >> 24 )).$(( (_n >> 16) & 255 )).$(( (_n >> 8) & 255 )).$(( _n & 255 ))/$_p"
+    done
+  fi
+  { awk '/^\[Route\]/{exit} /^$/{b=b"\n"; next} {printf "%s%s\n", b, $0; b=""}' "$_f"
+    for _d in $_rt; do printf '\n[Route]\nDestination=%s\nGateway=%s\n' "$_d" "$LAN_GW"; done; } > "$_f.new" &&
+    chmod 0644 "$_f.new" && mv -f "$_f.new" "$_f" || { rm -f "$_f.new"; echo "ERROR: $_f could not be written"; return 1; }
+  [ "${1:-}" = --no-reload ] || networkctl reload || { echo "ERROR: networkctl reload failed: the LAN routes apply at the next boot"; return 1; }
+}
+# HA pair: a change of a shared setting goes to the other node too (after it worked here; a change that came from the
+# other node is not sent back)
+ha_after_change(){ _rc=$?
+  if [ "$_rc" -eq 0 ] && [ "${HA_FROM_PEER:-}" != 1 ] && command -v ha_enabled >/dev/null 2>&1 && ha_enabled && ha_paired; then
+    _ha=$(/usr/local/sbin/esetlog-ha push settings --changed 2>&1 | tail -n 1)   # the last line holds the result
+    case "$_ha" in OK*) c "the other node of the HA pair took the change too" ;;
+      *) echo "note: the other node of the HA pair did not take the change now (${_ha:-no answer}); it is sent again when that node answers (esetlog ha status)" ;; esac
+  fi
+  exit "$_rc"; }
+valid_tz(){ re "$1" '^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$' && [ -f "/usr/share/zoneinfo/$1" ]; }
+valid_ip_list(){ # valid_ip_list <list> <min> <max>: IPv4 addresses separated by spaces
+  case "$1" in *"$NL"*) return 1 ;; esac; _n=0; for _x in $1; do valid_ip "$_x" || return 1; _n=$((_n + 1)); done; [ "$_n" -ge "$2" ] && [ "$_n" -le "$3" ]; }
+apply_dns(){ # the resolvers of eth0 (systemd-networkd), or of the local resolver while ESET's products use it
+  if [ "${EDR_EGRESS:-no}" = yes ] && [ -x /usr/local/sbin/esetlog-edr ]; then
+    /usr/local/sbin/esetlog-edr egress on >/dev/null 2>&1 || return 1
+  else
+    # shellcheck disable=SC2086
+    ha_eth0_dns $DNS_SERVERS
+  fi; }
+apply_ntp(){ # chrony from NTP_SERVERS, as the first start writes it (none: the hypervisor's clock)
+  if [ -n "${NTP_SERVERS:-}" ]; then
+    { for _x in $NTP_SERVERS; do echo "server $_x iburst"; done
+      echo "driftfile /var/lib/chrony/chrony.drift"; echo "rtcsync"; echo "makestep 1 3"; echo "leapsectz right/UTC"
+      echo "user _chrony"; } > /etc/chrony/chrony.conf.new &&
+      mv -f /etc/chrony/chrony.conf.new /etc/chrony/chrony.conf || return 1
+    systemctl enable chrony >/dev/null 2>&1; systemctl restart chrony >/dev/null 2>&1 || return 1
+  else systemctl disable --now chrony >/dev/null 2>&1 || true; fi; }
+apply_tz(){ # the time zone (local times: the update window, the banner, the consoles' clocks)
+  timedatectl set-timezone "$TIMEZONE" >/dev/null 2>&1 || { ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime && printf '%s\n' "$TIMEZONE" > /etc/timezone; } || return 1
+  systemctl restart esetlog-update.timer >/dev/null 2>&1 || true; }
+ha_apply_ssh(){ # ha_apply_ssh <keys file>: the administrative SSH as the other node has it (sources, password login,
+  # the administrator's public keys); the account itself writes its keys
+  _su="${ADMIN_USER:-admin}"
+  if [ -z "${SSH_ALLOWED_FROM:-}" ]; then
+    systemctl disable ssh.service ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1
+    runuser -u "$_su" -- rm -f "/home/$_su/.ssh/authorized_keys" 2>/dev/null; return 0
+  fi
+  runuser -u "$_su" -- mkdir -p -m 0700 "/home/$_su/.ssh" || return 1
+  runuser -u "$_su" -- sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "/home/$_su/.ssh/authorized_keys" < "$1" || return 1
+  setcfg SSH_ADMIN_PUBKEY ""; setcfg SSH_ADMIN_USER "$_su"
+  ESETLOG_CONFIG="$CFG" /usr/local/sbin/esetlog-ssh-setup >/dev/null 2>&1; }
+update_timer(){ # the update window's timer follows UPDATE_HOUR
+  sed -i "s/^OnCalendar=.*/OnCalendar=*-*-* $(printf '%02d' "${UPDATE_HOUR:-4}"):00:00/" /etc/systemd/system/esetlog-update.timer &&
+    systemctl daemon-reload && systemctl restart esetlog-update.timer; }
+ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other node sent (key, tab, base64 value).
+  # Each value is checked as its esetlog command checks it; nothing is applied when one fails. The helpers it calls
+  # (nodes_check, setcfg, the validators) use short variable names, so its own carry the prefix _s.
+  _sf="$1"; [ -f "$_sf" ] || { echo "ERROR no settings"; exit 1; }
+  _tab=$(printf '\t'); _ver=""; _from=""; _sfr=""; _authd=""; _taught=$(mktemp); _new=$(mktemp); _skeys=$(mktemp)
+  trap 'rm -f "$_taught" "$_new" "$_skeys"' EXIT
+  _have_taught=no; _have_keys=no
+  while IFS="$_tab" read -r _sk _sv; do
+    case "$_sk" in
+      __VERSION) _ver=$_sv; continue ;;
+      __FROM) _from=$_sv; continue ;;
+      __FRESH) _sfr=$_sv; continue ;;
+      __AUTHD) _authd=$(printf '%s' "$_sv" | base64 -d 2>/dev/null); continue ;;
+      __TAUGHT) printf '%s' "$_sv" | base64 -d > "$_taught" 2>/dev/null; _have_taught=yes; continue ;;
+      __SSHKEYS) printf '%s' "$_sv" | base64 -d > "$_skeys" 2>/dev/null; _have_keys=yes
+        # public key lines only
+        ! grep -vqE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/=]+( [^ ]*)*$' "$_skeys" ||
+          { echo "ERROR __SSHKEYS: not a list of public keys: nothing applied"; exit 1; }
+        continue ;;
+    esac
+    case " $ESETLOG_HA_SHARED " in *" $_sk "*) ;; *) continue ;; esac
+    _sx=$(printf '%s' "$_sv" | base64 -d 2>/dev/null) || { echo "ERROR $_sk: not base64"; exit 1; }
+    _sok=yes
+    case "$_sk" in
+      FQDN) [ -z "$_sx" ] || valid_ip "$_sx" || valid_name "$_sx" || _sok=no ;;
+      CERT_IP_SAN) [ -z "$_sx" ] || valid_ip "$_sx" || _sok=no ;;
+      CERT_DAYS|EVENTS_MAX_MB) re "$_sx" '^[1-9][0-9]{0,5}$' || _sok=no ;;
+      ESET_REGION|ECOS_REGION) [ -z "$_sx" ] || re "$_sx" '^[a-z0-9_]{1,16}$' || _sok=no ;;
+      ESET_SYSLOG_SOURCES|ECOS_SOURCES|TEST_SOURCES) [ -z "$_sx" ] || valid_list "$_sx" || _sok=no ;;
+      ESET_TENANT_ID) re "$_sx" '^([A-Za-z0-9._:-]{1,64}( [A-Za-z0-9._:-]{1,64}){0,7})?$' || _sok=no ;;
+      WAZUH_MANAGER) nodes_check "$_sx" "$LAN_ADDR" "${WAN_ADDR:-}" >/dev/null || _sok=no ;;
+      WAZUH_AGENT_GROUP) re "$_sx" '^[A-Za-z0-9._-]{1,64}$' || _sok=no ;;
+      RETENTION_DAYS) re "$_sx" '^([7-9]|1[0-4])$' || _sok=no ;;
+      DISK_HIGHWATER) re "$_sx" '^([5-8][0-9]|9[0-5])$' || _sok=no ;;
+      APT_MIRRORS) case "$_sx" in *"$NL"*) _sok=no ;; esac; for _sm in $_sx; do valid_name "$_sm" || _sok=no; done ;;
+      UPDATE_HOUR) re "$_sx" '^([0-9]|1[0-9]|2[0-3])$' || _sok=no ;;
+      AUTO_REBOOT) re "$_sx" '^(yes|no)$' || _sok=no ;;
+      HA_VIP) re "$_sx" '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$' && node_on_lan "${_sx%/*}" "$WAN_ADDR" || _sok=no ;;
+      HA_PREFER) re "$_sx" '^(a|b)?$' || _sok=no ;;
+      EDR_RECOMMEND) re "$_sx" '^(yes|no)?$' || _sok=no ;;
+      TIMEZONE) valid_tz "$_sx" || _sok=no ;;
+      DNS_SERVERS) valid_ip_list "$_sx" 1 2 || _sok=no ;;
+      NTP_SERVERS) valid_ip_list "$_sx" 0 2 || _sok=no ;;
+      SSH_PASSWORD_LOGIN) re "$_sx" '^(yes|no)$' || _sok=no ;;
+      SSH_ALLOWED_FROM)
+        # a source outside the LAN subnet needs a router on the LAN side on this node too
+        if [ -n "$_sx" ]; then valid_list "$_sx" || _sok=no
+          for _sa in $_sx; do node_on_lan "${_sa%/*}" "$LAN_ADDR" || [ -n "${LAN_GW:-}" ] || _sok=no; done; fi ;;
+    esac
+    [ "$_sok" = yes ] || { echo "ERROR $_sk: the value from the other node is not valid here: nothing applied"; exit 1; }
+    printf '%s\t%s\n' "$_sk" "$_sv" >> "$_new"
+  done < "$_sf"
+  # a send that crossed a newer change of this node (the sender judged by this node's state of a moment before):
+  # this node's settings stay and go to the sender instead. Precedence: a node that kept running over a fresh one
+  # (installed from scratch), then the newer version, on a tie node A's
+  _smine=$(ha_settings_version)
+  case "$_ver" in ''|*[!0-9]*) echo "ERROR the settings came without a version: nothing applied"; exit 1 ;; esac
+  _srs=2; [ "$_sfr" = yes ] && _srs=1; _srm=2; [ -f "$ESETLOG_HA_VAR/fresh" ] && _srm=1
+  if [ "$_srs" -lt "$_srm" ] || { [ "$_srs" = "$_srm" ] && { [ "$_ver" -lt "$_smine" ] || { [ "$_ver" = "$_smine" ] && [ "$_from" != a ]; }; }; }; then
+    echo "OK not applied: the settings of this node count (version $_smine, sent $_ver)"; return 0; fi
+  _changed=""
+  while IFS="$_tab" read -r _sk _sv; do
+    _sx=$(printf '%s' "$_sv" | base64 -d); _scur=""; eval "_scur=\${$_sk:-}"
+    [ "$_sx" = "$_scur" ] && continue
+    setcfg "$_sk" "$_sx"; eval "$_sk=\$_sx"; _changed="$_changed $_sk"
+  done < "$_new"
+  # the firewall and the receiver follow the sources; also when an earlier run stopped half-way and the loaded
+  # ruleset still lacks them (the configuration already held them, so nothing counts as changed now)
+  _sfw=no; [ -n "${ESET_SYSLOG_SOURCES:-}${ECOS_SOURCES:-}" ] && ! nft list set inet filter eset_src 2>/dev/null | grep -q elements && _sfw=yes
+  case " $_changed " in *" ESET_SYSLOG_SOURCES "*|*" ECOS_SOURCES "*|*" TEST_SOURCES "*|*" ESET_TENANT_ID "*|*" HA_VIP "*|*" WAZUH_MANAGER "*|*" APT_MIRRORS "*|*" DNS_SERVERS "*|*" NTP_SERVERS "*|*" SSH_ALLOWED_FROM "*) _sfw=yes ;; esac
+  if [ "$_sfw" = yes ]; then
+    [ -n "${ESET_SYSLOG_SOURCES:-}${ECOS_SOURCES:-}" ] || undo "the other node sent no ESET source addresses"
+    reload_fw
+    restart_receiver || echo "note: the receiver did not restart (esetlog doctor)"
+  fi
+  _agent=no
+  case " $_changed " in *" WAZUH_MANAGER "*|*" WAZUH_AGENT_GROUP "*)
+    agent_set_servers /var/ossec/etc/ossec.conf "$WAZUH_MANAGER" || undo "/var/ossec/etc/ossec.conf could not be updated"
+    sed -i "/<manager_address>[^<]*<\/manager_address>/d; s|<groups>[^<]*</groups>|<groups>$WAZUH_AGENT_GROUP</groups>|" /var/ossec/etc/ossec.conf || undo "/var/ossec/etc/ossec.conf could not be updated"
+    lan_routes || true; _agent=yes ;; esac
+  if [ -n "$_authd" ] && [ "$_authd" != "$(head -n 1 /var/ossec/etc/authd.pass 2>/dev/null)" ]; then
+    printf '%s\n' "$_authd" > /var/ossec/etc/authd.pass.new && chown root:wazuh /var/ossec/etc/authd.pass.new && chmod 0640 /var/ossec/etc/authd.pass.new &&
+      mv /var/ossec/etc/authd.pass.new /var/ossec/etc/authd.pass && _changed="$_changed enrollment-password" && _agent=yes
+  fi
+  if [ "$_have_taught" = yes ] && ! cmp -s "$_taught" "$TAUGHT" 2>/dev/null; then
+    if [ -s "$_taught" ] || [ -f "$TAUGHT" ]; then
+      install -m 0640 -o root -g esetlog "$_taught" "$TAUGHT.new" && mv -f "$TAUGHT.new" "$TAUGHT" && _changed="$_changed task-types"
+    fi
+  fi
+  case " $_changed " in *" UPDATE_HOUR "*) update_timer || true ;; esac
+  case " $_changed " in *" HA_VIP "*) systemctl reload keepalived 2>/dev/null || systemctl restart keepalived ;; esac
+  case " $_changed " in *" DNS_SERVERS "*) apply_dns || echo "note: the DNS resolvers could not be applied (esetlog doctor)" ;; esac
+  case " $_changed " in *" NTP_SERVERS "*) apply_ntp || echo "note: the time servers could not be applied (esetlog doctor)" ;; esac
+  case " $_changed " in *" TIMEZONE "*) apply_tz || echo "note: the time zone could not be applied" ;; esac
+  # the administrative SSH: sources, password login and the administrator's keys as on the other node
+  _skc=no; case " $_changed " in *" SSH_ALLOWED_FROM "*|*" SSH_PASSWORD_LOGIN "*) _skc=yes ;; esac
+  if [ "$_have_keys" = yes ] && [ "$(ha_ssh_keys)" != "$(cat "$_skeys")" ]; then _skc=yes; _changed="$_changed ssh-keys"; fi
+  if [ "$_skc" = yes ]; then ha_apply_ssh "$_skeys" && lan_routes || echo "note: the administrative SSH could not be applied (esetlog doctor)"; fi
+  [ "$_agent" = no ] || systemctl restart --no-block wazuh-agent
+  case "$_ver" in ''|*[!0-9]*) ;; *) printf '%s\n' "$_ver" > "$ESETLOG_HA_VAR/settings.version" ;; esac
+  # no log entry when the same settings arrive twice (the other node's command and daemon, a moment apart)
+  [ -z "$_changed" ] || ha_log "settings taken over from node $(printf '%s' "$_from" | tr 'ab' 'AB'):$_changed"
+  echo "OK settings applied:${_changed:- no change}"
+}
+ha_apply_identity(){ # ha_apply_identity <dir with server.crt server.key ca.pem> <version>: the pair's certificate
+  # from the other node, with the version it has there
+  _d="$1"; for _x in server.crt server.key ca.pem; do [ -s "$_d/$_x" ] || { echo "ERROR $_x missing"; exit 1; }; done
+  _k=$(openssl x509 -in "$_d/server.crt" -noout -pubkey 2>/dev/null)
+  [ -n "$_k" ] && [ "$_k" = "$(openssl pkey -in "$_d/server.key" -pubout 2>/dev/null)" ] || { echo "ERROR the key does not belong to the certificate"; exit 1; }
+  openssl x509 -in "$_d/server.crt" -noout -checkend 0 >/dev/null 2>&1 || { echo "ERROR the certificate is not valid"; exit 1; }
+  openssl x509 -in "$_d/server.crt" -out "$_d/leaf.pem" 2>/dev/null && openssl verify -CAfile "$_d/ca.pem" "$_d/leaf.pem" >/dev/null 2>&1 || { echo "ERROR the certificate does not chain to the root CA sent with it"; exit 1; }
+  for _x in server.crt server.key ca.pem; do install -m 0640 -o root -g esetlog "$_d/$_x" "$TLS/$_x.new" || { rm -f $TLS/*.new; echo "ERROR cannot install $_x"; exit 1; }; done
+  for _x in server.crt server.key ca.pem; do mv -f "$TLS/$_x.new" "$TLS/$_x"; done
+  mkdir -p "$ESETLOG_HA_VAR"; rm -f "$ESETLOG_HA_VAR/identity-placeholder"; touch "$ESETLOG_HA_VAR/identity-ok"
+  printf '%s %s\n' "$(printf '%s' "${2:-0}" | tr -cd '0-9')" "$(sha256sum $TLS/server.crt | cut -c1-64)" > "$ESETLOG_HA_VAR/identity.version"
+  if [ -f $PKI/ca.key.enc ] && [ "$(openssl x509 -in $PKI/ca.pem -noout -pubkey 2>/dev/null)" != "$(openssl x509 -in $TLS/ca.pem -noout -pubkey 2>/dev/null)" ]; then
+    echo "note: the root CA key on this node belongs to another root CA: renewals here would issue under the old CA"; fi
+  tls_apply || { echo "ERROR the receiver did not take the certificate"; exit 1; }
+  ha_log "certificate taken over from the other node: $(openssl x509 -in $TLS/server.crt -noout -subject -enddate 2>/dev/null | tr '\n' ' ')"
+  echo "OK certificate installed, the receiver presents it"
+}
+case "${1:-help}" in
+  set-region|set-ecos-region|set-sources|set-test-sources|set-tenant|set-retention|set-wazuh|set-enroll-password|set-task-type|del-task-type|set-update-hour|edr-recommend|set-dns|set-ntp|set-timezone|ssh-enable|ssh-keys-only|ssh-disable)
+    trap 'ha_after_change' EXIT
+    # bump the version of the shared settings before the change: otherwise the pair's daemon could see the change
+    # first and take it for one made by hand
+    if command -v ha_enabled >/dev/null 2>&1 && ha_enabled && ha_paired; then ha_settings_touch; fi ;;
+esac
+case "${1:-help}" in
+  status)
+    c "== eset-syslogger $VERSION =="; hostname -f; uptime
+    [ -f /etc/esetlog/state/firstboot.failed ] && c "FIRST BOOT FAILED at $(cat /etc/esetlog/state/firstboot.failed): see $META/firstboot.log"
+    ha_units=""; [ -z "${HA_MODE:-}" ] || ha_units="keepalived esetlog-ha esetlog-peer-sshd"
+    c "-- services"; for s in rsyslog wazuh-agent nftables chrony ssh esetlog-fwlog esetlog-watchdog esetlog-cleanup.timer esetlog-update.timer esetlog-precreate.timer esetlog-rotate.timer esetlog-selfcheck.timer $ha_units; do
+      st=$(systemctl is-active "$s" 2>/dev/null)
+      # chrony and ssh may be off on purpose: say so
+      case "$s:$st:$(systemctl is-enabled "$s" 2>/dev/null)" in
+        chrony:inactive:disabled|chrony:inactive:masked) st="off (no NTP server set: the clock follows the hypervisor)" ;;
+        ssh:inactive:disabled|ssh:inactive:masked) st="off (administrative SSH is not enabled: esetlog ssh-enable)" ;;
+      esac
+      printf '%-26s %s\n' "$s" "$st"; done
+    c "-- Wazuh agent"; grep -E "^(status|last_keepalive|last_ack|msg_count|msg_sent|msg_buffer)=" /var/ossec/var/run/wazuh-agentd.state 2>/dev/null || echo "no state file yet (agent not connected)"
+    act=$(agent_active_node 2>/dev/null); echo "server nodes, in the configured order: ${WAZUH_MANAGER:-?}${LAN_GW:+ (LAN-side gateway $LAN_GW)}"
+    ord=$(agent_conf_nodes); [ -z "$ord" ] || [ "$ord" = "${WAZUH_MANAGER:-}" ] || echo "order since the last start of the agent (the nodes that answered then go first): $ord"
+    echo "connected to: ${act:-no node}"
+    pause_note
+    dt=$(delivered_time); da=$(delivered_age)
+    if [ -n "$dt" ]; then echo "confirmed by the manager: everything read up to $dt (confirmed ${da:-?} s ago); after a restart or a lost connection reading continues from there"
+    else echo "confirmed by the manager: nothing yet (the first confirmation follows within a minute of the agent's connection)"; fi
+    if [ -n "${HA_MODE:-}" ]; then c "-- HA pair (esetlog ha status)"; /usr/local/sbin/esetlog-ha status 2>/dev/null | head -n 9; fi
+    c "-- ESET on this appliance (esetlog edr-status)"; edr_status_lines 2>/dev/null || echo "unknown"
+    c "-- TLS certificate"; openssl x509 -in $TLS/server.crt -noout -subject -enddate -ext subjectAltName 2>/dev/null
+    [ -f $PKI/ca.key.enc ] && echo "root CA key: stored encrypted on this appliance ($PKI/ca.key.enc)" || echo "root CA key: not on this appliance"
+    c "-- listener 6514"; ss -tln | grep -E ':6514 ' || echo "NOT LISTENING"
+    reg="${ESET_REGION:-}"; ereg="${ECOS_REGION:-}"
+    if [ -z "$reg" ]; then    # the build-host workflow configures the addresses only: the region is read off them
+      reg=custom; for x in ${REGIONS:-}; do eval "v=\${REGION_$x:-}"; [ "${v##*|}" != "${ESET_SYSLOG_SOURCES:-}" ] || reg=$x; done
+    fi
+    if [ -z "$ereg" ]; then
+      ereg=custom; for x in ${ECOS_REGIONS:-}; do eval "v=\${ECOS_REGION_$x:-}"; [ "${v##*|}" != "${ECOS_SOURCES:-}" ] || ereg=$x; done
+    fi
+    if [ -n "${ESET_SYSLOG_SOURCES:-}" ]; then echo "ESET PROTECT sources: $ESET_SYSLOG_SOURCES (region $reg)"
+    else echo "ESET PROTECT: not used (esetlog set-region <code>)"; fi
+    if [ -n "${ECOS_SOURCES:-}" ]; then echo "ESET Cloud Office Security sources: $ECOS_SOURCES (region $ereg)"
+    else echo "ESET Cloud Office Security: not used (esetlog set-ecos-region <code>)"; fi
+    [ -n "${TEST_SOURCES:-}" ] && echo "TEST SOURCES STILL ALLOWED: $TEST_SOURCES (esetlog set-test-sources \"\")"
+    [ -n "${ESET_SYSLOG_SOURCES:-}" ] && echo "ESET PROTECT tenant pinned: ${ESET_TENANT_ID:-none (any tenant behind the ESET addresses is accepted; esetlog set-tenant <id>)}"
+    # the tenants ESET PROTECT sent (what came from the ESET Cloud Office Security addresses names its sending host)
+    ex=$(printf '%s' "${ECOS_SOURCES:-}" | sed 's/\./\\./g; s/ \{1,\}/|/g')
+    t=$(grep -a 'tenant=' $META/eset-audit.log 2>/dev/null | { if [ -n "$ex" ]; then grep -avE "peer=($ex) "; else cat; fi; } | grep -ao 'tenant=[^ ]*' | sort | uniq -c | sort -rn | head -n 3 | awk '{printf "%s (%s msgs) ", substr($2,8), $1}')
+    [ -n "$t" ] && echo "ESET PROTECT tenants seen in the audit log: $t"
+    c "-- last HEARTBEAT from ESET"; tail -1 $META/heartbeat.log 2>/dev/null || echo "none yet"
+    c "-- last events (audit)"; tail -3 $META/eset-audit.log 2>/dev/null || echo "none yet"
+    c "-- client task types (esetlog task-types)"
+    n1=$(as_receiver cut -d'"' -f1 $TASKD/learned 2>/dev/null | sort -u | wc -l); n2=$(grep -c . $TAUGHT 2>/dev/null); n3=$(as_receiver grep -c . $TASKD/unknown 2>/dev/null)
+    echo "learned from the console: ${n1:-0}, set by hand: ${n2:-0}, runs written without a type: ${n3:-0}"
+    c "-- last self-check warnings"; tail -3 $META/selfcheck.log 2>/dev/null || echo "none"
+    c "-- event files ($LOGD), retention ${RETENTION_DAYS:-7} days"; ls -lh $LOGD/eset-*.json* 2>/dev/null | tail -5 || echo "none"; du -sh $LOGD 2>/dev/null
+    c "-- firewall counters"; nft list chain inet filter input 2>/dev/null | grep -E 'counter' | sed 's/^ *//'
+    c "-- disk"; df -h / | tail -1 ;;
+  doctor)    /usr/local/sbin/esetlog-smoke ;;
+  show-ca)   c "Root CA certificate to paste into the ESET PROTECT console (certificate chain, PEM):"; cat $TLS/ca.pem; c "SHA-256 fingerprint:"; openssl x509 -in $TLS/ca.pem -noout -fingerprint -sha256 | cut -d= -f2
+             c "ESET Cloud Office Security takes the chain with the server certificate: esetlog show-chain" ;;
+  show-chain) c "Certificate chain to paste into ESET Cloud Office Security (Syslogs, Use custom certificate): the server certificate, then the root CA (PEM):"; cat $TLS/server.crt
+             c "The server certificate is valid until $(openssl x509 -in $TLS/server.crt -noout -enddate | cut -d= -f2): after esetlog cert-renew paste the new chain there." ;;
+  show-cert) openssl x509 -in $TLS/server.crt -noout -text | sed -n '1,/Signature Algorithm/p' ;;
+  show-config) c "$CFG (secrets removed):"; grep -vE '^(WAZUH_ENROLL_PASSWORD|SSH_ADMIN_PUBKEY|HA_PAIR_PASSWORD|EDR_MOK_PASSWORD|EDR_INSTALL_LINK)=' $CFG ;;
+  test-tls)  c "Local TLS handshake test on 127.0.0.1:6514:"
+             sni=""; echo "${FQDN:-}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || sni="-servername ${FQDN:-localhost}"
+             # shellcheck disable=SC2086
+             echo | openssl s_client -connect 127.0.0.1:6514 $sni -CAfile $TLS/ca.pem 2>&1 | grep -E 'Verify return|Protocol|Cipher|subject=|issuer=' ;;
+  fw)        nft list ruleset ;;
+  fw-reload) reload_fw && c "firewall reloaded" ;;
+  fw-log)    tail -n "${2:-50}" $META/firewall.log 2>/dev/null ;;
+  tail)      # the file in use: the pinned one while no reader follows the hourly files, else the current UTC hour's
+             f=$(pinned_file 2>/dev/null); [ -n "$f" ] || f="$LOGD/eset-$(date -u +%Y%m%d-%H).json"; c "following $f"; tail -f "$f" ;;
+  nonjson)   tail -n "${2:-20}" $META/eset-nonjson.log 2>/dev/null ;;
+  rejected)  tail -n "${2:-20}" $META/eset-rejected.log 2>/dev/null ;;
+  retention-now) /usr/local/sbin/esetlog-cleanup -v ;;
+  update-now)    # through its unit: one window at a time, also with the timer or a request of the other node
+                 systemctl start esetlog-update.service; tail -n 15 $META/update.log 2>/dev/null ;;
+  upgrade)
+    # the appliance's own code from a signed package; the update window installs it (a pair: node by node)
+    case "${2:-status}" in
+      status) /usr/local/sbin/esetlog-upgrade status ;;
+      rollback) /usr/local/sbin/esetlog-upgrade rollback ;;
+      *)
+        f="$2"; [ -f "$f" ] || { echo "usage: esetlog upgrade <eset-syslogger-update-<version>.pgp> | status | rollback"; exit 1; }
+        a=$(/usr/local/sbin/esetlog-upgrade stage "$f"); printf '%s\n' "$a"
+        case "$a" in OK*) ;; *) exit 1 ;; esac
+        if ha_enabled && ha_paired; then
+          o=$(ha_other | tr 'ab' 'AB')
+          a=$(ha_request upgrade-stage "$f" | tail -n 1)
+          case "$a" in OK*) c "node $o: $a" ;;
+            *) /usr/local/sbin/esetlog-upgrade unstage "node $o did not take it" >/dev/null 2>&1
+               echo "node $o did not take the package (${a:-no answer}): nothing is installed"; exit 1 ;; esac
+          if [ "$(ha_role)" = MASTER ]; then systemctl start --no-block esetlog-update.service
+          else a=$(ha_request upgrade-start | tail -n 1); case "$a" in OK*) ;; *) echo "node $o did not start the update window (${a:-no answer})"; exit 1 ;; esac; fi
+          c "update window started: the standby node upgrades first, then the active node hands over and upgrades (esetlog upgrade status, esetlog ha status)"
+        else
+          systemctl start --no-block esetlog-update.service && c "update window started: it installs the new version and restarts the appliance (esetlog upgrade status)"
+        fi ;;
+    esac ;;
+  selfcheck-now) /usr/local/sbin/esetlog-selfcheck; tail -n 5 $META/selfcheck.log 2>/dev/null || echo "no warnings" ;;
+  wazuh-log)     tail -n "${2:-40}" /var/ossec/logs/ossec.log ;;
+  # the agent's start waits for the manager (esetlog-agent-prestart): every restart below is queued, not waited for
+  wazuh-restart) systemctl restart --no-block wazuh-agent && c "agent restart queued: the agent starts once the manager answers; esetlog status shows it" ;;
+
+  # --- certificates -------------------------------------------------------------------------------
+  cert-renew)
+    [ -f $PKI/ca.key.enc ] || { echo "the root CA key is not on this appliance: renew with the build host (build.sh --seed-only + seed-apply) or import it with 'esetlog cert-import-ca'"; exit 1; }
+    days="${2:-${CERT_DAYS:-730}}"
+    case "$days" in ''|0*|*[!0-9]*) echo "usage: esetlog cert-renew [days]   (validity in whole days, e.g. 730)"; exit 1 ;; esac
+    read_secret P "CA passphrase"
+    pki_ca_check $PKI "$P" || { echo "wrong passphrase"; exit 1; }
+    pki_issue $PKI $TLS "${FQDN:?}" "$days" "$P" "${CERT_IP_SAN:-}" || { echo "issuing failed"; exit 1; }
+    unset P; tls_apply || exit 1
+    c "new server certificate installed:"; openssl x509 -in $TLS/server.crt -noout -enddate -ext subjectAltName
+    if command -v ha_enabled >/dev/null 2>&1 && ha_enabled && ha_paired; then
+      if /usr/local/sbin/esetlog-ha push identity >/dev/null 2>&1; then c "the other node of the HA pair presents the new certificate too"
+      else echo "note: the other node of the HA pair did not answer: it takes the new certificate when it answers again"; fi
+    fi
+    [ -z "${ECOS_SOURCES:-}" ] || c "ESET Cloud Office Security checks the server certificate itself: paste the new chain there (esetlog show-chain)" ;;
+  cert-export-ca)
+    [ -f $PKI/ca.key.enc ] || { echo "no CA key on this appliance"; exit 1; }
+    c "Encrypted root CA key (PEM, AES-256 with your passphrase) and the CA certificate. Store both offline"; c "(password manager / vault); the key is useless without the passphrase. Then consider 'esetlog cert-forget-ca'."
+    cat $PKI/ca.key.enc $PKI/ca.pem; echo "serial: $(cat $PKI/serial)" ;;
+  cert-forget-ca)
+    [ -f $PKI/ca.key.enc ] || { echo "no CA key on this appliance"; exit 1; }
+    printf 'Remove the encrypted CA key from this appliance? Renewals then require cert-import-ca. [yes/NO] '; read -r a
+    [ "$a" = yes ] && { shred -u $PKI/ca.key.enc 2>/dev/null || rm -f $PKI/ca.key.enc; c "CA key removed"; } ;;
+  cert-import-ca)
+    c "Paste the encrypted CA key (PEM), finish with an empty line:"; mkdir -p $PKI; chmod 0700 $PKI
+    : > $PKI/ca.key.enc.new; while IFS= read -r l; do [ -z "$l" ] && break; printf '%s\n' "$l" >> $PKI/ca.key.enc.new; done
+    [ "$(head -n 1 $PKI/ca.key.enc.new)" = "-----BEGIN ENCRYPTED PRIVATE KEY-----" ] || { rm -f $PKI/ca.key.enc.new; echo "not an encrypted key (PKCS#8, BEGIN ENCRYPTED PRIVATE KEY): nothing imported"; exit 1; }
+    read_secret P "CA passphrase"; pub=$(pki_key_pub $PKI/ca.key.enc.new "$P"); unset P
+    [ -n "$pub" ] || { rm -f $PKI/ca.key.enc.new; echo "the key does not decrypt with this passphrase"; exit 1; }
+    # the key must belong to the root CA this appliance presents ($TLS/ca.pem): renewals are issued under it
+    [ "$pub" = "$(openssl x509 -in $TLS/ca.pem -noout -pubkey 2>/dev/null)" ] || { rm -f $PKI/ca.key.enc.new; echo "the key does not belong to the root CA of this appliance ($TLS/ca.pem): nothing imported"; exit 1; }
+    mv $PKI/ca.key.enc.new $PKI/ca.key.enc; chmod 0600 $PKI/ca.key.enc; cp $TLS/ca.pem $PKI/ca.pem; [ -f $PKI/serial ] || echo 2000 > $PKI/serial; c "CA key imported" ;;
+
+  # --- configuration changes ------------------------------------------------------------------------
+  # a change the firewall render or load rejects is undone: the previous configuration is written back. ESET PROTECT
+  # and ESET Cloud Office Security are configured separately; at least one of them sends to this appliance.
+  set-region)
+    r="${2:-}"; if [ -z "$r" ]; then c "ESET PROTECT regions:"; for x in ${REGIONS:-}; do eval "v=\$REGION_$x"; echo "  $x  ${v%%|*}"; done; echo "  none  ESET PROTECT not used"; echo "usage: esetlog set-region <code>|none"; exit 0; fi
+    if [ "$r" = none ]; then
+      [ -n "${ECOS_SOURCES:-}" ] || { echo "ESET Cloud Office Security is not configured either: one ESET cloud service at least (esetlog set-ecos-region <code>)"; exit 1; }
+      setcfg ESET_REGION none; setcfg ESET_SYSLOG_SOURCES ""; reload_receiver && c "ESET PROTECT not used: its source addresses are closed"
+    else
+      v=""; for x in ${REGIONS:-}; do [ "$x" = "$r" ] && eval "v=\${REGION_$x:-}"; done    # eval only for a listed code
+      [ -n "$v" ] || { echo "unknown region $r (one of: ${REGIONS:-} none)"; exit 1; }
+      ips="${v##*|}"; setcfg ESET_REGION "$r"; setcfg ESET_SYSLOG_SOURCES "$ips"; reload_receiver && c "ESET PROTECT sources set to: $ips"
+    fi ;;
+  set-ecos-region)
+    r="${2:-}"; if [ -z "$r" ]; then c "ESET Cloud Office Security data centers (the ECOS console names its data center under About):"; for x in ${ECOS_REGIONS:-}; do eval "v=\$ECOS_REGION_$x"; echo "  $x  ${v%%|*}"; done; echo "  none  ESET Cloud Office Security not used"; echo "usage: esetlog set-ecos-region <code>|none"; exit 0; fi
+    if [ "$r" = none ]; then
+      [ -n "${ESET_SYSLOG_SOURCES:-}" ] || { echo "ESET PROTECT is not configured either: one ESET cloud service at least (esetlog set-region <code>)"; exit 1; }
+      setcfg ECOS_REGION none; setcfg ECOS_SOURCES ""; reload_receiver && c "ESET Cloud Office Security not used: its source address is closed"
+    else
+      v=""; for x in ${ECOS_REGIONS:-}; do [ "$x" = "$r" ] && eval "v=\${ECOS_REGION_$x:-}"; done
+      [ -n "$v" ] || { echo "unknown ECOS region $r (one of: ${ECOS_REGIONS:-} none)"; exit 1; }
+      ips="${v##*|}"; setcfg ECOS_REGION "$r"; setcfg ECOS_SOURCES "$ips"; reload_receiver && c "ESET Cloud Office Security sources set to: $ips (the certificate chain for its console: esetlog show-chain)"
+    fi ;;
+  set-sources)
+    valid_list "${2:-}" || { echo "usage: esetlog set-sources \"ip ip ...\"   (addresses or networks /8 to /32)"; exit 1; }
+    setcfg ESET_REGION custom; setcfg ESET_SYSLOG_SOURCES "$2"; reload_receiver && c "ESET PROTECT sources set" ;;
+  set-test-sources)
+    [ -z "${2:-}" ] || valid_list "$2" || { echo "usage: esetlog set-test-sources \"ip ...\"   (\"\" = none; addresses or networks /8 to /32)"; exit 1; }
+    setcfg TEST_SOURCES "${2:-}"; reload_receiver && c "test sources: ${2:-none}" ;;
+  set-tenant)
+    # one tenant or several, separated by spaces (a console with several companies: the company's tenant for the
+    # endpoint events, the one above it for the console's audit log)
+    t=$(printf '%s' "${2:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
+    re "$t" '^([A-Za-z0-9._:-]{1,64}( [A-Za-z0-9._:-]{1,64}){0,7})?$' || { echo "usage: esetlog set-tenant \"<identifier> [<identifier> ...]\"   (\"\" = accept any tenant; at most 8); the values are shown as tenant= in $META/eset-audit.log"; exit 1; }
+    setcfg ESET_TENANT_ID "$t"; reload_receiver && c "ESET PROTECT tenant filter: ${t:-none (any tenant accepted)}" ;;
+  set-retention) case "${2:-}" in [7-9]|1[0-4]) ;; *) echo "usage: esetlog set-retention <days 7-14>"; exit 1 ;; esac; setcfg RETENTION_DAYS "$2"; c "retention: $2 days" ;;
+  set-dns)
+    l=$(printf '%s %s' "${2:-}" "${3:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
+    valid_ip_list "$l" 1 2 || { echo "usage: esetlog set-dns <address> [address]   (one or two DNS resolvers, reached through the WAN side)"; exit 1; }
+    setcfg DNS_SERVERS "$l"; DNS_SERVERS=$l; reload_fw; apply_dns || undo "the DNS resolvers could not be applied"
+    c "DNS resolvers: $l" ;;
+  set-ntp)
+    l=$(printf '%s %s' "${2:-}" "${3:-}" | tr -s ' ' | sed 's/^ //; s/ $//'); [ "$l" = none ] && l=""
+    if [ -n "$l" ] && ! valid_ip_list "$l" 1 2; then echo "usage: esetlog set-ntp <address> [address] | none   (one or two time servers through the WAN side; none: the hypervisor's clock)"; exit 1; fi
+    setcfg NTP_SERVERS "$l"; NTP_SERVERS=$l; reload_fw; apply_ntp || undo "the time servers could not be applied"
+    if [ -n "$l" ]; then c "time servers: $l"; else c "no time server: the clock of the hypervisor"; fi ;;
+  set-timezone)
+    valid_tz "${2:-}" || { echo "usage: esetlog set-timezone <tz database name, e.g. UTC or Europe/Warsaw>"; exit 1; }
+    setcfg TIMEZONE "$2"; TIMEZONE=$2; apply_tz || undo "the time zone could not be applied"
+    c "time zone: $2 (the daily update window follows the local hour)" ;;
+  set-update-hour)
+    case "${2:-}" in [0-9]|1[0-9]|2[0-3]) ;; *) echo "usage: esetlog set-update-hour <0-23>   (local hour of the daily update window)"; exit 1 ;; esac
+    setcfg UPDATE_HOUR "$2"; UPDATE_HOUR=$2; update_timer && c "daily update window at $2:00" ;;
+  set-wazuh)
+    u="usage: esetlog set-wazuh <ip>[,<ip>...] [agent-group]   (one Wazuh manager, or the nodes of one cluster in the order the agent tries them)"
+    nodes=$(printf '%s' "${2:-}" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')
+    [ -n "$nodes" ] || { echo "$u"; exit 1; }
+    for n in $nodes; do valid_ip "$n" || { echo "not an IPv4 address: $n"; echo "$u"; exit 1; }; done
+    why=$(nodes_check "$nodes" "$LAN_ADDR" "${WAN_ADDR:-}") || { echo "$why"; exit 1; }   # same rules as the installer
+    [ -z "${3:-}" ] || re "$3" '^[A-Za-z0-9._-]{1,64}$' || { echo "invalid group name"; exit 1; }
+    off=$(nodes_off_lan "$nodes" "$LAN_ADDR" | sed 's/ $//')
+    if [ -n "$off" ] && [ -z "${LAN_GW:-}" ]; then
+      echo "outside the LAN subnet $(lan_net): $off"
+      echo "such nodes are reached through a router on the LAN subnet: set it first with: esetlog set-lan-gw <address>"; exit 1
+    fi
+    setcfg WAZUH_MANAGER "$nodes"; [ -z "${3:-}" ] || setcfg WAZUH_AGENT_GROUP "$3"
+    reload_fw                                                          # rendered with the new nodes, undone on failure
+    agent_set_servers /var/ossec/etc/ossec.conf "$nodes" || undo "/var/ossec/etc/ossec.conf could not be updated"
+    # the agent asks the listed nodes for its key: drop a fixed enrollment address of an earlier configuration
+    g=""; [ -z "${3:-}" ] || g="; s|<groups>[^<]*</groups>|<groups>$3</groups>|"
+    sed -i "/<manager_address>[^<]*<\/manager_address>/d$g" /var/ossec/etc/ossec.conf || undo "/var/ossec/etc/ossec.conf could not be updated"
+    rc=0; lan_routes || rc=1; systemctl restart --no-block wazuh-agent
+    c "Wazuh server node(s) set to: $nodes (a manager outside the previous cluster needs a new enrollment: remove the old agent there); the agent starts once a node answers; esetlog status shows it"; exit $rc ;;
+  set-lan-gw)
+    g="${2:-}"
+    if [ -n "$g" ]; then
+      valid_ip "$g" || { echo "usage: esetlog set-lan-gw <address>   (router on the LAN subnet towards Wazuh nodes or SSH sources outside it; \"\" = none)"; exit 1; }
+      if ! node_on_lan "$g" "$LAN_ADDR" || [ "$g" = "${LAN_ADDR%/*}" ]; then echo "the gateway must be another address inside the LAN subnet $(lan_net)"; exit 1; fi
+    else
+      off=$(nodes_off_lan "${WAZUH_MANAGER:-}" "$LAN_ADDR" | sed 's/ $//')
+      [ -z "$off" ] || { echo "the Wazuh node(s) $off lie outside the LAN subnet $(lan_net) and need the gateway: change the nodes first (esetlog set-wazuh)"; exit 1; }
+    fi
+    setcfg LAN_GW "$g"; lan_routes && c "LAN-side gateway: ${g:-none}" ;;
+  set-agent-name)
+    n="${2:-}"; re "$n" '^[A-Za-z0-9._-]{1,128}$' || { echo "usage: esetlog set-agent-name <name>   (letters, digits, dots, hyphens, underscores; unique on the manager)"; exit 1; }
+    setcfg WAZUH_AGENT_NAME "$n"
+    sed -i "s|<agent_name>[^<]*</agent_name>|<agent_name>$n</agent_name>|; s|<label key=\"eset_collector\">[^<]*</label>|<label key=\"eset_collector\">$n</label>|" /var/ossec/etc/ossec.conf || undo "/var/ossec/etc/ossec.conf could not be updated"
+    : > /var/ossec/etc/client.keys                                   # the agent enrolls again under the new name
+    systemctl restart --no-block wazuh-agent && c "agent name set to $n; the agent starts once the manager answers and enrolls under the new name (esetlog status shows it); an entry under the old name stays on the manager until removed there" ;;
+  set-enroll-password)
+    read_secret P "enrollment password of the manager (authd.pass)"; [ ${#P} -ge 8 ] || { echo "too short (minimum 8 characters)"; exit 1; }
+    printf '%s\n' "$P" > /var/ossec/etc/authd.pass.new; unset P; chown root:wazuh /var/ossec/etc/authd.pass.new; chmod 0640 /var/ossec/etc/authd.pass.new
+    mv /var/ossec/etc/authd.pass.new /var/ossec/etc/authd.pass; systemctl restart --no-block wazuh-agent && c "enrollment password set; the agent starts once the manager answers (esetlog status shows it) and enrolls with it when the manager asks for a new key" ;;
+  set-manager-ca)
+    c "Paste the manager's CA certificate (PEM), finish with an empty line (or pipe the file in):"
+    t=$(mktemp) || exit 1; trap 'rm -f "$t"' EXIT
+    while IFS= read -r l; do [ -z "$l" ] && break; printf '%s\n' "$l" >> "$t" || { echo "cannot write $t"; exit 1; }; done
+    openssl x509 -in "$t" -noout >/dev/null 2>&1 || { echo "not a valid PEM certificate"; exit 1; }
+    install -m 0640 -o root -g wazuh "$t" /var/ossec/etc/manager-ca.pem || { echo "cannot install /var/ossec/etc/manager-ca.pem"; exit 1; }
+    if grep -q '<server_ca_path>' /var/ossec/etc/ossec.conf; then sed -i 's|<server_ca_path>[^<]*</server_ca_path>|<server_ca_path>/var/ossec/etc/manager-ca.pem</server_ca_path>|' /var/ossec/etc/ossec.conf
+    else sed -i 's|</enrollment>|  <server_ca_path>/var/ossec/etc/manager-ca.pem</server_ca_path>\n    </enrollment>|' /var/ossec/etc/ossec.conf; fi || { echo "cannot update /var/ossec/etc/ossec.conf"; exit 1; }
+    systemctl restart --no-block wazuh-agent && c "manager CA installed: enrollment now verifies the manager's identity; the agent starts once the manager answers (esetlog status shows it)" ;;
+  agent-upgrade)
+    v="${2:-}"; re "$v" '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' || { echo "usage: esetlog agent-upgrade <version>   (e.g. 4.14.9-1; upgrade the manager first)"; exit 1; }
+    export DEBIAN_FRONTEND=noninteractive
+    # like the update window: the repositories are opened in the firewall for this run only and closed again on exit;
+    # apt verifies packages.wazuh.com with the signing key shipped with the appliance (nothing is downloaded for it)
+    trap '/usr/local/sbin/esetlog-open-mirrors --close; rm -f /etc/apt/sources.list.d/wazuh.list' EXIT
+    install -m 0644 "${WAZUH_GPG_KEY:-$LIB/wazuh.gpg}" /usr/share/keyrings/wazuh.gpg || { echo "the Wazuh repository key shipped with the appliance is missing"; exit 1; }
+    # shellcheck disable=SC2086
+    /usr/local/sbin/esetlog-open-mirrors 1 packages.wazuh.com ${APT_MIRRORS:-deb.debian.org security.debian.org} || { echo "cannot resolve the repositories (DNS)"; exit 1; }
+    echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" > /etc/apt/sources.list.d/wazuh.list
+    # every apt warning counts as a failure: an unreachable or unverified repository never passes as up to date
+    o=$(apt-get -q -o APT::Update::Error-Mode=any update 2>&1) && ! printf '%s\n' "$o" | grep -qE '^(W|E):' || { printf '%s\n' "$o"; echo "apt update failed or reported warnings"; exit 1; }
+    apt-mark unhold wazuh-agent >/dev/null
+    if apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install "wazuh-agent=$v"; then
+      apt-mark hold wazuh-agent >/dev/null; setcfg WAZUH_VERSION "$v"; systemctl restart --no-block wazuh-agent
+      c "Wazuh agent upgraded to $v (pinned again); the agent starts once the manager answers; esetlog status shows it"
+    else apt-mark hold wazuh-agent >/dev/null; echo "upgrade failed; the installed version stays pinned"; exit 1; fi ;;
+  ssh-enable)
+    key=""; from="${SSH_ALLOWED_FROM:-$(lan_net)}"
+    for a in "${2:-}" "${3:-}"; do
+      [ -n "$a" ] || continue
+      if re "$a" '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh.com) [A-Za-z0-9+/=]+( [^ ]*)?$'; then key="$a"
+      elif valid_list "$a"; then from="$a"
+      else echo "usage: esetlog ssh-enable [\"<public key line>\"] [allowed-from]   (without a key the administrator logs in with the account password until a key is added with ssh-copy-id; then: esetlog ssh-keys-only)"; exit 1; fi
+    done
+    # saved only after the SSH setup worked: a failed or interrupted setup leaves the configuration as it was
+    stage; setcfg SSH_ALLOWED_FROM "$from" "$N"; setcfg SSH_ADMIN_USER "${ADMIN_USER:-admin}" "$N"
+    if [ -n "$key" ]; then setcfg SSH_ADMIN_PUBKEY "$key" "$N"; setcfg SSH_PASSWORD_LOGIN no "$N"; else setcfg SSH_PASSWORD_LOGIN yes "$N"; fi
+    ssh_setup; reload_fw && lan_routes && c "SSH enabled for ${ADMIN_USER:-admin} from $from"; rc=$?
+    if [ -z "${LAN_GW:-}" ]; then
+      for a in $from; do node_on_lan "${a%/*}" "$LAN_ADDR" || echo "note: $a is outside the LAN subnet $(lan_net): it is reached only through a router on the LAN side (esetlog set-lan-gw <address>)"; done
+    fi
+    exit $rc ;;
+  ssh-keys-only)
+    adm_haskey || { echo "no public key installed for ${ADMIN_USER:-admin}: add one with ssh-copy-id first (the password login stays on)"; exit 1; }
+    stage; setcfg SSH_PASSWORD_LOGIN no "$N"; ssh_setup; c "SSH accepts keys only from now on" ;;
+  ssh-disable)
+    setcfg SSH_ALLOWED_FROM ""; setcfg SSH_ADMIN_PUBKEY ""; setcfg SSH_PASSWORD_LOGIN no
+    # the server package stays installed (esetlog ssh-enable needs no download), disabled and masked
+    systemctl disable ssh.service ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1
+    u="${ADMIN_USER:-admin}"; runuser -u "$u" -- rm -f "/home/$u/.ssh/authorized_keys" 2>/dev/null   # as the account
+    reload_fw && lan_routes && c "SSH disabled (server stopped and masked; esetlog ssh-enable turns it on again) and the administrator's key removed" ;;
+  lan-routes) lan_routes "${2:-}" ;;                                  # internal: used by esetlog-firstboot
+
+  seed-apply)
+    M=/mnt/seed; mkdir -p $M; n=0
+    until mount -o ro "$(blkid -L cidata 2>/dev/null || blkid -L CIDATA 2>/dev/null || echo /dev/sr0)" $M 2>/dev/null; do
+      n=$((n+1)); [ $n -ge 15 ] && { echo "cannot mount the seed (is the ISO attached in the hypervisor?)"; exit 1; }; sleep 2
+    done
+    # only the identity (FQDN, CERT_IP_SAN, CERT_DAYS) and the TLS material come from the seed; its configuration
+    # file is read without executing it, every other setting stays as it is
+    seed_abort(){ rm -f $TLS/*.new; umount $M 2>/dev/null; echo "$*: nothing changed"; exit 1; }
+    sv(){ sed -n "s/^$1=\(\"\([^\"]*\)\"\|'\([^']*\)'\|\([^\"' #]*\)\)\([[:space:]].*\)\{0,1\}\$/\2\3\4/p" $M/esetlog/config | tail -n 1; }
+    for x in config tls/server.crt tls/server.key tls/ca.pem; do [ -f "$M/esetlog/$x" ] || seed_abort "the seed has no esetlog/$x (built by build.sh?)"; done
+    openssl x509 -in $M/esetlog/tls/server.crt -noout -checkend 0 >/dev/null 2>&1 || seed_abort "the certificate in the seed is not valid"
+    k=$(openssl x509 -in $M/esetlog/tls/server.crt -noout -pubkey 2>/dev/null)
+    [ -n "$k" ] && [ "$k" = "$(openssl pkey -in $M/esetlog/tls/server.key -passin pass: -pubout 2>/dev/null)" ] || seed_abort "the key in the seed does not belong to its certificate"
+    openssl verify -CAfile $M/esetlog/tls/ca.pem $M/esetlog/tls/server.crt >/dev/null 2>&1 || seed_abort "the certificate in the seed was not issued by the seed's ca.pem"
+    # the root CA stays the one ESET trusts
+    [ "$(openssl x509 -in $M/esetlog/tls/ca.pem -noout -pubkey 2>/dev/null)" = "$(openssl x509 -in $TLS/ca.pem -noout -pubkey 2>/dev/null)" ] ||
+      seed_abort "the root CA in the seed is not the one of this appliance, which ESET trusts"
+    fq=$(sv FQDN); ipsan=$(sv CERT_IP_SAN); days=$(sv CERT_DAYS)
+    valid_ip "$fq" || valid_name "$fq" || seed_abort "FQDN in the seed is not a host name or an IPv4 address"
+    [ -z "$ipsan" ] || valid_ip "$ipsan" || seed_abort "CERT_IP_SAN in the seed is not an IPv4 address"
+    case "$days" in 0*|*[!0-9]*) seed_abort "CERT_DAYS in the seed is not a whole number of days" ;; esac  # empty: kept
+    for x in server.crt server.key ca.pem; do install -m 0640 -o root -g esetlog "$M/esetlog/tls/$x" "$TLS/$x.new" || seed_abort "$x could not be copied"; done
+    for x in server.crt server.key ca.pem; do cp -p "$TLS/$x" "$TLS/$x.old" 2>/dev/null || true; mv -f "$TLS/$x.new" "$TLS/$x"; done
+    umount $M
+    setcfg FQDN "$fq"; setcfg CERT_IP_SAN "$ipsan"; [ -z "$days" ] || setcfg CERT_DAYS "$days"
+    # host name follows the identity (a bare IPv4 identity means the host is called eset-syslogger)
+    if valid_ip "$fq"; then short=eset-syslogger; full=eset-syslogger; else short=${fq%%.*}; full=$fq; fi
+    if [ "$(hostname -f 2>/dev/null)" != "$full" ]; then
+      hostnamectl set-hostname "$short" 2>/dev/null || echo "$short" > /etc/hostname
+      if grep -q '^127\.0\.1\.1' /etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1 $full $short/" /etc/hosts; else echo "127.0.1.1 $full $short" >> /etc/hosts; fi
+      c "host name set to $full"
+    fi
+    /usr/local/sbin/esetlog-banner --no-redraw 2>/dev/null
+    c "taken over from the seed: FQDN=$fq, CERT_IP_SAN=${ipsan:-none}, CERT_DAYS=${days:-unchanged}, TLS material server.crt, server.key, ca.pem"
+    echo "every other setting of this appliance is unchanged (network, ESET sources, Wazuh, SSH); detach the seed in the hypervisor"
+    if ! tls_apply; then
+      for x in server.crt server.key ca.pem; do [ ! -f "$TLS/$x.old" ] || mv -f "$TLS/$x.old" "$TLS/$x"; done
+      tls_apply >/dev/null 2>&1 || true; undo "the receiver did not take the certificate of the seed: the previous one is back"
+    fi
+    rm -f "$TLS"/*.old; c "the receiver presents the new certificate" ;;
+  task-types)
+    # what the appliance knows of the client tasks: the type of a run is looked up by the task's name
+    c "Task types set by hand (esetlog set-task-type), they take precedence:"
+    if [ -s $TAUGHT ]; then awk -F'"' -v q="'" '{n = $1; gsub("\\\\" q, "\"", n); gsub(/\\\\/, "\\", n); printf "  %-46s %s\n", $2, n}' $TAUGHT; else echo "  none"; fi
+    c "Task types learned from the console's audit entries that created the tasks (newest 30):"
+    if [ -s $TASKD/learned ]; then as_receiver cat $TASKD/learned | awk -F'"' -v q="'" '{t[$1]=$2; d[$1]=$3} END {for (k in t) {n = k; gsub("\\\\" q, "\"", n); gsub(/\\\\/, "\\", n); printf "%s  %-40s %s\n", d[k], t[k], n}}' | sort -r | head -n 30
+    else echo "  none yet"; fi
+    c "Runs written without a type (the appliance never saw the task created; newest 20):"
+    if [ -s $TASKD/unknown ]; then as_receiver cat $TASKD/unknown | awk -F'"' -v q="'" '{c[$1]++; l[$1]=$2} END {for (k in c) {n = k; gsub("\\\\" q, "\"", n); gsub(/\\\\/, "\\", n); printf "%s  x%-4d %s\n", l[k], c[k], n}}' | sort -r | head -n 20
+      echo "set their type: esetlog set-task-type \"<task name>\" \"<type>\" (types: esetlog set-task-type)"
+    else echo "  none"; fi ;;
+  set-task-type)
+    if [ -z "${2:-}" ] || [ -z "${3:-}" ]; then
+      echo "usage: esetlog set-task-type \"<task name as in the console>\" \"<type>\"   (the type of its runs; types:)"
+      grep -v '^#' "$LIB/task-types.txt" | sed 's/^/  /'; exit 1; fi
+    name_ok "$2" 250 || { echo "the task name must be one line of at most 250 characters"; exit 1; }
+    t=$(task_type_of "$3"); [ -n "$t" ] || { echo "unknown type \"$3\" (esetlog set-task-type: list)"; exit 1; }
+    K=$(tkey "$2"); export K
+    { [ -f $TAUGHT ] && awk -F'"' '$1 != ENVIRON["K"]' $TAUGHT; printf '%s"%s"%s\n' "$K" "$t" "$(date -u +%F)"; } > $TAUGHT.new &&
+      chown root:esetlog $TAUGHT.new && chmod 0640 $TAUGHT.new && mv -f $TAUGHT.new $TAUGHT &&
+      c "runs of \"$2\" are written with the type $t" ;;
+  del-task-type)
+    [ -n "${2:-}" ] || { echo "usage: esetlog del-task-type \"<task name>\""; exit 1; }
+    K=$(tkey "$2"); export K
+    awk -F'"' '$1 == ENVIRON["K"] {f = 1} END {exit !f}' $TAUGHT 2>/dev/null || { echo "no type set by hand for \"$2\""; exit 1; }
+    awk -F'"' '$1 != ENVIRON["K"]' $TAUGHT > $TAUGHT.new && chown root:esetlog $TAUGHT.new && chmod 0640 $TAUGHT.new &&
+      mv -f $TAUGHT.new $TAUGHT && c "the type set by hand for \"$2\" is removed (a learned type applies again)" ;;
+  # --- HA pair (esetlog-ha) -----------------------------------------------------------------------------------
+  ha)
+    command -v ha_enabled >/dev/null 2>&1 || { echo "the HA tools are not installed"; exit 1; }
+    case "${2:-status}" in
+      status) /usr/local/sbin/esetlog-ha status ;;
+      role)
+        # the role of this node: MASTER (active, holds the shared address), BACKUP (standby), FAULT (not eligible),
+        # STOPPED or UNKNOWN; --short prints the word only (SINGLE: no pair, UNPAIRED: not paired yet)
+        if ! ha_enabled; then
+          if [ "${3:-}" = --short ]; then echo SINGLE; else echo "SINGLE: one appliance, not a node of an HA pair"; fi; exit 0; fi
+        if [ "${3:-}" = --short ]; then
+          if ha_paired; then r=$(ha_role); [ "$r" != STOP ] || r=STOPPED; echo "$r"; else echo UNPAIRED; fi; exit 0; fi
+        ha_role_line; echo
+        s=$(ha_role_since); [ -z "$s" ] || echo "since: $(date -d "@$s" '+%F %T %Z' 2>/dev/null)"
+        if ha_paired; then
+          o=$(ha_other | tr 'ab' 'AB'); a=$(ha_peer_age)
+          if ha_peer_fresh 15; then echo "node $o: $(ha_role_show "$(ha_peer role)"), last contact $a s ago"
+          elif [ "$a" -ge 999999 ]; then echo "node $o: no answer on the channel yet"
+          else echo "node $o: no answer on the channel for $a s (its last role: $(ha_role_show "$(ha_peer role)"))"; fi
+        fi ;;
+      log) /usr/local/sbin/esetlog-ha log "${3:-30}" ;;
+      switchover) shift 2; /usr/local/sbin/esetlog-ha switchover "$@" ;;
+      hold) /usr/local/sbin/esetlog-ha hold "${3:-}" ;;
+      sync)
+        ha_enabled && ha_paired || { echo "not a paired node of an HA pair"; exit 1; }
+        c "sending this node's shared settings and certificate to the other node:"
+        /usr/local/sbin/esetlog-ha push settings --changed; ha_identity_placeholder || /usr/local/sbin/esetlog-ha push identity ;;
+      pair)
+        ha_enabled || { echo "not a node of an HA pair (esetlog ha enable)"; exit 1; }
+        read_secret P "pairing password (the same on both nodes, at least 16 characters)"; [ ${#P} -ge 16 ] || { echo "too short"; exit 1; }
+        /usr/local/sbin/esetlog-ha unpair; setcfg HA_PAIR_PASSWORD "$P"; unset P
+        systemctl reset-failed esetlog-ha-pair 2>/dev/null; systemctl restart esetlog-ha-pair && c "pairing started: run 'esetlog ha pair' with the same password on the other node; esetlog ha status shows when the two are paired" ;;
+      enable)
+        # an appliance that runs alone becomes node a (keeps its certificate and settings) or b (takes them from a)
+        n="${3:-}"; peer="${4:-}"; vip="${5:-}"
+        { [ "$n" = a ] || [ "$n" = b ]; } && valid_ip "$peer" && re "$vip" '^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|30)$' || {
+          echo "usage: esetlog ha enable a|b <LAN address of the other node> <shared WAN address/prefix>"; exit 1; }
+        [ -z "${HA_MODE:-}" ] || { echo "already node ${HA_MODE} of an HA pair"; exit 1; }
+        node_on_lan "$peer" "$LAN_ADDR" && [ "$peer" != "${LAN_ADDR%/*}" ] || { echo "the other node must have another address inside the LAN subnet $(lan_net)"; exit 1; }
+        valid_ip "${vip%/*}" && [ "${vip#*/}" = "${WAN_ADDR#*/}" ] && node_on_lan "${vip%/*}" "$WAN_ADDR" && [ "${vip%/*}" != "${WAN_ADDR%/*}" ] && [ "${vip%/*}" != "${WAN_GW:-}" ] || {
+          echo "the shared address must be another free address of the WAN subnet with its prefix (/${WAN_ADDR#*/})"; exit 1; }
+        read_secret P "pairing password (the same on both nodes, at least 16 characters)"; [ ${#P} -ge 16 ] || { echo "too short"; exit 1; }
+        setcfg HA_MODE "$n"; setcfg HA_PEER "$peer"; setcfg HA_VIP "$vip"; setcfg HA_PORT 6515; setcfg HA_PAIR_PASSWORD "$P"; unset P
+        /usr/local/sbin/esetlog-ha setup || undo "the HA setup failed (esetlog ha status)"
+        reload_fw; c "node $n of an HA pair: pairing with $peer has started; the shared address ${vip%/*} goes to the node that holds the role" ;;
+      prefer)
+        # the preferred active node (HA_PREFER, a shared setting): it takes the role back once both nodes are updated
+        ha_enabled || { echo "not a node of an HA pair"; exit 1; }
+        case "${3:-}" in
+          a|b) trap 'ha_after_change' EXIT; ! ha_paired || ha_settings_touch; setcfg HA_PREFER "$3"
+               c "node $(printf '%s' "$3" | tr 'ab' 'AB') is the preferred active node: it takes the role back after the daily update of both nodes" ;;
+          none) trap 'ha_after_change' EXIT; ! ha_paired || ha_settings_touch; setcfg HA_PREFER ""; c "no preferred node: the role stays where it is after the updates" ;;
+          *) echo "usage: esetlog ha prefer a|b|none   (now: ${HA_PREFER:-none})"; exit 1 ;;
+        esac ;;
+      *) echo "usage: esetlog ha status|role [--short]|log [n]|switchover [--force]|hold on|off|sync|pair|prefer a|b|none|enable a|b <peer> <vip/prefix>"; exit 1 ;;
+    esac ;;
+  # internal: what the other node of an HA pair sent (esetlog-ha applies it through these, as root)
+  ha-apply-settings) ha_apply_settings "${2:-}" ;;
+  ha-apply-identity) ha_apply_identity "${2:-}" "${3:-0}" ;;
+  # --- ESET on the appliance (esetlog-edr) --------------------------------------------------------------------
+  edr-status) edr_status_lines ;;
+  edr-remove) /usr/local/sbin/esetlog-edr remove "${2:-}" ;;
+  edr-install)
+    # the link opens the company's ESET installer: asked for, or read from stdin with "-", because sudo and the
+    # audit log record the command line; passed on in the environment
+    _a="${2:-}"
+    if [ -z "$_a" ]; then read_secret _a "download link of the ESET PROTECT installer, or a file on the appliance"
+    elif [ "$_a" = - ]; then IFS= read -r _a; fi
+    shift $(( $# > 1 ? 2 : 1 )); EDR_LINK="$_a" /usr/local/sbin/esetlog-edr install - "$@" ;;
+  edr-recommend)
+    case "${2:-}" in
+      on) setcfg EDR_RECOMMEND yes; c "the status banner recommends ESET on this appliance while it is missing" ;;
+      off) setcfg EDR_RECOMMEND no; c "no recommendation of ESET on this appliance (decided): the banner says so, no warnings" ;;
+      *) echo "usage: esetlog edr-recommend on|off"; exit 1 ;;
+    esac
+    /usr/local/sbin/esetlog-banner --no-redraw 2>/dev/null ;;
+  version) echo "$VERSION" ;;
+  help|*) cat <<H
+esetlog $VERSION - administration of the eset-syslogger appliance (run by the administrator; sudo is used as needed)
+
+  Command                              Description
+  -----------------------------------  ------------------------------------------------------------------
+  STATUS
+  status                               overview: services, agent, certificate, listener, tenants, files
+  doctor                               pass/fail health check with hints
+  selfcheck-now                        run the periodic self-check now and show its last warnings
+  test-tls                             local TLS handshake against the receiver on port 6514
+  version                              appliance version
+
+  INSPECT
+  show-ca                              root CA certificate (PEM) for the ESET PROTECT console, with fingerprint
+  show-chain                           server certificate and root CA (PEM) for ESET Cloud Office Security
+  show-cert                            details of the server certificate presented to ESET
+  show-config                          the configuration file without secrets
+  tail                                 follow the event file being written (one file while event reading is paused)
+  nonjson [n]                          last n messages that were not a complete JSON event (forwarded all the same)
+  rejected [n]                         last n messages rejected by the tenant filter
+  fw                                   the active firewall ruleset
+  fw-log [n]                           last n packets dropped by the firewall
+  wazuh-log [n]                        last n lines of the Wazuh agent log
+
+  OPERATE
+  fw-reload                            re-render the firewall from the configuration and load it
+  wazuh-restart                        restart the Wazuh agent (it starts once a Wazuh node answers)
+  retention-now                        run the event file retention right now
+  update-now                           run the OS update window right now
+  upgrade <file> | status | rollback   install a signed upgrade package of the appliance (a pair: node by node),
+                                       show the versions, or go back to the version before the last upgrade
+  agent-upgrade <version>              install an exact Wazuh agent version from packages.wazuh.com and pin it
+
+  CONFIGURE
+  set-region [code|none]               ESET PROTECT source addresses by region (no code: list regions)
+  set-ecos-region [code|none]          ESET Cloud Office Security source address by data center (no code: list)
+  set-sources "ip ..."                 custom list of ESET PROTECT source addresses
+  set-test-sources "ip ..."            extra addresses allowed on 6514 for tests ("" = none)
+  set-tenant "<id> [<id> ...]"         accept only these ESET PROTECT tenants (tenant= in the audit log; "" = any)
+  set-wazuh <ip>[,<ip>...] [group]     Wazuh manager, or the nodes of one cluster in failover order; optional group
+  set-lan-gw <address>                 router on the LAN subnet towards nodes or SSH sources outside it ("" = none)
+  set-agent-name <name>                Wazuh agent name (unique on the manager); the agent enrolls again under it
+  set-enroll-password                  set the manager's enrollment password (asks for it)
+  set-manager-ca                       paste the manager's CA certificate: enrollment verifies the manager
+  set-retention <days>                 keep event files for 7 to 14 days
+  set-update-hour <0-23>               local hour of the daily update window
+  set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
+  set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)
+  set-timezone <name>                  time zone (tz database name, e.g. Europe/Warsaw)
+  ssh-enable ["<public key>"] [from]   administrative SSH on the LAN side; without a key: account password until a key is added
+  ssh-keys-only                        after ssh-copy-id: keys only, password login off
+  ssh-disable                          turn the SSH access off (server masked) and remove the key
+  seed-apply                           take the identity (FQDN, IP SAN, days) and the TLS material from a seed ISO
+
+  CLIENT TASKS
+  task-types                           what the appliance knows: task names and the types of their runs
+  set-task-type "<name>" "<type>"      the type of a task's runs set by hand (no type: list of the types)
+  del-task-type "<name>"               remove a type set by hand
+
+  HA PAIR (two appliances, one shared address held by the active node)
+  ha role [--short]                    the role of this node: MASTER (active, holds the shared address), BACKUP
+                                       (standby), FAULT (not eligible); --short: the word only, for scripts
+  ha status | ha log [n]               both nodes, the role, the channel, settings and certificate in step
+  ha switchover [--force]              the active node hands the shared address to the other node
+  ha hold on|off                       keep this node standby (maintenance), or make it eligible again
+  ha sync                              send this node's shared settings and certificate to the other node
+  ha pair                              pair again (asks for the pairing password; the same on both nodes)
+  ha prefer a|b|none                   the preferred active node: it takes the role back after the daily updates
+  ha enable a|b <peer> <vip/prefix>    make this appliance a node of a pair (node a keeps its certificate)
+
+  ESET ON THE APPLIANCE (recommended, not required)
+  edr-status                           ESET Management Agent, ESET Server Security, ESET Inspect on this appliance
+  edr-install [<link|file>|-] [--yes]  install from the download link of an ESET PROTECT installer or from a file (asked for when not given; --yes: no confirmation)
+  edr-remove                           remove ESET's products from the appliance
+  edr-recommend on|off                 recommend ESET on this appliance while it is missing, or not (decided)
+
+  CERTIFICATES (root CA key stored encrypted on the appliance)
+  cert-renew [days]                    new server certificate from the root CA (asks passphrase)
+  cert-export-ca                       print the encrypted CA key and the CA certificate
+  cert-forget-ca                       remove the encrypted CA key from the appliance
+  cert-import-ca                       paste the encrypted CA key back (asks passphrase)
+
+  Files: /etc/esetlog/config (settings), /var/log/eset/ (events), /var/log/esetlog/ (diagnostics)
+H
+  ;;
+esac

@@ -1,0 +1,23 @@
+#!/bin/sh
+# esetlog-fwlog - copy the kernel's messages from the journal into files the Wazuh agent reads
+# the firewall's drop messages ("nft-drop-") go to firewall.log, all other kernel messages to kernel.log. The nft log
+# rules write to the kernel log, and journald forwards to the syslog socket only messages of its native, stdout and
+# syslog transports, so the receiver never sees them (docs/DESIGN.md, "Kernel and firewall log").
+# A start continues at the time of the newest non-empty file, rotated copies included: a restart leaves no gap, the
+# lines of the second it stopped in may appear twice. The very first start copies what the journal holds.
+# Runs as esetlog (group systemd-journal). A file is reopened for every line, so a rotation needs no signal. The
+# firewall rate-limits its messages (10 per minute, burst 20).
+set -u
+D=/var/log/esetlog
+FW=$D/firewall.log
+KL=$D/kernel.log
+[ -L "$FW" ] || [ -L "$KL" ] && exit 1
+since=$(find "$D" -maxdepth 1 -type f \( -name 'firewall.log*' -o -name 'kernel.log*' \) -size +0c -printf '%T@\n' 2>/dev/null |
+  sort -n | tail -n 1 | cut -d. -f1)
+set -- _TRANSPORT=kernel -f -n all -q -o short --no-pager
+[ -z "$since" ] || set -- "$@" --since "@$since"
+journalctl "$@" | while IFS= read -r line; do
+  case "$line" in *" kernel: nft-drop-"*) f=$FW ;; *) f=$KL ;; esac
+  [ -L "$f" ] && exit 1
+  printf '%s\n' "$line" >> "$f"
+done

@@ -1,0 +1,12 @@
+[Unit]
+Description=eset-syslogger: pre-create empty hourly event files (works around the Wazuh 4.x logcollector opening new files at EOF)
+Before=wazuh-agent.service rsyslog.service
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/esetlog-precreate
+
+[Install]
+WantedBy=multi-user.target

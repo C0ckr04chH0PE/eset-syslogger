@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# validate.sh - offline checks of the repository, no VM needed (Linux or WSL)
+# Needs dash, bash, nft, rsyslogd with rsyslog-openssl, systemd-analyze and openssl; shellcheck and gpg are optional.
+# scripts/build-in-docker.sh and installer/build-iso.sh run it in a container that has them all.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+rc=0; ok(){ echo "OK   $*"; }; fail(){ echo "FAIL $*"; rc=1; }
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+in_container(){ [[ -f /.dockerenv ]] || grep -qE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; }
+
+echo "== shell syntax"
+SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
+for f in "${SH_FILES[@]}"; do
+  [[ -f "$f" ]] || { fail "not a file: $f (a pattern of the list matched nothing: is the source tree complete?)"; continue; }
+  if head -1 "$f" | grep -q bash; then bash -n "$f" && ok "bash $f" || fail "$f"; else dash -n "$f" && ok "sh   $f" || fail "$f"; fi
+done
+if command -v shellcheck >/dev/null; then shellcheck -S warning "${SH_FILES[@]}" && ok "shellcheck" || fail "shellcheck"; else echo "SKIP shellcheck (not installed)"; fi
+# the one public key appliances trust for upgrade packages; a test key only in a test build (ESETLOG_TEST_BUILD=1):
+# an ISO with it would run any package signed with that key
+K=rootfs/usr/local/lib/esetlog/release-key.pgp
+if [[ ! -s "$K" ]]; then fail "missing $K (public key that signs upgrade packages)"
+elif command -v gpg >/dev/null; then
+  uid=$(gpg --show-keys --with-colons "$K" 2>/dev/null | awk -F: '$1 == "uid" {print $10; exit}')
+  if [[ -z "$uid" ]]; then fail "$K holds no OpenPGP public key"
+  elif [[ "$uid" == *TEST* ]]; then
+    if [[ "${ESETLOG_TEST_BUILD:-}" == 1 ]]; then echo "NOTE $K is a test key ($uid): a test build (ESETLOG_TEST_BUILD=1)"
+    else fail "$K is a test key ($uid): put the release key there (RELEASING.md), or set ESETLOG_TEST_BUILD=1 for a test build"; fi
+  else ok "release key: $uid"; fi
+else echo "SKIP release key check (gpg not installed)"; fi
+# text files only (-I): the shipped repository key is a binary keyring
+grep -rlI $'\r' rootfs scripts tests build.sh seed installer deploy/proxmox wazuh docs README.md config.env.example 2>/dev/null && fail "CRLF line endings found" || ok "no CRLF"
+grep -rlI $'\xEF\xBB\xBF' rootfs scripts tests build.sh seed installer deploy wazuh docs 2>/dev/null && fail "UTF-8 BOM found" || ok "no BOM"
+
+echo "== templates"
+# every placeholder of the seed templates must be one build.sh replaces
+known='BUILD_ID|HOSTNAME|FQDN|TIMEZONE|ADMIN_USER|ADMIN_PASSWORD_HASH|ROOTFS_TAR_B64|WAN_MAC|LAN_MAC|WAN_BLOCK|LAN_ADDR|LAN_ROUTES|APT_PRIMARY|APT_SECURITY'
+unk=$(grep -ohE '@@[A-Z_]+@@' seed/*.tpl | sort -u | grep -vE "^@@($known)@@$" || true)
+[[ -z "$unk" ]] && ok "seed template placeholders" || fail "placeholders without a value in build.sh: $(echo "$unk" | tr '\n' ' ')"
+# the first start takes its packages from the configured mirror: both seeds name it, with one rule for the URLs
+got=$(dash -c '. rootfs/usr/local/lib/esetlog/regions.env; apt_mirror_url deb.debian.org; echo; apt_mirror_url security.debian.org; echo; apt_mirror_url ftp.pl.debian.org')
+[[ "$got" == $'https://deb.debian.org\nhttps://security.debian.org\nhttp://ftp.pl.debian.org' ]] && ok "mirror helper: URL of a mirror name" || fail "mirror helper: apt_mirror_url printed '$got'"
+for f in seed/user-data.tpl installer/esetlog-install; do
+  [[ $(grep -cE '^  (primary|security):$' "$f") == 2 ]] && grep -q '^  generate_mirrorlists: true$' "$f" && ok "first start uses the configured mirror: $f" || fail "$f: the cloud-init seed does not name the configured mirror (apt: primary, security)"
+done
+nft_render(){ # nft_render <out> <ha: yes|no>: template as esetlog-render fills it, RFC 5737 documentation addresses
+  local daddr="" hain="# (no HA pair)" haout="# (no HA pair)" dnsu='"root", "systemd-resolve"' edrout="# (no ESET products on the appliance)"
+  if [[ "$2" == yes ]]; then
+    daddr="ip daddr 192.0.2.12 "
+    hain='iifname $LAN ip saddr 198.51.100.12 tcp dport { 6515, 6516 } ct state new counter accept comment "HA pair: channel and pairing"; iifname $LAN ip saddr 198.51.100.12 ip protocol 112 accept comment "HA pair: VRRP"'
+    haout='oifname $LAN ip daddr 198.51.100.12 tcp dport { 6515, 6516 } meta skuid "root" counter accept comment "HA pair: channel and pairing"; oifname $LAN ip daddr 198.51.100.12 ip protocol 112 accept comment "HA pair: VRRP"'
+    dnsu='"root", "systemd-resolve", "dnsmasq"'
+    edrout='oifname $WAN ip daddr @eset_out tcp dport { 80, 443, 444, 8093, 8883, 53535 } counter accept comment "ESET products on the appliance"; oifname $WAN ip daddr @eset_out udp dport 53535 counter accept comment "ESET LiveGrid"'
+  fi
+  sed -e 's|@@ESET_SYSLOG_SOURCES@@|192.0.2.5, 192.0.2.6|' -e 's|@@DNS_SERVERS@@|192.0.2.53|' -e 's|@@WAZUH_MANAGER@@|198.51.100.5, 198.51.100.6|' \
+      -e 's|@@NTP_ELEMENTS@@|elements = { 192.0.2.123 }|' \
+      -e 's|@@SSH_ELEMENTS@@|elements = { 198.51.100.0/24 }|' -e 's|@@SSH_RULE@@|iifname $LAN ip saddr @ssh_src tcp dport 22 ct state new limit rate 10/minute counter accept|' \
+      -e "s|@@ESET_DADDR@@|$daddr|" -e "s|@@HA_IN@@|$hain|" -e "s|@@HA_OUT@@|$haout|" -e "s|@@DNS_USERS@@|$dnsu|g" -e "s|@@EDR_OUT@@|$edrout|" \
+      rootfs/etc/esetlog/nftables.nft.tpl > "$1"
+}
+nft_render "$T/nft.conf" no; nft_render "$T/nft-ha.conf" yes
+grep -q '@@' "$T/nft.conf" "$T/nft-ha.conf" && fail "nftables template: placeholder without a value ($(grep -ohE '@@[A-Z_]+@@' "$T/nft.conf" "$T/nft-ha.conf" | sort -u | tr '\n' ' '))" || ok "nftables template placeholders"
+for v in ESET_DADDR HA_IN HA_OUT DNS_USERS EDR_OUT; do grep -q "@@$v@@" rootfs/usr/local/sbin/esetlog-render || fail "esetlog-render does not fill @@$v@@"; done
+# the agent configuration rendered as esetlog-firstboot does: the template's <server> block is replaced by one block
+# per Wazuh node (nodes.sh), in the order of the list, and no placeholder is left
+sed -e 's|@@WAZUH_AGENT_NAME@@|eset-syslogger|g' -e 's|@@WAZUH_AGENT_GROUP@@|eset-syslogger|g' -e 's|@@WAZUH_MANAGER_CA_LINE@@||g' rootfs/etc/esetlog/ossec.conf.tpl > "$T/ossec.conf"
+if dash -c '. rootfs/usr/local/lib/esetlog/nodes.sh && agent_set_servers "$1" "198.51.100.5 198.51.100.6 198.51.100.7"' sh "$T/ossec.conf"; then
+  got=$(grep -o '<address>[^<]*</address>' "$T/ossec.conf" | tr '\n' ' ')
+  [[ "$got" == "<address>198.51.100.5</address> <address>198.51.100.6</address> <address>198.51.100.7</address> " ]] && ok "agent configuration: one <server> block per node, in order" || fail "agent configuration: server blocks are '$got'"
+  got=$(dash -c '. rootfs/usr/local/lib/esetlog/nodes.sh && agent_conf_nodes "$1"' sh "$T/ossec.conf")
+  [[ "$got" == "198.51.100.5 198.51.100.6 198.51.100.7" ]] && ok "node helpers: nodes read back from the agent configuration" || fail "node helpers: agent_conf_nodes printed '$got'"
+  grep -q '@@' "$T/ossec.conf" && fail "agent configuration: placeholder without a value ($(grep -oE '@@[A-Z_]+@@' "$T/ossec.conf" | sort -u | tr '\n' ' '))" || ok "agent configuration placeholders"
+  grep -q '<manager_address>' "$T/ossec.conf" && fail "agent configuration: a fixed enrollment address would bypass the node list" || ok "agent configuration: enrollment follows the node list"
+  [[ $(grep -cE '^[[:space:]]*<server>[[:space:]]*$' "$T/ossec.conf") == 3 && $(grep -cE '^[[:space:]]*</server>[[:space:]]*$' "$T/ossec.conf") == 3 ]] && ok "agent configuration: balanced <server> blocks" || fail "agent configuration: unbalanced <server> blocks"
+  [[ $(grep -cE '^[[:space:]]*<max_retries>[1-9][0-9]*</max_retries>[[:space:]]*$' "$T/ossec.conf") == 3 && $(grep -cE '^[[:space:]]*<retry_interval>[1-9][0-9]*</retry_interval>[[:space:]]*$' "$T/ossec.conf") == 3 ]] \
+    && ok "agent configuration: retry settings in every <server> block" || fail "agent configuration: a <server> block lacks max_retries or retry_interval"
+else fail "agent configuration: agent_set_servers failed on the template"; fi
+# the node helpers on addresses: inside and outside a LAN prefix
+out=$(dash -c '. rootfs/usr/local/lib/esetlog/nodes.sh && nodes_off_lan "10.10.20.5 10.10.21.5 10.10.20.200 192.0.2.9" 10.10.20.10/24')
+[[ "$out" == "10.10.21.5 192.0.2.9 " ]] && ok "node helpers: nodes outside the LAN prefix" || fail "node helpers: nodes_off_lan printed '$out'"
+# the rules of a node list (the installer's): accepted lists, and one refusal of each kind
+nck(){ dash -uc '. rootfs/usr/local/lib/esetlog/nodes.sh; nodes_check "$@"' sh "$@" >/dev/null; }
+bad=""
+nck "10.10.20.5" 10.10.20.10/24 192.0.2.10/24 || bad+="single "
+nck "10.10.20.5 10.10.20.6 10.10.20.7 10.10.20.8 10.99.0.9" 10.10.20.10/24 192.0.2.10/24 || bad+="five "
+nck "10.10.20.5" 10.10.20.10/24 || bad+="no-wan "
+nck "10.10.20.5 10.10.20.6 10.10.20.7 10.10.20.8 10.10.20.9 10.10.20.11" 10.10.20.10/24 192.0.2.10/24 && bad+="six "
+nck "10.10.20.5 10.10.20.5" 10.10.20.10/24 192.0.2.10/24 && bad+="twice "
+nck "10.10.20.10" 10.10.20.10/24 192.0.2.10/24 && bad+="own-lan "
+nck "192.0.2.10" 10.10.20.10/24 192.0.2.10/24 && bad+="own-wan "
+nck "192.0.2.77" 10.10.20.10/24 192.0.2.10/24 && bad+="wan-subnet "
+nck "10.10.20.255" 10.10.20.10/24 192.0.2.10/24 && bad+="broadcast "
+nck "10.10.20.0" 10.10.20.10/24 192.0.2.10/24 && bad+="network "
+nck "" 10.10.20.10/24 192.0.2.10/24 && bad+="empty "
+[[ -z "$bad" ]] && ok "node helpers: rules of a node list" || fail "node helpers: nodes_check wrong for: $bad"
+# the start order of the agent: nodes that answer first, the configured order kept inside both groups
+out=$(dash -c '. rootfs/usr/local/lib/esetlog/nodes.sh; node_answers(){ [ "$1" != 10.10.20.5 ] && [ "$1" != 10.10.20.7 ]; }; nodes_live_first "10.10.20.5 10.10.20.6 10.10.20.7 10.10.20.8"')
+[[ "$out" == "10.10.20.6 10.10.20.8 10.10.20.5 10.10.20.7" ]] && ok "node helpers: nodes that answer go first" || fail "node helpers: nodes_live_first printed '$out'"
+dash -c '. rootfs/usr/local/lib/esetlog/nodes.sh; nodes_same_set "10.10.20.5 10.10.20.6" "10.10.20.6 10.10.20.5" && ! nodes_same_set "10.10.20.5 10.10.20.6" "10.10.20.5" && ! nodes_same_set "10.10.20.5" "10.10.20.6"' \
+  && ok "node helpers: same set of nodes" || fail "node helpers: nodes_same_set"
+
+echo "== nftables ruleset"
+if command -v nft >/dev/null; then
+  # the egress rules name the appliance's system users and nft resolves them while parsing; they are created only
+  # inside a container, never on a developer's machine
+  missing=""; for u in systemd-resolve _chrony _apt dnsmasq; do id "$u" >/dev/null 2>&1 || missing="$missing $u"; done
+  if [[ -n "$missing" ]] && in_container; then for u in $missing; do useradd -r -s /usr/sbin/nologin "$u" 2>/dev/null || true; done; missing=""; fi
+  if [[ -n "$missing" ]]; then echo "SKIP nft -c (system users$missing missing; run scripts/build-in-docker.sh for the full check)"
+  else
+    for f in nft.conf nft-ha.conf; do
+      out=$(nft -c -f "$T/$f" 2>&1); st=$?
+      if [[ $st -eq 0 ]]; then ok "nft -c ($f)"; elif grep -q 'Operation not permitted' <<<"$out"; then echo "SKIP nft -c (needs CAP_NET_ADMIN; run as root or with --cap-add NET_ADMIN)"; else fail "nft -c ($f)"; echo "$out"; fi
+    done
+  fi
+else echo "SKIP nft (not installed)"; fi
+
+echo "== rsyslog configuration"
+if command -v rsyslogd >/dev/null; then
+  mkdir -p "$T/tls" "$T/spool" "$T/eset" "$T/esetlog"; openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/tls/server.key" -out "$T/tls/server.crt" -subj "/CN=test" -days 1 >/dev/null 2>&1
+  cp "$T/tls/server.crt" "$T/tls/ca.pem"
+  sed -e "s|/etc/esetlog/tls/|$T/tls/|g" -e "s|/var/log/eset/|$T/eset/|g" -e "s|/var/log/esetlog/|$T/esetlog/|g" -e "s|/var/spool/rsyslog|$T/spool|" \
+      -e 's|fileGroup="esetlog"|fileGroup="root"|g; s|dirGroup="esetlog"|dirGroup="root"|g; s|fileOwner="esetlog"|fileOwner="root"|g; s|dirOwner="esetlog"|dirOwner="root"|g' \
+      -e "s|/etc/esetlog/rsyslog-tenant.conf|$T/tenant.conf|" -e "s|/run/esetlog/freeze.json|$T/freeze.json|" -e '/imuxsock\|imklog/d' rootfs/etc/rsyslog.conf > "$T/rsyslog.conf"
+  # the lookup table of the outage guard as esetlog-precreate creates it (no file pinned)
+  printf '{ "version": 1, "nomatch": "", "type": "string", "table": [ { "index": "file", "value": "" } ] }\n' > "$T/freeze.json"
+  # the tenant filter include as rendered by esetlog-render with a pinned tenant: it must parse inside the ruleset
+  printf 'if $.envten != "00000000-0000-4000-8000-000000000001" and $.ten != "00000000-0000-4000-8000-000000000001" then {\n  action(type="omfile" file="%s/esetlog/eset-rejected.log" template="eset_rejected" fileOwner="root" fileGroup="root" fileCreateMode="0640")\n  stop\n}\n' "$T" > "$T/tenant.conf"
+  if rsyslogd -N1 -f "$T/rsyslog.conf" >"$T/rs.out" 2>&1 && ! grep -qiE 'error|not known|unknown|invalid' "$T/rs.out"; then ok "rsyslogd -N1"; else fail "rsyslogd -N1"; cat "$T/rs.out"; fi
+else echo "SKIP rsyslogd (not installed)"; fi
+
+echo "== systemd units"
+if command -v systemd-analyze >/dev/null; then
+  cp -r rootfs/etc/systemd/system "$T/units"; chmod -R go-w "$T/units"
+  out=$(for u in "$T"/units/*.service "$T"/units/*.timer; do systemd-analyze verify "$u" 2>&1; done | grep -vE 'not executable|Unit .* not found|marked executable' || true)
+  [[ -z "$out" ]] && ok "systemd-analyze verify" || { fail "systemd-analyze verify"; echo "$out"; }
+else echo "SKIP systemd-analyze"; fi
+for u in $(grep -ohE 'esetlog-[a-z-]+\.(service|timer)' rootfs/usr/local/sbin/esetlog-firstboot | sort -u); do
+  [[ -f "rootfs/etc/systemd/system/$u" ]] && ok "unit $u" || fail "esetlog-firstboot enables $u but rootfs has no such unit"
+done
+
+echo "== HA pair and ESET on the appliance"
+# keepalived and the channel's sshd configuration as esetlog-ha renders them (node b, documentation addresses);
+# keepalived checks that the interfaces exist: a container gets dummy ones
+mkdir -p "$T/ha"
+if in_container; then
+  for i in eth0 eth1; do ip link show "$i" >/dev/null 2>&1 || ip link add "$i" type dummy 2>/dev/null || true; done
+  # the health check keepalived runs, where the appliance has it (owned by root, not writable by others)
+  [[ -e /usr/local/sbin/esetlog-ha ]] || install -m 0755 -o root -g root rootfs/usr/local/sbin/esetlog-ha /usr/local/sbin/esetlog-ha
+fi
+if HA_MODE=b HA_PEER=198.51.100.11 HA_VIP=192.0.2.12/24 HA_PORT=6515 HA_VRID=65 LAN_ADDR=198.51.100.12/24 ESETLOG_HA_RENDER_DIR="$T/ha" \
+     dash -c '. rootfs/usr/local/lib/esetlog/ha.sh; ESETLOG_HA_ETC=/etc/esetlog/ha; eval "$(sed -n "/^render(){/,/^placeholder(){/p" rootfs/usr/local/sbin/esetlog-ha | sed "\$d")"; die(){ echo "$*"; exit 1; }; ETC=/etc/esetlog/ha; AK=/etc/ssh/esetlog-peer.authorized_keys; render' >"$T/ha/out" 2>&1; then
+  grep -q 'nopreempt' "$T/ha/keepalived.conf" && grep -q 'virtual_ipaddress' "$T/ha/keepalived.conf" && grep -q '192.0.2.12/24 dev eth0' "$T/ha/keepalived.conf" && ok "keepalived configuration rendered (standby at start, no preemption, the shared address on eth0)" || fail "keepalived configuration incomplete"
+  if command -v keepalived >/dev/null; then keepalived -t -f "$T/ha/keepalived.conf" >"$T/ha/kt" 2>&1 && ok "keepalived -t" || { fail "keepalived -t"; cat "$T/ha/kt"; }; else echo "SKIP keepalived -t (not installed)"; fi
+  if command -v sshd >/dev/null || [[ -x /usr/sbin/sshd ]]; then
+    mkdir -p /run/sshd 2>/dev/null; ssh-keygen -q -t ed25519 -N '' -f "$T/ha/hk" >/dev/null 2>&1
+    /usr/sbin/sshd -t -f "$T/ha/sshd_config" -o HostKey="$T/ha/hk" -o PidFile="$T/ha/pid" >"$T/ha/st" 2>&1 && ok "sshd -t (the channel of the pair)" || { fail "sshd -t (the channel of the pair)"; cat "$T/ha/st"; }
+  else echo "SKIP sshd -t (openssh-server not installed)"; fi
+  grep -qE '^ForceCommand /usr/local/sbin/esetlog-peer$' "$T/ha/sshd_config" && grep -qE '^PasswordAuthentication no$' "$T/ha/sshd_config" && grep -qE '^DisableForwarding yes$' "$T/ha/sshd_config" \
+    && ok "channel: one command, keys only, nothing forwarded" || fail "channel sshd configuration lacks ForceCommand, keys-only or DisableForwarding"
+else fail "esetlog-ha render failed"; cat "$T/ha/out"; fi
+# the forced command accepts its verbs only
+grep -qE '^  \*\) echo "ERROR unknown request"; exit 1 ;;' rootfs/usr/local/sbin/esetlog-peer && ok "esetlog-peer refuses unknown requests" || fail "esetlog-peer: no refusal of unknown requests"
+got=$(dash -c '. rootfs/usr/local/lib/esetlog/ha.sh; HA_MODE=a; ha_other; HA_MODE=b; ha_other; HA_PORT=6515; ha_pair_port')
+[[ "$got" == $'b\na\n6516' ]] && ok "HA helpers: the other node, the pairing port" || fail "HA helpers printed '$got'"
+# the shared settings travel as key, tab, base64: a value with quotes, spaces and a newline comes back unchanged
+got=$(dash -c '. rootfs/usr/local/lib/esetlog/ha.sh; ESETLOG_HA_SHARED="ESET_TENANT_ID"; ESET_TENANT_ID="a b'"'"'c\"d"; ha_settings_dump | awk -F"\t" '"'"'$1=="ESET_TENANT_ID"{print $2}'"'"' | base64 -d')
+[[ "$got" == "a b'c\"d" ]] && ok "HA: shared settings survive the transfer encoding" || fail "HA: settings dump/decode gave '$got'"
+# ESET on the appliance: nothing installed here, so the sensor recommends it (or says it was decided against)
+got=$(dash -c '. rootfs/usr/local/lib/esetlog/edr.sh; edr_summary; EDR_RECOMMEND=no edr_summary')
+[[ "$got" == $'ESET on this appliance: NOT INSTALLED (recommended: sudo esetlog edr-install)\nESET on this appliance: not installed (by decision)' ]] && ok "ESET sensor: missing products recommended, or decided against" || fail "ESET sensor printed '$got'"
+grep -q 'event_store_mb' rootfs/usr/local/sbin/esetlog-cleanup && ! grep -q 'du -sm "\$LOGD"' rootfs/usr/local/sbin/esetlog-cleanup rootfs/usr/local/sbin/esetlog-selfcheck \
+  && ok "the size of the event store counts the event files only" || fail "the event store is still measured with du over /var/log/eset"
+
+echo "== pinned versions and keys"
+# shellcheck source=rootfs/usr/local/lib/esetlog/wazuh.env
+. rootfs/usr/local/lib/esetlog/wazuh.env
+[[ "$WAZUH_DEB_URL" == *"/wazuh-agent_${WAZUH_VERSION}_amd64.deb" ]] && ok "wazuh.env: package URL matches WAZUH_VERSION $WAZUH_VERSION" || fail "wazuh.env: WAZUH_DEB_URL does not match WAZUH_VERSION"
+[[ "$WAZUH_DEB_SHA256" =~ ^[0-9a-f]{64}$ && "$WAZUH_GPG_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]] && ok "wazuh.env: checksum and fingerprint format" || fail "wazuh.env: checksum or fingerprint malformed"
+grep -q '^WAZUH_VERSION=' config.env.example && fail "config.env.example sets WAZUH_VERSION (it has no effect: pinned in wazuh.env)" || ok "config.env.example: no WAZUH_VERSION"
+KEY=rootfs/usr/local/lib/esetlog/wazuh.gpg
+if [[ -s "$KEY" ]]; then
+  if command -v gpg >/dev/null; then
+    cols=$(gpg --batch --with-colons --show-keys "$KEY" 2>/dev/null)
+    pubs=$(grep -c '^pub:' <<<"$cols"); fpr=$(awk -F: '/^fpr:/{print $10; exit}' <<<"$cols")
+    [[ "$pubs" == 1 && "$fpr" == "$WAZUH_GPG_FINGERPRINT" ]] && ok "wazuh.gpg: one key, fingerprint $fpr" || fail "wazuh.gpg: $pubs key(s), fingerprint ${fpr:-none} (expected $WAZUH_GPG_FINGERPRINT)"
+  else echo "SKIP wazuh.gpg fingerprint (gpg not installed)"; fi
+  head -c 1 "$KEY" | grep -q '^-' && fail "wazuh.gpg is ASCII-armored (apt needs the binary form)" || ok "wazuh.gpg: binary keyring"
+else fail "$KEY missing (the Wazuh repository key shipped with the appliance)"; fi
+
+echo "== repository hygiene"
+grep -rnE '^(FQDN|WAZUH_MANAGER|ADMIN_PASSWORD|WAZUH_ENROLL_PASSWORD)=' config.env.example | grep -vE 'example|""|10\.10\.20\.5' && fail "config.env.example contains non-example values" || ok "config.env.example"
+grep -q '^SSH_ALLOWED_FROM=""' config.env.example && ok "config.env.example: no SSH by default" || fail "config.env.example: SSH_ALLOWED_FROM should be empty by default"
+[[ -f config.env ]] && echo "note: config.env present locally (ignored by git)"
+for p in pki/ca/ca.key pki/out/server.key out/seed.iso; do [[ -f "$p" ]] && echo "note: $p present locally: never publish the working directory, publish a clean checkout"; done
+exit $rc

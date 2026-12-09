@@ -1,0 +1,138 @@
+#!/bin/sh
+# esetlog-smoke - quick health check of the appliance: pass/fail lines (run with sudo, or esetlog doctor)
+rc=0; ok(){ echo "OK   $*"; }; fail(){ echo "FAIL $*"; rc=1; }
+. /etc/esetlog/config 2>/dev/null || true
+. /usr/local/lib/esetlog/nodes.sh
+. /usr/local/lib/esetlog/outage.sh
+. /usr/local/lib/esetlog/delivery.sh
+. /usr/local/lib/esetlog/ha.sh
+. /usr/local/lib/esetlog/edr.sh
+[ -f /etc/esetlog/state/firstboot.failed ] && fail "first boot FAILED at $(cat /etc/esetlog/state/firstboot.failed): see /var/log/esetlog/firstboot.log"
+for s in rsyslog wazuh-agent nftables esetlog-fwlog esetlog-watchdog esetlog-cleanup.timer esetlog-precreate.timer esetlog-update.timer esetlog-banner.timer esetlog-selfcheck.timer esetlog-rotate.timer logrotate.timer $( [ -z "${HA_MODE:-}" ] || echo keepalived esetlog-ha esetlog-peer-sshd ); do
+  [ "$(systemctl is-active "$s")" = active ] && ok "$s active" || fail "$s not active"
+done
+[ "$(stat -c %U /var/log/esetlog 2>/dev/null)" = root ] && ok "/var/log/esetlog owned by root (receiver only appends)" || fail "/var/log/esetlog not owned by root"
+grep -q "^http" /etc/apt/mirrors/debian.list 2>/dev/null && ok "apt mirror list rendered ($(cat /etc/apt/mirrors/debian.list))" || fail "apt mirror list missing"
+if [ -f /run/esetlog/reboot-due ]; then
+  if [ "${AUTO_REBOOT:-yes}" = yes ]; then echo "note a restart is due since $(cat /run/esetlog/reboot-due) (updated packages): the next update window makes it, unless event reading is paused then"
+  else echo "note a restart is due since $(cat /run/esetlog/reboot-due) (updated packages, AUTO_REBOOT=no): sudo systemctl reboot at a time of your choice"; fi
+fi
+[ -e /etc/apt/sources.list.d/wazuh.list ] && fail "Wazuh repository left enabled (blocked outside agent-upgrade)" || ok "Wazuh repository not enabled between upgrades"
+ss -tln | grep -q ':6514 ' && ok "listening on 6514" || fail "not listening on 6514"
+rsuser=$(ps -o user= -C rsyslogd 2>/dev/null | head -n 1); [ "$rsuser" = "esetlog" ] && ok "rsyslog runs as the unprivileged user esetlog" || fail "rsyslog runs as ${rsuser:-?} (expected esetlog)"
+if [ "$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state 2>/dev/null)" = connected ]; then
+  ok "Wazuh agent connected"
+  # the manager confirms what the agent has read about every half minute (delivery.sh)
+  da=$(delivered_age)
+  if [ -z "$da" ]; then echo "note the manager has not confirmed any read position yet (the first confirmation follows within a minute of the connection)"
+  elif [ "$da" -le 300 ]; then ok "the manager has confirmed everything read up to $(delivered_time) ($da s ago)"
+  else fail "the manager has not confirmed a read position for $da s (journalctl -t esetlog-watchdog, esetlog wazuh-log)"; fi
+else
+  fail "Wazuh agent not connected"
+  pn=$(pause_note); [ -z "$pn" ] || echo "     note: $pn"
+  # agent errors of the last 15 minutes (it goes round its node list in less). A refusal by a node that answered
+  # (name taken, group missing, wrong password) is the cause, whatever a node that is down logged after it
+  since=$(date -u -d '15 minutes ago' '+%Y/%m/%d %H:%M:%S' 2>/dev/null)     # the agent logs in UTC (its unit sets TZ)
+  errs=$(grep -E 'ERROR|WARNING' /var/ossec/logs/ossec.log 2>/dev/null | grep -iE 'enroll|group|password|authd|1515|1514|connect|duplicate|add agent')
+  recent=$(printf '%s\n' "$errs" | awk -v s="$since" 'substr($0, 1, 19) >= s' | tail -n 60)
+  err=$(printf '%s\n' "$recent" | grep -iE 'duplicate|invalid group|password' | tail -n 1 | cut -c1-160)
+  if [ -n "$err" ]; then echo "     refused by the manager: $err"
+  else
+    err=$(printf '%s\n' "${recent:-$errs}" | tail -n 1 | cut -c1-160)
+    [ -n "$err" ] && echo "     last agent error: $err"
+  fi
+  case "$err" in
+    *"Invalid group"*) echo "     hint: create the agent group on the manager (wazuh/README.md); the agent retries on its own" ;;
+    *uplicate*) echo "     hint: the manager still holds an agent of this name that is not disconnected long enough to be replaced: remove that entry on the manager (manage_agents -r <id>) or choose another name with esetlog set-agent-name <name>; the agent then enrolls on its own" ;;
+    *assword*) echo "     hint: enrollment password mismatch with the manager's authd.pass; set it again with: esetlog set-enroll-password" ;;
+    *"Unable to connect"*|*"Connection refused"*|*imeout*) echo "     hint: manager not reachable on 1514/1515 tcp from the LAN interface (address, routing, manager firewall)" ;;
+  esac
+fi
+# the agent reports to one node at a time and moves down the list when it stops answering: a node that is down is
+# only a note while another one answers
+nn=$(nodes_count "${WAZUH_MANAGER:-}"); act=$(agent_active_node); up=0
+for m in ${WAZUH_MANAGER:-}; do
+  if node_answers "$m"; then
+    up=$((up+1)); if [ "$m" = "$act" ]; then ok "Wazuh node $m answers on 1514 (the agent is connected to it)"; else ok "Wazuh node $m answers on 1514"; fi
+  elif [ "$nn" -gt 1 ]; then echo "note Wazuh node $m does not answer on 1514 (the agent uses the other nodes of the list)"
+  else fail "Wazuh node $m does not answer on 1514 (address, routing, manager firewall)"; fi
+done
+[ "$nn" -gt 0 ] || fail "no Wazuh server node configured (esetlog set-wazuh)"
+[ "$nn" -le 1 ] || [ "$up" -gt 0 ] || fail "none of the $nn Wazuh nodes answers on 1514"
+off=$(nodes_off_lan "${WAZUH_MANAGER:-}" "${LAN_ADDR:-0.0.0.0/32}" | sed 's/ $//')
+[ -z "$off" ] || [ -n "${LAN_GW:-}" ] || fail "Wazuh node(s) $off outside the LAN subnet and no LAN-side gateway set (esetlog set-lan-gw <address>)"
+[ -s /var/ossec/etc/authd.pass ] && ok "enrollment password present (authd.pass)" || fail "enrollment password missing: the agent cannot enroll (esetlog set-enroll-password)"
+grep -q 'server_ca_path' /var/ossec/etc/ossec.conf 2>/dev/null && ok "enrollment verifies the manager's identity (manager CA)" || echo "note enrollment does not verify the manager's identity (esetlog set-manager-ca)"
+[ -n "${TEST_SOURCES:-}" ] && echo "note test sources still allowed on 6514: ${TEST_SOURCES} (esetlog set-test-sources \"\")" || ok "no test sources allowed"
+[ -n "${ESET_SYSLOG_SOURCES:-}${ECOS_SOURCES:-}" ] && ok "ESET cloud services: ${ESET_SYSLOG_SOURCES:+ESET PROTECT (${ESET_REGION:-custom})}${ESET_SYSLOG_SOURCES:+${ECOS_SOURCES:+, }}${ECOS_SOURCES:+ESET Cloud Office Security (${ECOS_REGION:-custom})}" || fail "no ESET source addresses configured (esetlog set-region, set-ecos-region)"
+if [ -n "${ESET_SYSLOG_SOURCES:-}" ]; then
+  [ -n "${ESET_TENANT_ID:-}" ] && ok "ESET PROTECT tenant pinned: $ESET_TENANT_ID" || echo "note no ESET PROTECT tenant pinned: any tenant behind the ESET addresses is accepted (esetlog set-tenant <id> after the first events)"
+fi
+openssl x509 -in /etc/esetlog/tls/server.crt -noout -checkend 2592000 >/dev/null && ok "TLS certificate valid for >30 days" || fail "TLS certificate expires within 30 days"
+# a completed handshake with a verified chain: "Verify return code: 0" alone is printed after a failed one too
+timeout 10 openssl s_client -connect 127.0.0.1:6514 -CAfile /etc/esetlog/tls/ca.pem -verify_return_error </dev/null 2>&1 | grep -q '^New, TLS' && ok "local TLS handshake" || fail "local TLS handshake"
+cur="/var/log/eset/eset-$(date -u +%Y%m%d-%H).json"; [ -f "$cur" ] && ok "current hour file exists" || fail "current hour file missing"
+jq -e --arg p "$cur" '(.files // [])[] | select(.path==$p)' /var/ossec/queue/logcollector/file_status.json >/dev/null 2>&1 && ok "Wazuh agent tails the current file" || fail "Wazuh agent does not tail the current file"
+lc=$(pgrep -f -x /var/ossec/bin/wazuh-logcollector | head -n 1)
+if [ -n "$lc" ]; then
+  case "$(awk '{print $3}' "/proc/$lc/stat" 2>/dev/null)" in
+    T) echo "note Wazuh logcollector is paused by the outage guard: $(pause_note)" ;;
+    *) ok "Wazuh logcollector running (pid $lc)" ;;
+  esac
+else fail "Wazuh logcollector process not found"; fi
+nft list set inet filter eset_src | grep -q elements && ok "firewall set eset_src populated" || fail "firewall set eset_src empty"
+passwd -S root 2>/dev/null | grep -qE ' L ' && ok "root account locked" || fail "root account is not locked"
+adm="${ADMIN_USER:-admin}"; id "$adm" >/dev/null 2>&1 && id -nG "$adm" | grep -qw sudo && ok "administrator account $adm with sudo" || fail "administrator account $adm missing or without sudo"
+grep -rqs NOPASSWD /etc/sudoers /etc/sudoers.d && fail "passwordless sudo configured" || ok "sudo asks for the password"
+# SSH: the package stays installed while access is off (disabled and masked); the login mode comes from sshd -T,
+# which shows what sshd itself would apply
+sshst=$(systemctl is-enabled ssh.service 2>/dev/null)
+if [ "$sshst" = enabled ] || systemctl -q is-active ssh.service 2>/dev/null; then
+  case "$(sshd -T 2>/dev/null | awk '$1 == "passwordauthentication" {print $2}')" in
+    yes) echo "note admin SSH enabled with the account password until a key is added (ssh-copy-id, then esetlog ssh-keys-only)" ;;
+    no)  echo "note admin SSH enabled, keys only" ;;
+    *)   fail "admin SSH enabled but sshd -T does not accept its configuration" ;;
+  esac
+else ok "no SSH server running (${sshst:-not installed})"; fi
+for p in cloud-init netplan.io python3; do dpkg -l "$p" 2>/dev/null | grep -q '^ii' && echo "note $p still installed (trim pending or kept)" || ok "$p removed"; done
+use=$(df -P / | awk 'NR==2{gsub("%","",$5); print $5}'); [ "$use" -lt 80 ] && ok "disk usage ${use}%" || fail "disk usage ${use}%"
+ev=$(event_store_mb); [ "${ev:-0}" -le "${EVENTS_MAX_MB:-4096}" ] && ok "event store ${ev:-0} MB (cap ${EVENTS_MAX_MB:-4096} MB)" || fail "event store ${ev} MB above the cap"
+hb=$(tail -1 /var/log/esetlog/heartbeat.log 2>/dev/null | cut -c1-19); [ -n "$hb" ] && ok "last ESET heartbeat $hb" || echo "note no ESET heartbeat yet"
+# HA pair: paired, exactly one node holds the shared address, both nodes present the same certificate and settings
+if ha_enabled; then
+  me=$(printf '%s' "$HA_MODE" | tr 'ab' 'AB'); ot=$(ha_other | tr 'ab' 'AB')
+  if ! ha_paired; then fail "HA pair: node $me is not paired with node $ot at ${HA_PEER:-?} ($(cat /run/esetlog/ha/pair-status 2>/dev/null || echo 'systemctl status esetlog-ha-pair'))"
+  else
+    ok "HA pair: node $me paired with node $ot ($HA_PEER)"
+    r=$(ha_role)
+    if /usr/local/sbin/esetlog-ha check; then ok "HA pair: this node is eligible for the shared address"
+    elif [ -f /var/lib/esetlog/ha/hold ]; then echo "note HA pair: this node is held as standby (esetlog ha hold off)"
+    else fail "HA pair: this node is NOT eligible for the shared address: $(cat /run/esetlog/ha/check-reason 2>/dev/null)"; fi
+    if ha_peer_fresh 15; then
+      pr=$(ha_peer role)
+      if [ "$r" = MASTER ] && [ "$pr" = MASTER ]; then fail "HA pair: BOTH nodes hold the shared address $(ha_vip_ip)"
+      elif [ "$r" != MASTER ] && [ "$pr" != MASTER ]; then fail "HA pair: NEITHER node holds the shared address $(ha_vip_ip)"
+      elif [ "$r" = MASTER ]; then ok "HA pair: this node is active (holds $(ha_vip_ip)), node $ot is $(ha_role_word "$pr")"
+      else ok "HA pair: node $ot is active, this node is $(ha_role_word "$r")"; fi
+      [ "$(ha_peer idfp)" = "$(ha_identity_fp)" ] && ok "HA pair: both nodes present the same certificate" || fail "HA pair: the nodes present different certificates (esetlog ha status)"
+      [ "$(ha_peer sdig)" = "$(ha_settings_digest)" ] && ok "HA pair: shared settings the same on both nodes" || fail "HA pair: the shared settings differ (esetlog ha status; esetlog ha sync)"
+    else fail "HA pair: node $ot does not answer on the channel (port $(ha_port)) for $(ha_peer_age) s"; fi
+    if [ "$r" = MASTER ]; then ha_has_vip && ok "HA pair: the shared address $(ha_vip_ip) is on eth0" || fail "HA pair: active, but the shared address is not on eth0"; fi
+  fi
+fi
+# ESET's own products on the appliance (recommended, not required)
+ea=$(edr_agent_state); ep=$(edr_protect_state)
+if [ "$ea" = none ] && [ "$ep" = none ]; then
+  if [ "${EDR_RECOMMEND:-yes}" = no ]; then ok "ESET on this appliance: not installed (decided: esetlog edr-recommend off)"
+  else echo "note ESET is not installed on this appliance (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)"; fi
+else
+  case "$ea" in running) ok "ESET Management Agent running" ;; none) echo "note no ESET Management Agent (the device is not managed from ESET PROTECT)" ;; *) fail "ESET Management Agent $ea (systemctl status eraagent)" ;; esac
+  case "$ep" in
+    running) ok "ESET Server Security active with real-time scanning" ;;
+    none) echo "note ESET Server Security is not installed" ;;
+    no-module) if edr_mok_pending; then echo "note ESET Server Security waits for its signing key: restart and confirm the key at the console (esetlog edr-status)"; else fail "ESET Server Security without its real-time kernel module (esetlog edr-status)"; fi ;;
+    *) fail "ESET Server Security $ep (systemctl status efs)" ;;
+  esac
+  case "$(edr_exclusions_state)" in ok) ok "ESET scanning excludes the appliance's directories" ;; missing) fail "ESET scanning does not exclude /var/log/eset, /var/lib/esetlog and /var/ossec (ESET policy of this device, docs/EDR.md)" ;; none) ;; *) echo "note the exclusions of ESET's scanning could not be read (check the ESET policy: /var/log/eset, /var/lib/esetlog, /var/ossec)" ;; esac
+fi
+exit $rc

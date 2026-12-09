@@ -1,0 +1,43 @@
+[Unit]
+Description=eset-syslogger: kernel messages from the journal into kernel.log, firewall drops into firewall.log
+After=systemd-journald.service esetlog-precreate.service
+Wants=esetlog-precreate.service
+
+[Service]
+ExecStart=/usr/local/sbin/esetlog-fwlog
+# the receiver's user, plus journal access (only kernel messages are read)
+User=esetlog
+Group=esetlog
+SupplementaryGroups=systemd-journal
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/log/esetlog
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectProc=invisible
+# no ProcSubset=pid: journalctl reads the boot id from /proc/sys/kernel/random/boot_id
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,287 @@
+# Changelog
+
+## 1.0.0 (2026-12-09)
+
+Initial release.
+
+* HA pair of two appliances (docs/HA.md): the wizard and the answers file offer one appliance, node A or node B
+  (`HA_MODE`, `HA_PEER`, `HA_VIP`, `HA_PAIR_PASSWORD`); one shared address on the WAN side, held by the active node
+  (keepalived, VRRP unicast between the LAN addresses, no preemption); the firewall accepts ESET's connections to
+  the shared address only; the nodes pair with a password (TLS with a key derived from it) and then talk over a
+  dedicated sshd with one forced command; shared settings (also DNS, time servers, time zone and the administrative
+  SSH with the administrator's keys), the certificate and learned client task types stay the same on both nodes, a
+  node installed again takes them from the node that kept running; `esetlog ha status|switchover|hold|sync|pair|
+  enable|prefer`, `esetlog set-dns|set-ntp|set-timezone`; the update window updates the standby node first and hands
+  the address over before an update that restarts the receiver or the machine, or before a restart that is due
+  (`HA_PREFER` for a preferred node); manager rules 100650-100662; the role of each node (MASTER or BACKUP, as
+  keepalived names them) is the first line of the console banner and of the SSH login message (the same status as
+  the banner), and `esetlog ha role [--short]` prints it; the self-check judges whether both nodes or neither hold
+  the shared address from the other node's state only while it is recent, and by an ARP probe of the shared address
+  when the channel is down (a node cut off from the LAN no longer reports that no node holds it).
+* ESET's own products on the appliance (docs/EDR.md), recommended and optional: `esetlog edr-install` from the
+  download link of an ESET PROTECT installer (its live installer runs unattended) or from a file, or by the wizard
+  of the installer at the first start (`EDR_INSTALL_LINK`, `EDR_MOK_PASSWORD`), `edr-remove`, `edr-status`,
+  `edr-recommend`; outbound
+  only to the addresses of ESET's domains (a local resolver fills a firewall set); Secure Boot module signing; the
+  banner, `esetlog doctor`, the self-check and manager rules 100670-100676 show their state; `set-update-hour`.
+* The size of the event store counts the hourly event files only (ESET's own logs live in a subdirectory).
+* The receiver syncs every batch of events to the disk (`sync` of the event file output): a power loss keeps what
+  was received.
+* Upgrades of the appliance itself: `esetlog upgrade <eset-syslogger-update-<version>.pgp>` installs a signed
+  upgrade package (OpenPGP, checked with the release key built into the ISO, `sqv`), in the update window with a
+  restart; an HA pair upgrades node by node, the standby node first. The installed version is copied aside first;
+  a version that is not healthy 10 minutes after its restart is rolled back by itself (rule 100683), and
+  `esetlog upgrade rollback` goes back by hand. `installer/build-iso.sh` builds the package next to the ISO
+  (`--update-only` builds only the package), `installer/sign-update.sh` signs it (RELEASING.md). Release keys: two
+  OpenPGP keys, each on its own smartcard, either of which signs; `installer/sign-release.sh` signs the checksums
+  of a release (`SHA256SUMS`, `SHA256SUMS.asc`; README, "Verifying a download").
+* Optional on the Wazuh side: `wazuh/eset-syslogger-dedup.sh install|status|repair|watch|unwatch|remove` stores
+  every ESET event once in the indexer. An ingest pipeline derives the document id from the event as ESET sent it
+  and is called at the end of the Wazuh alerts pipeline, so copies sent again after a failure, by the appliance or
+  by ESET, through either node of a pair or of a Wazuh cluster, replace the first document instead of becoming
+  second alerts. `watch` keeps the call in place across Wazuh upgrades (a timer runs `repair` every 10 minutes
+  with an indexer account that may only read and store ingest pipelines).
+* A copy of an event no longer mails again: every JSON event carries `collector_id` (a hash of the event as
+  received, added by the receiver), and each mailing rule for a single event has a group of its own and a repeat
+  rule (100800-100833) that logs a copy of one of its alerts from the last 15 minutes at level 3, without a mail.
+  The index keeps one document per event and rule. The correlations over ESET events count both nodes of a pair
+  together (`global_frequency`); 100782 is defined before them, so detections in memory count too, and firewall
+  events ESET rates Critical have a rule of their own (100522) that the network attack correlation counts. The
+  agent sends a keepalive every 2 seconds instead of 10, so a failure leaves less to send again.
+* Fixes from a code review: root no longer writes or reads through paths the receiver controls (the receiver's
+  state directory, the event store, which is now root's with the sticky bit); the HA daemon accepts only plain
+  values in the other node's state; `esetlog ha hold on` no longer leaves the hold set when the switchover is
+  refused; a node whose agent lost the manager gives the shared address up only to a healthy standby node; node B
+  gives way for five minutes when the shared address answers from elsewhere; an upgrade that failed is no longer
+  tried every day, the standby node installs a staged upgrade only in the window the active node starts, the
+  rollback brings the configuration back and does not restart after a failed restore, and an active node hands
+  the address over before it rolls back; one update window at a time; `esetlog set-update-hour` moves the timer
+  again; `esetlog seed-apply` checks the chain and the root CA and keeps the old certificate when the new one is
+  refused; `esetlog cert-import-ca` takes encrypted keys only; `esetlog edr-install` asks for the link instead of
+  taking it from the command line; the retention no longer deletes every file under disk pressure while the paused
+  reader holds them open; a confirmation needs an answer later than 5 seconds after the checkpoint was ready; a
+  build with the test release key fails unless marked as a test build; the receiver may reach 127.0.0.1 only.
+* The installation of ESET's products no longer leaves a mail transfer agent that fails at every start (exim4,
+  pulled in by ESET's dependencies, binds ::1 and IPv6 is off): it is removed again, also by an upgrade.
+* CIS Debian Linux 13 settings (`esetlog-harden`, run by the first boot and by every upgrade; docs/SECURITY.md):
+  `/tmp` and `/dev/shm` as tmpfs with `nodev,nosuid,noexec` from fstab, unused file systems and protocols not
+  loadable, no system name before the login, SSH banner and MACs, sudo log and timeout, `su` for root only, cron
+  installed (the benchmark asks for it) with crontab for root only,
+  pam_faillock (the administrator is never locked out), password history and quality (14 characters, every class;
+  the installer asks for that length and the classes),
+  auditd with the CIS rules (the audit log goes to the manager; the rules for setuid programs are written again at
+  every start, so a program removed by an update cannot stop their loading), AppArmor and auditing on the kernel
+  command line,
+  `grub.cfg` and cron readable by root only, journald on the disk and compressed. A failed step raises rule 100685
+  (level 7).
+* After a power loss the Wazuh agent no longer reads the appliance's own logs from their beginning again: the
+  confirmed read positions carry the inode of each file, and a log a power loss left shorter, or with NUL bytes
+  where its last lines were, is read on from the confirmed position or its end (before, the whole system log of
+  the day could arrive a second time). The start hook compares Wazuh's stored SHA-1 line by line up to NUL bytes,
+  as Wazuh builds it, and gives the reader the SHA-1 over the bytes, as Wazuh checks it.
+* The installer restarts and powers off by the direct system call (an orderly shutdown could hang on a medium that
+  was just ejected).
+
+* Debian 13 appliance built from the unmodified "generic" cloud image (full kernel, any hypervisor; the smaller
+  "genericcloud" variant is selectable) plus a cloud-init seed.
+* rsyslog TLS receiver for ESET PROTECT: RFC 5425 framing, both envelopes (RFC 5424 and BSD), BOM-safe JSON
+  extraction; one imtcp worker thread. Everything received is forwarded to the manager as one JSON object per line:
+  a JSON event unchanged but for an added `collector_id`, an event ESET shortened (above 8000 characters) with the
+  members that arrived complete and the rest of the text, a CEF or LEEF message, any other text and every heartbeat
+  as received inside a small JSON object (manager rules 100600-100610); invalid UTF-8 is repaired; heartbeats are
+  recognised before the tenant filter and also logged to `heartbeat.log`; a local copy of what was not a complete
+  JSON event stays in `eset-nonjson.log`. The fields of an RFC 5424 header after its time stamp may be empty (the
+  test message of the ESET PROTECT console comes with an empty host name; rule 100508).
+* ESET Cloud Office Security as a second ESET cloud source: the wizard asks for the ESET PROTECT region (or none)
+  and for the ECOS data center (or none), at least one of them; `ECOS_REGION` in an answers file, `ECOS_SOURCES`
+  in `config.env`, `esetlog set-ecos-region`, `esetlog set-region none`; the firewall and the receiver admit the
+  addresses of both; the ESET PROTECT tenant filter leaves the ECOS addresses alone; `esetlog show-chain` prints
+  the certificate chain ECOS takes (server certificate and root CA) and `cert-renew` reminds of it; manager rules
+  100630-100637 for its scan results, its test message and its audit messages (failed operations level 6).
+* The tenant filter takes several ESET PROTECT tenants (up to eight, separated by spaces; `esetlog set-tenant`,
+  `ESET_TENANT_ID`): a console with several companies sends the endpoint events under the company's tenant and its
+  audit log under the tenant above it. `esetlog status` lists the ESET PROTECT tenants seen, without the ECOS host.
+  The console's test message, which names no tenant, passes the filter like a heartbeat.
+* Manager rule levels set against Wazuh's e-mail threshold (level 12 and above) and checked on 1012 real ESET
+  messages (71 mails): mail for every malware detection, also one ESET removed (100510), malware left on an
+  endpoint (100511), a web shell (100504, 100519), ransomware (100518, level 14), a detection that requires a
+  restart (100512), repeated malware on one endpoint (100514) or the same malware on 3 endpoints in an hour
+  (100513), ESET Inspect rated Critical (100561), scored 90-100 (100565) or in a burst (100564), a new incident of
+  severity Warning or higher (100571), a failed console login (100581) and a run of them (100582), a change of a
+  console account (100583), the syslog export switched off or deleted (100588, 100589), no ESET heartbeat
+  (100598), the manager not answering the appliance (100612), ECOS malware and scan errors (100633, 100634);
+  below it potentially unwanted or unsafe applications (100516, 100517, 100506, 100507), incident updates
+  (100570), exclusions (100585), policies (100586) and changes of the syslog export (100587).
+* Client tasks by type: one manager rule per task type for the creation of a task (100700-100739, from ESET's
+  audit entry) and for its runs (100740-100771). ESET names only the task in the entry of a run: the appliance
+  (`esetlog-tasks`, started by the receiver) learns the types from the entries that create tasks and writes for
+  every run one more object with the type (`collector_event: task_run`, `task_type_source` learned, taught or
+  unknown), waiting up to 5 minutes for a creation ESET sends late; `esetlog task-types`, `set-task-type` and
+  `del-task-type` for tasks created before the appliance. Mail for tasks that isolate an endpoint, stop managing
+  it, delete or restore ransomware remediation backups or run anti-theft actions, and for the runs of "Run
+  command" tasks (their creation is level 12 without a mail, `no_email_alert`); a run of unknown type level 8.
+* A Live Terminal session to an endpoint raises two mails: the session (100640, from ESET's audit entry "Terminal
+  connection"; its end 100641) and the run of the task "Live Terminal" that opens it (100771, level 12; its
+  creation 100739, level 10).
+* ESET PROTECT's default notifications as manager rules, with ESET's thresholds: malware outbreak (100 detections in
+  10 minutes, 100780), network attack (100 firewall events in a minute, 100781), detection in memory (100782), HIPS
+  of high severity (100783), a new computer (100784). Those notifications can then be switched off in ESET; what
+  only the console knows (a subscription about to expire, outdated modules, computers not connecting) stays an
+  ESET notification, and Wazuh shows each one that fires from its audit entry, without a mail (100785, level 10).
+  Rule 100515 (detection rated Critical, level 10) is gone: ESET rates a detection it left
+  on the endpoint Critical, and 100511 and its children cover that. MITRE ATT&CK techniques on the rules for
+  ransomware, web shells, failed logins, exclusions and the syslog export.
+* A deliberate restart of the receiver (every `esetlog set-...` that changes what it accepts, a new certificate,
+  the self-check finding it stopped) first resets systemd's start counter: several configuration changes in a row
+  no longer leave the receiver stopped by the start limit (5 starts in 10 seconds) until the next self-check.
+* Hourly JSON files in UTC, live pickup by a pinned Wazuh agent (4.14.9-1; manager 4.14.9 or newer), retention by
+  age and disk usage.
+* nftables default-deny firewall with ESET source allow-list (no rate limit on it; SYN cookies and the receiver's
+  session limit bound it), SSH limited to 10 new connections per minute, update window with dynamic mirror
+  allow-list opened for the run only; drops copied from the kernel log into `firewall.log` by `esetlog-fwlog`
+  (`esetlog fw-log`, rules 100590-100592), the other kernel messages into `kernel.log`.
+* Static addressing only, on both interfaces (no DHCP client on the appliance); names are resolved through the
+  configured DNS servers only (LLMNR and multicast DNS are off).
+* Wazuh server nodes: `WAZUH_MANAGER` holds one address or the nodes of one cluster in the order the agent tries
+  them (wizard: up to five, one per screen); one `<server>` block per node in the agent configuration with
+  `max_retries` 3 and `retry_interval` 10, enrollment follows the same list (no fixed enrollment address), the
+  firewall admits exactly these nodes, host routes through `LAN_GW` only for nodes outside the LAN subnet, the
+  agent's start waits until any node answers and writes the nodes that answer first (in the configured order);
+  `net.ipv4.tcp_syn_retries = 3` ends a connection attempt at a node that is down after about 19 seconds, so the
+  next node is tried about a minute and a half after a node was shut down and less than three minutes after it
+  vanished without closing its connections (defaults of Wazuh and Linux: about a quarter of an hour); the restart
+  the outage guard makes after a switch keeps the node the agent has moved to;
+  `esetlog set-wazuh <ip>[,<ip>...]`, `esetlog set-lan-gw`; one set of rules for the wizard, an answers file,
+  `config.env` and `set-wazuh` (at most five nodes, none twice, none of the appliance's own addresses, none in the
+  WAN subnet, no network or broadcast address); status, banner, doctor and the outage guard's log name the nodes
+  and the one in use. Measured with two and three nodes and with a load balancer in front of the cluster
+  (`wazuh/README.md` section 3): no event lost in any of the failures tried.
+* Accounts: root locked, administrator account with password-protected sudo, rsyslog as an unprivileged user.
+* Wazuh enrollment password mandatory.
+* Delivery at least once: the Wazuh agent gets no acknowledgement per event, so the outage guard
+  (`esetlog-watchdog`, a service that looks every two seconds) records the read positions the manager has
+  confirmed by answering the agent's keepalives (`/var/lib/esetlog/delivered.json`; `esetlog status` shows the
+  moment). Every start of the agent puts the reader on the confirmed positions; the guard restarts the agent when
+  its connection was replaced, when the agent reports a message it dropped, when its processes were restarted
+  without the service (as the manager can do) or when one of them is missing. An event can arrive twice (the
+  events of the last 10 to 25 seconds before such a restart); it is not lost between the appliance and the
+  manager. An orderly stop of the agent waits up to 45 seconds for the confirmation, so that a restart repeats
+  only the events of the last seconds.
+* Outage guard: the receiver does not depend on the agent and keeps accepting events during a manager outage, also
+  across reboots; as soon as the manager stops answering (a keepalive unanswered for 5 seconds, no answer for 25
+  seconds, or the agent not connected), the receiver keeps writing one file (also across hour boundaries) and the
+  reader is paused; when the manager is back over the same connection, the reader continues where it stopped,
+  otherwise the agent reads again from the confirmed positions; the reader is also held back while the agent's
+  send buffer fills up; the receiver returns to hourly files once the reader lists the current one; the pinned
+  file is never compressed or deleted by the retention (and is replaced by a new one above 1 GB); the agent's
+  start waits for the manager; its stop hook ends a paused reader without continuing it; the agent runs in UTC
+  (its log and state timestamps); one reading thread, a reader queue of 16384 lines and a rate below the agent's
+  send rate, so that a backlog overflows neither the reader's queue nor the agent's buffer.
+* The appliance's own logs reach the manager too, from their beginning: `syslog`, `auth.log`, `kernel.log`,
+  `firewall.log`, `dpkg.log`, the agent's `ossec.log`, `eset-rejected.log`, `rsyslogd.log`, `selfcheck.log`,
+  `update.log`, `firstboot.log`, `trim.log` (manager rules 100611-100623 for the outage guard, the agent's hooks
+  and the agent's log). They are rotated only while the reader runs and the manager has confirmed read positions
+  to the agent processes that run now, within the last two minutes (`esetlog-rotate`); otherwise the rotation
+  waits for its next hour.
+* Receiver sandbox: no journal access, no devices, no view of other processes, system-call filter, may bind 6514
+  only and talk to the ESET sources only; starts only with the firewall up. Root never writes into directories
+  owned by the receiver (symlink-safe file maintenance, root-owned diagnostic directory).
+* Optional ESET tenant filter (`esetlog set-tenant`), tenant identifier in the audit log, rejected messages
+  reported (rule 100596). The tenant is the HOSTNAME of the Syslog envelope or the `tenant_uuid` of a JSON event;
+  with the BSD envelope, which names none, the tenant field of a CEF or LEEF message counts too, so a pinned
+  tenant works with every envelope and format ESET offers.
+* Self-check timer (heartbeat, certificate, processes, agent waiting for the manager, outage pause, missing
+  confirmations, storage, configuration hygiene) with manager rules 100597-100598 and automatic restarts; a
+  restart of the agent that is in progress gets a minute to finish before the self-check reports the agent; the
+  "heartbeat seen" marker in `/var/lib/esetlog` survives log rotation.
+* Updates: configured mirror written into apt's mirror lists and used by the first start as well (the seed names it
+  to cloud-init, so a country mirror is never bypassed), apt warnings treated as failures, Wazuh repository enabled
+  only during `esetlog agent-upgrade`, reboot deferred during an outage pause and made by the next window; a
+  restart that is due (deferred, or left to the administrator with `AUTO_REBOOT=no`) is shown by `esetlog doctor`
+  and the banner.
+* First start on the console: a notice on the login screen for its duration, a status line with the elapsed time
+  and the last package manager message while cloud-init installs the packages (`esetlog-firstboot-console`), one
+  line per step of the first-boot script, then one restart and the status banner (a unit whose start is still
+  queued shows as `activating`, not as `inactive`); nothing is written while somebody is logged in or logging in
+  there. In the build-host workflow the appliance's files arrive with cloud-init, so that notice is not shown;
+  the console stays quiet meanwhile (only kernel errors are written to it, the image's SSH generator is masked
+  before the package stage).
+* First boot: cloud-init masks the image's SSH server before its package stage; the first-boot script loads the
+  firewall before it contacts the network and fails closed (FAILED banner instead of a reboot; a fallback ruleset
+  without inbound access when it fails before the firewall is loaded); the Wazuh agent package is shipped on the
+  installer medium and verified against a pinned checksum; the Wazuh repository key (valid until 2027-05-15) ships
+  with the appliance, nothing is downloaded for it.
+* Configuration values written single-quoted and validated, a change the firewall rejects is undone; administrator
+  password hashed with yescrypt; CA key encrypted with PKCS#8 and 600 000 PBKDF2 iterations, passphrases never on
+  command lines; SSH key installed without following links, `DisableForwarding`, `ssh-disable` removes the key.
+* A boot of the installed appliance logs no failure of its own: no failed unit (the signal that makes the receiver
+  reload its table goes to the receiver's main process only, and only once the receiver has started: sent during
+  its start, it ended the start; the same for log rotation; the Hyper-V daemons are started by their package's udev rules, not by enabled units that start
+  before their devices exist), no error line of its tools (the outage guard and the agent's start hook can pin the
+  receiver's file at the same moment, each through a temporary file of its own) and no dropped packet of the
+  appliance's own (rule 100592).
+* Hourly logrotate with size limits for the diagnostic logs; rotation of `syslog`/`auth.log` re-creates the files
+  for the unprivileged receiver; martian logging off.
+* Login screen banner in lines of at most 80 columns, redrawn within a minute when a state changed and otherwise
+  at most every 10 minutes.
+* Installer live system without any network (`nonetworking`, DHCP clients masked), full kernel hardening options.
+* Event store capped by retention (7 to 14 days), size and disk usage; diagnostic logs rotated.
+* First-boot hardening and post-boot trimming (cloud-init, netplan, python removed when safe).
+* Private PKI (offline root CA, SAN with FQDN and optional IP, or IP-only when the identity is a bare public IPv4).
+* Optional LAN-only administrative SSH for the administrator account: by key, or by the account password until a
+  key is added (`ssh-copy-id`, then `esetlog ssh-keys-only`), so that no key has to be typed at a console; when SSH
+  is off the server stays installed, disabled and masked (`esetlog ssh-enable` needs no download), and it starts
+  only with the firewall up.
+* Hyper-V and Proxmox deployment helpers (Proxmox: disk import with `import-from`, a half-created VM is removed on
+  failure), serial console helper. The platforms the installer was run on from start to end (Hyper-V Generation 2
+  and 1, QEMU/KVM with BIOS and UEFI firmware and five kinds of disk controller) and those it was not run on are
+  listed in `deploy/README.md`.
+* Wazuh manager rules 100500-100623 with tiered levels and correlations over every detection and EDR alert
+  (groups `eset_threat`, `eset_edr`).
+* Test tools: ESET-like TLS sender (verifies the chain and the certificate name), public exposure check (exit
+  status 1 when anything answers or a check did not complete), on-appliance smoke test (`esetlog doctor`; while the
+  agent is not connected it names a refusal by the manager, such as an agent name that is still registered, a
+  missing group or a wrong password, even when a node that is down logged its connection error afterwards).
+* Installer ISO (BIOS/UEFI hybrid, Secure Boot): console wizard for disk, network (interfaces, addresses, Wazuh
+  manager or cluster nodes, the LAN-side gateway when a node or an SSH source lies outside the LAN subnet, DNS,
+  NTP), identity, ESET region, Debian mirrors, update hour (the screen says that an update can restart the
+  appliance in that window), retention, Wazuh agent, administrator account, SSH (default No), certificate validity
+  and CA passphrase; offline installation with media integrity check (`BUILD-INFO` on the medium); the top line of
+  every screen names the part of the wizard (1 to 8) and the keys; Cancel/Esc steps back with answers prefilled,
+  invalid input repeats the question with the reason (addresses outside their subnet, network and broadcast
+  addresses, overlapping WAN and LAN subnets, a node listed twice or equal to the appliance's own address), the
+  summary offers to jump back to a section (in the order of the parts, the Wazuh nodes among them); destructive
+  questions default to No and stray keystrokes are discarded; progress mirrored on the serial console; unattended
+  mode with an answers file (on the medium or on a volume labelled ESETANS, which the installer ejects before the
+  reboot when it sits in a virtual DVD drive of its own; every value validated, a missing or invalid one stops the
+  installation with a message; the network interfaces named by MAC address or by their name in the live system,
+  which differs between hypervisors; `AUTO_REBOOT`, `EVENTS_MAX_MB`, `DISK_HIGHWATER` and `ESET_TENANT_ID` are
+  set by an answers file only and shown in the summary; an ISO built with `--answers` is named
+  `...-unattended.iso`); the boot menu of the medium (GRUB, the same for BIOS and UEFI) names the product and
+  what its entries do ("Install eset-syslogger") and starts an appliance it finds on a disk by default; after the
+  installation the wizard registers the disk as the first UEFI boot entry of the firmware (`efibootmgr`) and
+  ejects the medium, so the machine starts the appliance directly instead of working through its other boot
+  devices first; firmware that takes no entry keeps the medium and gets the appliance through that menu; with
+  BIOS the medium is ejected, and a hypervisor that puts it back at the reset (QEMU/KVM) gets the appliance
+  through the menu as well; No at "Reboot now?" powers the machine off; `esetlog set-agent-name` for a second
+  appliance on the same manager.
+* On-appliance PKI: root CA key stored encrypted; `esetlog cert-renew` (whole days; restores the TLS file
+  ownership and checks a local handshake), `cert-export-ca`, `cert-forget-ca`, `cert-import-ca` (only the key of
+  the appliance's root CA); configuration changes with `esetlog set-region`, `set-sources`, `set-wazuh` (also the
+  LAN routes), `set-retention`, `ssh-enable`, `ssh-keys-only` (refused without a key), `ssh-disable`;
+  `esetlog seed-apply` takes only the identity (`FQDN`, `CERT_IP_SAN`, `CERT_DAYS`) and the TLS material from a
+  seed; `esetlog doctor` reports the SSH login mode from `sshd -T`; `esetlog status` says why a service is off by
+  choice (`chrony` without an NTP server, `ssh` while administrative SSH is not enabled) and names the ESET
+  region also when only its addresses were configured; `esetlog tail` follows the file being written.
+* Build: `build.sh` reads `config.env` with the shell (comments after values are fine), writes with umask 077 and
+  deletes the seed's working files once `seed.iso` exists; `CERT_DAYS` and `CERT_IP_SAN` stay in the appliance
+  configuration; `config.env.example` ships without SSH; `installer/build-iso.sh` rejects unknown arguments and
+  runs `scripts/validate.sh` in its container before building; `validate.sh` checks the fingerprint of the shipped
+  Wazuh key and fails when a pattern of its file list matches nothing; both build scripts stop when the copied
+  payload does not match a second listing of `rootfs/` (a folder shared into a container can list a directory
+  incompletely while its files change).
+* Installation guides with screenshots of a test installation, its addresses blurred (docs/INSTALL-SINGLE.md: one
+  Wazuh manager and one appliance; docs/INSTALL-HA.md: a Wazuh cluster of two nodes and an HA pair): the Wazuh side,
+  the boot menu, every screen of the wizard, the first start, the settings in ESET PROTECT and ESET Cloud Office
+  Security, and the checks on the appliance and in Wazuh, with the alerts of the test messages of both consoles and
+  of a heartbeat.

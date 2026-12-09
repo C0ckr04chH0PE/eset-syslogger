@@ -1,0 +1,1 @@
+{"Action":"EditSyslogSettings","Objects":"eset-syslogger","Status":"Succeeded","IpAddress":"198.51.100.20","User":"admin@example.com","Section":"SyslogSettings","TimeStamp":"2026-01-01T12:00:00.000Z","LogType":"auditLog"}

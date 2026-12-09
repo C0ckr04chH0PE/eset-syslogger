@@ -1,0 +1,138 @@
+#!/bin/bash
+# esetlog-tasks - add the task type to every run of an ESET PROTECT client task (docs/OPERATIONS.md, "Client tasks")
+# started by the receiver (rsyslog omprog) as its user esetlog; not run by hand (esetlog task-types shows what it knows)
+#
+# ESET's audit entry for a run ("Client trigger" / "Assign": "Assigning client task ''NAME'' to computer ''TARGET''
+# with trigger ''TRIGGER''.") names the task, not its type; the entry that created the task ("Client task" /
+# "Create": "Creating client task ''NAME'' of type ''TYPE''.") names both, and what is learned from it survives
+# restarts. Every run gets one more object, collector_event task_run, with task_type and task_type_source (taught:
+# esetlog set-task-type, learned: from the creation entry, or unknown), sent into the receiver's local socket and
+# written like an ESET event. ESET sends audit entries in batches and out of order, so a run of a task not known yet
+# waits up to ESETLOG_TASK_HOLD seconds (300) for the creation entry and goes out as unknown when it does not come.
+#
+# Input, one line per audit entry (rsyslog.conf template eset_task_in). Name and type are JSON-escaped with each of
+# their double quotes turned into ', so the double quote separates the values; esetlog set-task-type writes the
+# names of its list the same way:
+#   create"<name>"<type>"<ignored>            assign"<name>""<the task_run object without its closing brace>
+set -u
+STATE=${ESETLOG_TASKS_STATE:-/var/lib/esetlog-tasks}
+SOCK=${ESETLOG_INJECT_SOCKET:-/run/esetlog-inject/inject.sock}
+HOLD=${ESETLOG_TASK_HOLD:-300}
+LEARNED=$STATE/learned          # <name>"<type>"<date>: one line per learned task (the last line of a name counts)
+TAUGHT=${ESETLOG_TASKS_TAUGHT:-/etc/esetlog/tasks-taught}   # <name>"<type>"<date>: esetlog set-task-type (root's file)
+UNKNOWN=$STATE/unknown          # <name>"<time>: runs written without a type (last 200)
+PENDING=$STATE/pending          # <name>"<deadline>"<object>: runs still waiting when the helper stopped
+UNSENT=$STATE/unsent            # objects the socket did not take (sent again on the next tick)
+declare -A L=() T=()
+declare -a PN=() PD=() PO=()    # runs waiting for the entry that creates their task: name, deadline, object
+taught_stamp=""
+learned_stamp=""
+BS='\'
+
+log(){ printf '%s esetlog-tasks: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
+norm(){ # the key of a task name: rsyslog's JSON escape may write a slash as \/ (the console's names hold slashes)
+  KEY=${1//"$BS/"/"/"}; }
+load(){ # load <file> L|T: the last line of a name counts
+  local n t
+  [ -f "$1" ] || return 0
+  while IFS='"' read -r n t _; do
+    [ -n "$n" ] && [ -n "$t" ] || continue
+    norm "$n"
+    if [ "$2" = T ]; then T["$KEY"]=$t; else L["$KEY"]=$t; fi
+  done < "$1"
+}
+taught_check(){ # rereads the administrator's list when it changed
+  local s; s=$(stat -c '%Y %s' "$TAUGHT" 2>/dev/null || echo none)
+  [ "$s" = "$taught_stamp" ] && return 0
+  taught_stamp=$s; T=(); load "$TAUGHT" T
+}
+learned_check(){ # rereads the learned types when the file changed (the other node of an HA pair writes it too)
+  local s; s=$(stat -c '%Y %s' "$LEARNED" 2>/dev/null || echo none)
+  [ "$s" = "$learned_stamp" ] && return 0
+  learned_stamp=$s; L=(); load "$LEARNED" L
+}
+send(){ # send <object>: through the receiver's local socket; kept for the next tick when the socket refuses it
+  logger -u "$SOCK" -d --socket-errors=on --size 65000 -t esetlog-tasks -- "$1" 2>/dev/null && return 0
+  printf '%s\n' "$1" >> "$UNSENT"; log "the receiver's socket $SOCK refused an object: kept in $UNSENT"; return 1
+}
+resend(){
+  [ -s "$UNSENT" ] || return 0
+  local f="$UNSENT.$$" o; mv -f "$UNSENT" "$f" || return 0
+  while IFS= read -r o; do [ -n "$o" ] && send "$o"; done < "$f"
+  rm -f "$f"
+}
+emit(){ # emit <object> <type> <source>
+  send "$1,\"task_type\":\"$2\",\"task_type_source\":\"$3\"}"; }
+unknown(){ # a run written without a type, for the list in esetlog task-types (the newest 200 kept)
+  printf '%s"%s\n' "$1" "$(date -u +%FT%TZ)" >> "$UNKNOWN"
+  if [ "$(wc -l < "$UNKNOWN")" -gt 400 ]; then tail -n 200 "$UNKNOWN" > "$UNKNOWN.new" && mv -f "$UNKNOWN.new" "$UNKNOWN"; fi
+}
+learn(){ # learn <name key> <type>: remembered, and the runs of that task waiting for it go out now
+  local i
+  if [ "${L[$1]-}" != "$2" ]; then L["$1"]=$2; printf '%s"%s"%s\n' "$1" "$2" "$(date -u +%F)" >> "$LEARNED"; learned_stamp=$(stat -c '%Y %s' "$LEARNED" 2>/dev/null); fi
+  for i in "${!PN[@]}"; do
+    [ "${PN[$i]}" = "$1" ] || continue
+    emit "${PO[$i]}" "$2" learned; unset 'PN[i]' 'PD[i]' 'PO[i]'
+  done
+}
+run(){ # run <name key> <object>
+  local t now
+  taught_check; learned_check
+  t=${T[$1]-}; [ -n "$t" ] && { emit "$2" "$t" taught; return; }
+  t=${L[$1]-}; [ -n "$t" ] && { emit "$2" "$t" learned; return; }
+  printf -v now '%(%s)T' -1
+  PN+=("$1"); PD+=("$(( now + HOLD ))"); PO+=("$2")
+}
+tick(){ # runs that waited long enough go out without a type; objects the socket refused are sent again
+  local i now t
+  printf -v now '%(%s)T' -1
+  for i in "${!PN[@]}"; do
+    [ "${PD[$i]}" -le "$now" ] || continue
+    taught_check; t=${T[${PN[$i]}]-}
+    if [ -n "$t" ]; then emit "${PO[$i]}" "$t" taught
+    else unknown "${PN[$i]}"; emit "${PO[$i]}" "" unknown; fi
+    unset 'PN[i]' 'PD[i]' 'PO[i]'
+  done
+  resend
+}
+handle(){ # handle <line>
+  local kind rest name type
+  kind=${1%%\"*}; rest=${1#*\"}
+  name=${rest%%\"*}; rest=${rest#*\"}
+  [ -n "$name" ] || return 0
+  norm "$name"
+  case "$kind" in
+    create) type=${rest%%\"*}; [ -n "$type" ] && learn "$KEY" "$type" ;;
+    assign) run "$KEY" "${rest#*\"}" ;;
+  esac
+}
+save_pending(){ # at the end (the receiver stops or restarts): the waiting runs keep their deadline for the next start
+  local i
+  for i in "${!PN[@]}"; do printf '%s"%s"%s\n' "${PN[$i]}" "${PD[$i]}" "${PO[$i]}"; done >> "$PENDING"
+}
+
+umask 027
+mkdir -p "$STATE" || exit 1
+load "$LEARNED" L
+taught_check
+if [ -s "$LEARNED" ] && [ "$(wc -l < "$LEARNED")" -gt $(( ${#L[@]} * 2 + 100 )) ]; then    # compact: one line per task
+  for n in "${!L[@]}"; do printf '%s"%s"%s\n' "$n" "${L[$n]}" "$(date -u +%F)"; done > "$LEARNED.new" && mv -f "$LEARNED.new" "$LEARNED"
+fi
+if [ -s "$PENDING" ]; then
+  while IFS='"' read -r n d o; do [ -n "$n" ] && { PN+=("$n"); PD+=("$d"); PO+=("$o"); }; done < "$PENDING"
+fi
+rm -f "$PENDING"
+learned_stamp=$(stat -c '%Y %s' "$LEARNED" 2>/dev/null || echo none)
+trap 'save_pending; exit 0' TERM INT
+buf=""
+while :; do
+  if IFS= read -r -t 5 line; then
+    handle "$buf$line"; buf=""
+  else
+    rc=$?
+    if [ "$rc" -gt 128 ]; then buf+=$line                    # nothing came for 5 s (a part of a line is kept)
+    else [ -n "$buf$line" ] && handle "$buf$line"; break; fi   # end of the input: the receiver stops the helper
+  fi
+  tick
+done
+save_pending

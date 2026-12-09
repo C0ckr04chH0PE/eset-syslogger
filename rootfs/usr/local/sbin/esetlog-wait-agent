@@ -1,0 +1,21 @@
+#!/bin/sh
+# esetlog-wait-agent - ExecStartPre of rsyslog: while the Wazuh logcollector runs, waits (at most 45 s) until it has
+# registered the current hourly file (opened it while still empty), so rsyslog accepts events only after that. A
+# file found with content is opened at its end: events written into it before that would be skipped.
+# A reader that is not running or is paused by the outage guard needs no wait: the agent registers such files at
+# position 0 when it starts (esetlog-agent-prestart).
+set -u
+STATE=/var/ossec/queue/logcollector/file_status.json
+cur="/var/log/eset/eset-$(date -u +%Y%m%d-%H).json"
+lc=$(pgrep -f -x /var/ossec/bin/wazuh-logcollector | head -n 1)
+[ -n "$lc" ] || exit 0
+[ "$(awk '{print $3}' "/proc/$lc/stat" 2>/dev/null)" = "T" ] && exit 0
+i=0
+while [ $i -lt 45 ]; do
+  if [ -s "$STATE" ] && jq -e --arg p "$cur" '(.files // [])[] | select(.path==$p)' "$STATE" >/dev/null 2>&1; then
+    [ $i -gt 0 ] && logger -t esetlog-wait-agent "Wazuh agent tails $cur after ${i}s"; exit 0
+  fi
+  i=$((i+1)); sleep 1
+done
+logger -t esetlog-wait-agent "WARNING: the Wazuh agent did not register $cur within 45 s; starting rsyslog anyway"
+exit 0

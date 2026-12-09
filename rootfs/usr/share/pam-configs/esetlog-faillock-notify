@@ -1,0 +1,9 @@
+Name: Count failed logins, reset the count after a good one (eset-syslogger)
+Default: no
+Priority: 1024
+Auth-Type: Primary
+Auth:
+	requisite	pam_faillock.so preauth
+Account-Type: Primary
+Account:
+	required	pam_faillock.so

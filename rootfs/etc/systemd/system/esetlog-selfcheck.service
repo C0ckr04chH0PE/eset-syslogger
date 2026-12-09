@@ -1,0 +1,6 @@
+[Unit]
+Description=eset-syslogger: periodic self-check (heartbeat, certificate, processes, outage guard, storage)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/esetlog-selfcheck

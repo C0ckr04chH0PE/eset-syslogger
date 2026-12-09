@@ -1,0 +1,28 @@
+#!/bin/sh
+# esetlog-peer - the only command the other node of an HA pair can run here: forced command of the channel's sshd,
+# user esetlog-peer, never root. Prints this node's published state, or queues a request in the inbox of the daemon
+# (esetlog-ha, root) and prints its answer. The daemon checks every request before acting on it; nothing the other
+# node sends is executed here.
+#   state                the state this node publishes every 2 s (JSON)
+#   request <verb>       stdin (at most 256 KB, an upgrade package 8 MB) becomes a request; verbs: ping hello
+#                        settings identity tasks switchover update-start upgrade-stage upgrade-start
+set -u
+umask 077
+IN=/var/lib/esetlog/ha/inbox; OUT=/var/lib/esetlog/ha/outbox
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+case "$cmd" in
+  state) exec cat /run/esetlog/ha/state.json ;;
+  "request ping"|"request hello"|"request settings"|"request identity"|"request tasks"|"request switchover"|"request update-start"|"request upgrade-stage"|"request upgrade-start")
+    verb=${cmd#request }
+    max=262144; [ "$verb" != upgrade-stage ] || max=8388608
+    id="$(date +%s)-$$"
+    head -c "$max" > "$IN/$id.$verb.part" && mv -f "$IN/$id.$verb.part" "$IN/$id.$verb" || { echo "ERROR the request could not be queued"; exit 1; }
+    n=0
+    while [ "$n" -lt 300 ]; do                       # wait at most a minute for the daemon's answer
+      if [ -f "$OUT/$id.resp" ]; then cat "$OUT/$id.resp"; exit 0; fi
+      sleep 0.2; n=$((n + 1))
+    done
+    rm -f "$IN/$id.$verb"
+    echo "ERROR no answer from the daemon of this node (esetlog-ha)"; exit 1 ;;
+  *) echo "ERROR unknown request"; exit 1 ;;
+esac

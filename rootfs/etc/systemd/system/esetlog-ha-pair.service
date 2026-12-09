@@ -1,0 +1,14 @@
+[Unit]
+Description=eset-syslogger: pairing with the other node of the HA pair (until both nodes know each other)
+After=network-online.target nftables.service
+Wants=network-online.target
+Requires=nftables.service
+ConditionPathExists=!/var/lib/esetlog/ha/paired
+
+[Service]
+ExecStart=/usr/local/sbin/esetlog-ha pair
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

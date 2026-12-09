@@ -1,0 +1,179 @@
+#!/bin/sh
+# esetlog-harden - apply the CIS Debian Linux 13 settings (docs/SECURITY.md, "CIS Debian Linux 13")
+#   esetlog-harden            everything
+#   esetlog-harden accounts   only the password ageing fields of accounts added since (after ESET's installer)
+#   esetlog-harden privileged only the audit rules for the setuid and setgid programs present now (before the rules
+#                             load at every start: a rule for a program removed since would stop the loading)
+# run by the first boot and by every upgrade; a second run changes nothing. Settings that need no decision at run
+# time ship as files: /etc/modprobe.d/esetlog-cis.conf, /etc/ssh/sshd_config.d/01-esetlog-cis.conf, /etc/issue.net,
+# /etc/sudoers.d/esetlog-cis, /etc/security/pwquality.conf.d/50-esetlog.conf, /usr/share/pam-configs/esetlog-*,
+# /etc/audit/rules.d/*esetlog*, /etc/apt/apt.conf.d/99esetlog-grub, /etc/systemd/journald.conf.d/90-esetlog.conf,
+# /etc/update-motd.d/10-esetlog, /etc/security/limits.d/esetlog-cis.conf, /etc/profile.d/esetlog-tmout.sh,
+# /etc/sysctl.d/90-hardening.conf
+set -u
+export DEBIAN_FRONTEND=noninteractive
+[ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
+. /etc/esetlog/config 2>/dev/null || true
+LOG=/var/log/esetlog/harden.log
+APT="apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+mkdir -p "$(dirname "$LOG")"
+log(){ printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG"; logger -t esetlog-harden -- "$*" 2>/dev/null || true; }
+installed(){ dpkg-query -W -f '${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'; }
+
+accounts(){
+  # every account warned 7 days before its password expires; one with a password changes it at most once a day
+  for _u in $(cut -d: -f1 /etc/shadow); do
+    _w=$(awk -F: -v u="$_u" '$1 == u {print $6}' /etc/shadow)
+    [ "$_w" = 7 ] || chage -W 7 "$_u" 2>/dev/null || true
+  done
+  awk -F: '$2 ~ /^\$/ && $4 != 1 {print $1}' /etc/shadow | while read -r _u; do chage -m 1 "$_u"; done
+}
+
+packages(){ # libpam-pwquality, auditd, acl (the audit rules watch setfacl and chacl) and cron (CIS 2.4.1; the
+  # appliance's own jobs are systemd timers); opens the mirrors only when no other job has them open
+  _all="libpam-pwquality auditd audispd-plugins acl cron"
+  _miss=""; for _p in $_all; do installed "$_p" || _miss="$_miss $_p"; done
+  if [ -n "$_miss" ]; then
+    _opened=0
+    if ! nft list set inet filter mirror 2>/dev/null | grep -q 'elements = '; then
+      _opened=1   # closed again below, also when only some of the names resolved
+      # shellcheck disable=SC2086
+      /usr/local/sbin/esetlog-open-mirrors 1 ${APT_MIRRORS:-deb.debian.org security.debian.org} >/dev/null 2>&1 || true
+    fi
+    # shellcheck disable=SC2086
+    if apt-get -q -o APT::Update::Error-Mode=any update >/dev/null 2>&1 && $APT install $_miss >> "$LOG" 2>&1; then
+      log "installed:$_miss"
+    else
+      log "WARNING: could not install$_miss (mirrors not reachable?): the settings that need them follow at the next run"
+    fi
+    [ "$_opened" = 0 ] || /usr/local/sbin/esetlog-open-mirrors --close >/dev/null 2>&1 || true
+  fi
+  # installed by hand in apt's eyes: ESET's products bring cron and acl too, and once they are removed the autoremove
+  # of the update window would take them (the audit rules name setfacl and chacl)
+  for _p in $_all; do ! installed "$_p" || apt-mark manual "$_p" >/dev/null 2>&1 || true; done
+  ! installed cron || systemctl enable --now cron >/dev/null 2>&1 || true
+}
+
+set_fstab(){ # set_fstab <mount point> <line>: one line for the mount point
+  awk -v m="$1" '$0 ~ /^[[:space:]]*#/ || $2 != m' /etc/fstab > /etc/fstab.new && printf '%s\n' "$2" >> /etc/fstab.new &&
+    cat /etc/fstab.new > /etc/fstab
+  rm -f /etc/fstab.new
+}
+
+mounts(){ # /tmp and /dev/shm as tmpfs from fstab: the generated tmp.mount is what CIS 1.1.2 looks for
+  set_fstab /tmp "tmpfs /tmp tmpfs mode=1777,strictatime,nosuid,nodev,noexec,size=256M 0 0"
+  set_fstab /dev/shm "tmpfs /dev/shm tmpfs nosuid,nodev,noexec 0 0"
+  rm -rf /etc/systemd/system/tmp.mount.d
+  systemctl daemon-reload
+  findmnt -kn /dev/shm | grep -q noexec || mount -o remount,noexec /dev/shm 2>/dev/null || true
+}
+
+banners(){ # no system name or version before the login (CIS 1.6): /etc/motd stays empty, the status after an SSH
+  # login comes from /etc/update-motd.d/10-esetlog
+  : > /etc/motd; chmod 0644 /etc/motd
+  rm -f /etc/update-motd.d/10-uname
+}
+
+files(){ # cron, opasswd, bootloader configuration readable by root only
+  chmod 0600 /etc/crontab 2>/dev/null || true
+  for _d in /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly /etc/cron.yearly /etc/cron.d; do
+    [ ! -d "$_d" ] || chmod 0700 "$_d"; done
+  for _f in /etc/security/opasswd /etc/security/opasswd.old; do
+    [ -f "$_f" ] || : > "$_f"; chown root:root "$_f"; chmod 0600 "$_f"; done
+  [ ! -f /boot/grub/grub.cfg ] || chmod 0600 /boot/grub/grub.cfg
+  # crontab and at for root only
+  echo root > /etc/cron.allow; chmod 0640 /etc/cron.allow; rm -f /etc/cron.deny /etc/at.deny
+  [ ! -x /usr/bin/at ] || { echo root > /etc/at.allow; chmod 0640 /etc/at.allow; }
+}
+
+su_sudo(){
+  # su for root only (an empty group), sudo stays the way up
+  getent group sugroup >/dev/null || groupadd sugroup
+  grep -q '^auth[[:space:]]*required[[:space:]]*pam_wheel.so use_uid group=sugroup' /etc/pam.d/su ||
+    sed -i '0,/^# auth[[:space:]]*required[[:space:]]*pam_wheel.so$/s//auth       required   pam_wheel.so use_uid group=sugroup/' /etc/pam.d/su
+  # the timeout in /etc/sudoers itself too: the check of Wazuh's policy reads that file
+  if ! grep -q '^Defaults[[:space:]]*timestamp_timeout=' /etc/sudoers; then
+    cp -p /etc/sudoers /etc/sudoers.new && printf 'Defaults\ttimestamp_timeout=15\n' >> /etc/sudoers.new &&
+      visudo -cqf /etc/sudoers.new && mv -f /etc/sudoers.new /etc/sudoers
+    rm -f /etc/sudoers.new
+  fi
+}
+
+pam(){ # pam_unix without nullok, faillock, password history and quality as pam-auth-update profiles; the stock
+  # unix profile is off in favour of esetlog-unix, which pam-auth-update keeps across package updates
+  # faillock: 5 failures, 15 min; sudo members are never locked: root is locked and SSH takes a password, so a
+  # locked administrator would have no way in
+  sed -i -e 's/^#\{0,1\}[[:space:]]*deny[[:space:]]*=.*/deny = 5/' -e 's/^#\{0,1\}[[:space:]]*unlock_time[[:space:]]*=.*/unlock_time = 900/' \
+    -e 's/^#\{0,1\}[[:space:]]*admin_group[[:space:]]*=.*/admin_group = sudo/' /etc/security/faillock.conf
+  grep -q '^admin_group = sudo' /etc/security/faillock.conf || echo 'admin_group = sudo' >> /etc/security/faillock.conf
+  # password history only with pwquality: pam_pwhistory takes the new password from the module before it
+  _on="esetlog-unix esetlog-faillock esetlog-faillock-notify"; _off="unix"
+  if [ -f /usr/share/pam-configs/pwquality ]; then _on="$_on pwquality esetlog-pwhistory"; else _off="$_off esetlog-pwhistory"; fi
+  # shellcheck disable=SC2086
+  pam-auth-update --package --enable $_on --disable $_off || { log "ERROR: pam-auth-update failed"; return 1; }
+  grep -q pam_unix.so /etc/pam.d/common-auth || { log "ERROR: no pam_unix in common-auth: stock profiles back"; pam-auth-update --package --enable unix --disable esetlog-unix; }
+}
+
+logindefs(){
+  sed -i -e 's/^PASS_MIN_DAYS[[:space:]].*/PASS_MIN_DAYS\t1/' -e 's/^PASS_WARN_AGE[[:space:]].*/PASS_WARN_AGE\t7/' /etc/login.defs
+}
+
+privileged(){ # audit rules for setuid and setgid programs run by people (auid 1000 and up). Written before auditd
+  # is installed: its first start loads rules.d and locks the rules (-e 2) until the next start
+  _r=/etc/audit/rules.d/51-esetlog-privileged.rules; mkdir -p /etc/audit/rules.d
+  { echo "## generated by esetlog-harden: setuid and setgid programs (CIS 6.2.3)"
+    find / -xdev -type f -perm /6000 2>/dev/null | sort | while read -r _p; do
+      echo "-a always,exit -F path=$_p -F perm=x -F auid>=1000 -F auid!=unset -k privileged"; done; } > "$_r.new"
+  if cmp -s "$_r.new" "$_r"; then rm -f "$_r.new"; else mv -f "$_r.new" "$_r"; fi
+  chmod 0640 /etc/audit/rules.d/*.rules
+}
+
+audit(){ # auditd with the rules of CIS 6.2.3; its log rotates instead of filling the disk or stopping the machine
+  installed auditd || return 0
+  _c=/etc/audit/auditd.conf
+  for _kv in max_log_file=8 num_logs=5 max_log_file_action=ROTATE space_left_action=SYSLOG \
+             admin_space_left_action=SUSPEND disk_full_action=SUSPEND disk_error_action=SYSLOG; do
+    _k=${_kv%%=*}; _v=${_kv#*=}
+    if grep -q "^${_k}[[:space:]]*=" "$_c"; then sed -i "s/^${_k}[[:space:]]*=.*/$_k = $_v/" "$_c"; else echo "$_k = $_v" >> "$_c"; fi
+  done
+  chmod 0640 "$_c"
+  systemctl enable auditd >/dev/null 2>&1 || true
+  systemctl reload auditd >/dev/null 2>&1 || true
+  # locked rules (-e 2) change at the next start, when auditd builds audit.rules from rules.d again
+  auditctl -s 2>/dev/null | grep -q '^enabled 2' || augenrules --load >/dev/null 2>&1 || log "WARNING: augenrules --load failed"
+}
+
+grub(){ # AppArmor named on the kernel command line; auditing from the start when auditd is there
+  _a=""; installed auditd && _a=" audit=1 audit_backlog_limit=8192"
+  _f=/etc/default/grub.d/esetlog-cis.cfg; mkdir -p /etc/default/grub.d
+  printf '# written by esetlog-harden (CIS 1.3.1.2, 6.2.1)\nGRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX apparmor=1 security=apparmor%s"\n' "$_a" > "$_f.new"
+  if cmp -s "$_f.new" "$_f"; then rm -f "$_f.new"
+  else mv -f "$_f.new" "$_f"; update-grub >/dev/null 2>&1 || { rm -f "$_f"; log "WARNING: update-grub failed (tried again at the next run)"; }; fi
+  [ ! -f /boot/grub/grub.cfg ] || chmod 0600 /boot/grub/grub.cfg
+}
+
+chrony(){ # chronyd runs as _chrony anyway; CIS wants it said in its configuration
+  [ -f /etc/chrony/chrony.conf ] || return 0
+  grep -q '^user[[:space:]]' /etc/chrony/chrony.conf || echo "user _chrony" >> /etc/chrony/chrony.conf
+}
+
+case "${1:-}" in
+  accounts) accounts; exit 0 ;;
+  privileged) privileged; exit 0 ;;
+  '') ;;
+  *) echo "usage: esetlog-harden [accounts|privileged]"; exit 1 ;;
+esac
+log "start"
+privileged
+packages
+mounts
+banners
+files
+su_sudo
+pam
+logindefs
+accounts
+audit
+grub
+chrony
+log "done"

@@ -1,0 +1,100 @@
+#!/bin/sh
+# esetlog-banner - live status on the hypervisor console's login screen (/etc/issue) and for SSH logins
+# (/run/esetlog/motd via /etc/update-motd.d/10-esetlog; /etc/motd stays empty, nothing before the login names the
+# system, CIS 1.6). Lines fit 80 columns; on an HA node the first line under the title is its role.
+#   esetlog-banner [--no-redraw]   --no-redraw: do not restart getty (first boot)
+# Runs at boot (after network and firewall, before getty), every minute from the timer and on an HA role change.
+# agetty prints /etc/issue once per spawn, so getty@tty1 is restarted: at once when a state changed (a service, the
+# agent's connection, an address, a note), else at most every 10 minutes (times, counters), and only while nobody
+# is logged in on tty1 or at its password prompt.
+. /etc/esetlog/config 2>/dev/null || true
+VER=$(cat /etc/esetlog/version 2>/dev/null)
+WAN=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | head -1)
+LAN=$(ip -4 -o addr show eth1 2>/dev/null | awk '{print $4}' | head -1)
+CERT_END=$(openssl x509 -in /etc/esetlog/tls/server.crt -noout -enddate 2>/dev/null | cut -d= -f2)
+# at boot the banner is written before the receiver and the agent are up: a unit whose start is still queued shows
+# as "activating" instead of "inactive" (the timer replaces the banner within a minute)
+ust(){ s=$(systemctl is-active "$1" 2>/dev/null); if [ "$s" = inactive ] && [ -n "$(systemctl show "$1" -p Job --value 2>/dev/null)" ]; then s=activating; fi; printf '%s' "$s"; }
+RS=$(ust rsyslog); WZ=$(ust wazuh-agent); FW=$(ust nftables)
+WZS=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state 2>/dev/null)
+# the Wazuh node the agent reports to right now (one of the nodes of WAZUH_MANAGER)
+if [ -f /usr/local/lib/esetlog/nodes.sh ]; then . /usr/local/lib/esetlog/nodes.sh; ACT=$(agent_active_node); [ -z "$ACT" ] || WZS="${WZS:-?} to $ACT"; fi
+# the outage guard notes the pause in UTC; the banner shows local time, like its other times
+if [ -f /run/esetlog/logcollector-paused ] && [ "$(cat /run/esetlog/pause-reason 2>/dev/null)" != buffer ]; then
+  P=$(cat /run/esetlog/logcollector-paused 2>/dev/null); PL=""
+  [ -z "$P" ] || PL=$(date -d "$P" '+%F %H:%M' 2>/dev/null)
+  PL="${PL:-$P}"; WZS="${WZS:-?}, reading paused${PL:+ since $PL}"
+fi
+HB=$(tail -1 /var/log/esetlog/heartbeat.log 2>/dev/null | cut -c1-19)
+LASTEV=$(tail -1 /var/log/esetlog/eset-audit.log 2>/dev/null | cut -c1-19)
+NFILES=$(find /var/log/eset -maxdepth 1 -name 'eset-*.json*' -size +0 2>/dev/null | wc -l)
+# the event files only (ESET's own products, when installed here, keep their logs in subdirectories)
+NBYTES=$(find /var/log/eset -maxdepth 1 -type f -name 'eset-*.json*' -printf '%s\n' 2>/dev/null | awk '{s += $1} END {if (s >= 1073741824) printf "%.1fG", s / 1073741824; else if (s >= 1048576) printf "%.1fM", s / 1048576; else printf "%dK", s / 1024}')
+HAL=""; HRL=""; EDRL=""
+if [ -f /usr/local/lib/esetlog/ha.sh ]; then . /usr/local/lib/esetlog/ha.sh; HAL=$(ha_summary 2>/dev/null); HRL=$(ha_role_line 2>/dev/null); fi
+if [ -f /usr/local/lib/esetlog/edr.sh ]; then . /usr/local/lib/esetlog/edr.sh; EDRL=$(edr_summary 2>/dev/null); fi
+DISK=$(df -h / | awk 'NR==2{print $5}')
+UPD=$(grep -E 'updated|no new|ERROR' /var/log/esetlog/update.log 2>/dev/null | tail -1 | cut -c1-70)
+[ -f /run/esetlog/reboot-due ] && UPD="${UPD:-not yet} (restart due)"       # noted by the update window
+ADM="${ADMIN_USER:-admin}"
+NOTE=""
+[ -f /etc/esetlog/state/firstboot.failed ] && NOTE="FIRST BOOT FAILED at $(cut -c1-19 /etc/esetlog/state/firstboot.failed)
+  see /var/log/esetlog/firstboot.log and: sudo esetlog doctor"
+[ -n "${TEST_SOURCES:-}" ] && NOTE="${NOTE:+$NOTE
+}test sources still allowed on 6514: ${TEST_SOURCES}
+  to remove them: sudo esetlog set-test-sources \"\""
+TMP=$(mktemp /etc/.issue.XXXXXX) || exit 1
+# one status line, wrapped at 76 columns and indented by two; a backslash would be read by agetty as an escape
+put(){ printf '%s\n' "$1" | sed 's/\\/\\\\/g' | fold -s -w 76 | sed 's/^/  /; s/ *$//'; }
+RULE="  ----------------------------------------------------------------------------"
+{
+  echo
+  put "eset-syslogger ${VER} - ESET PROTECT syslog relay to Wazuh"
+  [ -z "$HRL" ] || put "$HRL"
+  put "host: $(hostname -f 2>/dev/null)"
+  echo "$RULE"
+  put "WAN eth0: ${WAN:-none}    LAN eth1: ${LAN:-none}"
+  put "disk /: ${DISK}    event files with data: ${NFILES} (${NBYTES:-0})"
+  put "rsyslog: ${RS}    nftables: ${FW}    wazuh-agent: ${WZ}"
+  [ -z "$WZS" ] || put "agent: ${WZS}"
+  [ -z "$HAL" ] || put "$HAL"
+  put "last ESET HEARTBEAT: ${HB:-none}    last event: ${LASTEV:-none}"
+  put "TLS certificate valid until: ${CERT_END:-?}"
+  [ -z "$EDRL" ] || put "$EDRL"
+  put "last update window: ${UPD:-not yet}"
+  [ -z "$NOTE" ] || printf '%s\n' "$NOTE" | while IFS= read -r n; do put "$n"; done
+  put "Log in as ${ADM} (root is locked). Tool: sudo esetlog help"
+  echo "$RULE"
+  echo
+} > "$TMP"
+chmod 0644 "$TMP"
+# the same status for SSH logins, shown after the login: agetty escapes undone (doubled backslashes), the system and
+# its kernel added, and the tools to call instead of the login hint
+mkdir -p /run/esetlog
+if MTMP=$(mktemp /run/esetlog/.motd.XXXXXX); then
+  SYS="  system: Debian $(cat /etc/debian_version 2>/dev/null), kernel $(uname -r)"
+  sed -e 's/\\\\/\\/g' -e 's/^  Log in as .*Tool: .*$/  Tools: sudo esetlog help    role of this node: sudo esetlog ha role/' "$TMP" |
+    awk -v s="$SYS" '{ print } /^  host: / { print s }' > "$MTMP"
+  [ -n "${HA_MODE:-}" ] || sed -i 's/    role of this node: sudo esetlog ha role$//' "$MTMP"
+  chmod 0644 "$MTMP"
+  if cmp -s "$MTMP" /run/esetlog/motd 2>/dev/null; then rm -f "$MTMP"; else mv -f "$MTMP" /run/esetlog/motd; fi
+fi
+if cmp -s "$TMP" /etc/issue 2>/dev/null; then rm -f "$TMP"; else mv -f "$TMP" /etc/issue; fi
+[ "${1:-}" = "--no-redraw" ] && exit 0
+STAMP=/run/esetlog-banner.redraw; KEYF=/run/esetlog-banner.key; SHOWN=/run/esetlog-banner.shown
+# SHOWN: /etc/issue as it was when agetty started, which is what the login screen shows; nothing to do while they
+# match. At boot this runs before getty, so what it just wrote is what the first login screen shows.
+systemctl -q is-active getty@tty1.service 2>/dev/null || { cp -f /etc/issue "$SHOWN" 2>/dev/null; exit 0; }
+cmp -s /etc/issue "$SHOWN" 2>/dev/null && exit 0
+# what the login screen should show at once when it changes; times and counters wait for the 10 minutes
+KEY="$VER|$HRL|$WAN|$LAN|$RS|$FW|$WZ|$WZS|$CERT_END|$NOTE|$([ -f /run/esetlog/reboot-due ] && echo due)|$(printf '%s' "$HAL" | sed 's/ for [0-9]* min//; s/ since [0-9:-]* [0-9:]*//')|$(printf '%s' "$EDRL" | sed 's/ seen [0-9-]* [0-9:]*//')"
+now=$(date +%s); last=$(cat "$STAMP" 2>/dev/null || echo 0)
+[ "$KEY" = "$(cat "$KEYF" 2>/dev/null)" ] || last=0
+# --no-block: this runs inside esetlog-banner.service, which getty@tty1 is ordered after; a blocking restart would
+# wait for itself (deadlock) and leave the console without a login prompt. A login in progress (password prompt) is
+# not cut off.
+if [ $((now - last)) -ge 600 ] && ! who 2>/dev/null | awk '$2=="tty1"{f=1} END{exit !f}' && ! pgrep -t tty1 -x login >/dev/null 2>&1; then
+  cp -f /etc/issue "$SHOWN" 2>/dev/null
+  systemctl --no-block restart getty@tty1.service 2>/dev/null && { echo "$now" > "$STAMP"; printf '%s\n' "$KEY" > "$KEYF"; }
+fi
+exit 0

@@ -1,0 +1,13 @@
+[Unit]
+Description=eset-syslogger: one-time removal of provisioning packages after the first boot (cloud-init, netplan, python)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/esetlog/state/trim-pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/esetlog-trim
+TimeoutStartSec=20min
+
+[Install]
+WantedBy=multi-user.target

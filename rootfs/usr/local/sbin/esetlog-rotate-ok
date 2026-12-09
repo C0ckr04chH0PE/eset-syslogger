@@ -1,0 +1,20 @@
+#!/bin/sh
+# esetlog-rotate-ok - ExecCondition of esetlog-rotate.service: exit 0 when the logs the Wazuh agent reads may be
+# rotated now
+# A rotated log is read to its end only by the reader that had it open; a reader started later takes up the new
+# file. So nothing is rotated while lines wait for the manager (reader paused, agent stopped or not connected): the
+# logs grow meanwhile, and the rotation is made up for within the hour after the manager is back. Rotation needs a
+# running reader and read positions the manager confirmed within the last two minutes to the agent processes that
+# run now (a confirmation from before their start says nothing about what they read again); what is unconfirmed
+# then are the lines of the last moments, which the running reader still delivers.
+set -u
+. /usr/local/lib/esetlog/outage.sh
+. /usr/local/lib/esetlog/delivery.sh
+[ -d /var/ossec/queue/logcollector ] || exit 0                 # no agent installed yet: nothing reads the logs
+[ ! -f "$ESETLOG_PAUSE_FLAG" ] || exit 1
+[ -n "$(reader_pid)" ] || exit 1
+a=$(delivered_age)
+[ -n "$a" ] && [ "$a" -le 120 ] || exit 1
+# the guard notes the agent's processes when they start: the confirmation has to be newer than that note
+[ -s "$ESETLOG_PROCS" ] && [ "$(stat -c %Y "$ESETLOG_DELIVERED")" -ge "$(stat -c %Y "$ESETLOG_PROCS")" ] || exit 1
+exit 0

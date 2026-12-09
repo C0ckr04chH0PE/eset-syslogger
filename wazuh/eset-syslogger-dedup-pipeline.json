@@ -1,0 +1,13 @@
+{
+  "description": "eset-syslogger: one document per ESET event. The id is the SHA-256 of the event's fields as ESET sent them (data, in a fixed order, without the label eset_collector that names the node and without collector_id, the appliance's own hash of the event) and the rule that alerted, so a copy that arrives again after a failure, through either node of a pair or sent again by ESET itself, and ends in the same rule replaces the first document instead of adding a second alert. A copy that ends in another rule (a repeat rule, a correlation it completes) is a document of its own. Other documents pass unchanged. Called at the end of the Wazuh alerts pipeline (eset-syslogger-dedup.sh).",
+  "processors": [
+    {
+      "script": {
+        "lang": "painless",
+        "if": "ctx.data instanceof Map && ctx.data.eset_collector != null",
+        "source": "String canon(def v) { if (v instanceof Map) { List ks = new ArrayList(v.keySet()); Collections.sort(ks); StringBuilder b = new StringBuilder('{'); for (def k : ks) { String c = canon(v.get(k)); b.append(k.length()).append(':').append(k).append(c.length()).append(':').append(c); } return b.append('}').toString(); } if (v instanceof List) { StringBuilder b = new StringBuilder('['); for (def e : v) { String c = canon(e); b.append(c.length()).append(':').append(c); } return b.append(']').toString(); } return v == null ? '~' : '=' + v.toString(); } Map d = new HashMap(ctx.data); d.remove('eset_collector'); d.remove('collector_id'); String r = ctx.rule instanceof Map && ctx.rule.id != null ? ctx.rule.id.toString() : ''; ctx._id = 'eset-' + canon(d).sha256() + '-' + r;",
+        "ignore_failure": true
+      }
+    }
+  ]
+}

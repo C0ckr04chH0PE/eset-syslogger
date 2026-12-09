@@ -1,0 +1,30 @@
+# eset-syslogger: diagnostic logs the Wazuh agent does not read. Event files in /var/log/eset: esetlog-cleanup; logs
+# the agent reads: esetlog-rotate (/etc/esetlog/logrotate-agent.conf). logrotate runs hourly here (logrotate.timer
+# drop-in), so maxsize holds within the hour.
+/var/log/esetlog/heartbeat.log /var/log/esetlog/eset-audit.log /var/log/esetlog/eset-nonjson.log /var/log/esetlog/rsyslog-stats.log /var/log/esetlog/tasks.log {
+    daily
+    rotate 7
+    maxsize 20M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 esetlog esetlog
+    sharedscripts
+    postrotate
+        # not during the receiver's start: a HUP before rsyslogd runs ends the start (a starting one opens new files)
+        /usr/bin/systemctl is-active -q rsyslog.service && /usr/bin/systemctl kill --kill-whom=main -s HUP rsyslog.service 2>/dev/null || true
+    endscript
+}
+# local records (root) of the HA pair, ESET's products, the CIS settings, upgrades and sudo; the system log carries
+# the same events to Wazuh
+/var/log/esetlog/ha.log /var/log/esetlog/edr.log /var/log/esetlog/harden.log /var/log/esetlog/upgrade.log /var/log/sudo.log {
+    weekly
+    rotate 8
+    maxsize 10M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0640 root adm
+}

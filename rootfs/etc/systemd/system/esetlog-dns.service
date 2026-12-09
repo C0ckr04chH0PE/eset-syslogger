@@ -1,0 +1,15 @@
+[Unit]
+Description=eset-syslogger: local resolver while ESET's products run on the appliance (puts the addresses of ESET's names into the firewall)
+Requires=nftables.service
+After=network-online.target nftables.service
+Wants=network-online.target
+ConditionPathExists=/etc/esetlog/dnsmasq.conf
+
+[Service]
+ExecStartPre=/usr/sbin/dnsmasq --test --conf-file=/etc/esetlog/dnsmasq.conf
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/esetlog/dnsmasq.conf
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

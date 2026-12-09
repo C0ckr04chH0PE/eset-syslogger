@@ -1,0 +1,7 @@
+[Unit]
+Description=eset-syslogger: retention of event files (age and disk usage)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/esetlog-cleanup
+Nice=10

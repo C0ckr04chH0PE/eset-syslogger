@@ -1,0 +1,7 @@
+[Unit]
+Description=eset-syslogger: rotation of the logs the Wazuh agent reads (skipped while lines wait for the manager)
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/local/sbin/esetlog-rotate-ok
+ExecStart=/usr/sbin/logrotate --state /var/lib/logrotate/esetlog-agent.status /etc/esetlog/logrotate-agent.conf

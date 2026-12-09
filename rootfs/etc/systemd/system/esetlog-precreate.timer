@@ -1,0 +1,10 @@
+[Unit]
+Description=eset-syslogger: pre-create next hour's event file at :45
+
+[Timer]
+OnCalendar=*-*-* *:45:00
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

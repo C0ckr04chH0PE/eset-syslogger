@@ -1,0 +1,116 @@
+# Deployment (build-host workflow)
+
+This document describes the workflow where the seed is generated on a build host. For the guided installer ISO
+(console wizard, offline installation) see [INSTALLER.md](INSTALLER.md); sections 1, 5 and 7 below apply to both.
+
+## 1. Plan the network
+
+| Interface | Purpose | Traffic |
+|---|---|---|
+| `eth0` (WAN/DMZ) | reachable from ESET's data-center addresses on 6514/tcp, outbound DNS/NTP and Debian mirrors (update window) | inbound only from `ESET_SYSLOG_SOURCES` and `ECOS_SOURCES` (+ `TEST_SOURCES`), outbound only to `DNS_SERVERS`, `NTP_SERVERS`, resolved `APT_MIRRORS` (and packages.wazuh.com for `esetlog agent-upgrade` and, in this workflow, the first boot) |
+| `eth1` (LAN) | Wazuh manager or cluster nodes, optional administrative SSH | outbound 1514/1515 tcp to the addresses in `WAZUH_MANAGER`, inbound 22/tcp from `SSH_ALLOWED_FROM` (if enabled) |
+
+* ESET needs a **fixed public IPv4**: either the appliance's `eth0` carries it, or an edge device forwards 6514/tcp to
+  it. Restrict the sources on the edge as well (defense in depth); the appliance filters by source address anyway.
+* If the edge device performs NAT, make sure it preserves the client source address (DNAT only). Otherwise the
+  appliance would see the edge's address and `ESET_SYSLOG_SOURCES` must contain it instead.
+* Decide what ESET gets as the destination: the FQDN (`FQDN`, DNS A record pointing to the public IP; or the bare
+  public IPv4 in `FQDN` when there is no DNS name, which yields an IP-only certificate) or the bare IP
+  (set `CERT_IP_SAN` so the certificate carries the IP too). ESET's backend rejects some dynamic-DNS style
+  names; a regular domain name or the IP address works.
+* The host clock: enable the hypervisor time synchronization, or set `NTP_SERVERS` (reachable via `eth0`).
+
+## 2. Build
+
+```bash
+cp config.env.example config.env     # edit: FQDN, WAN/LAN, WAZUH_*, ESET_SYSLOG_SOURCES and/or ECOS_SOURCES, DNS/NTP, SSH (optional)
+./build.sh --check                    # tools and configuration sanity
+./build.sh                            # full build: out/
+```
+
+`config.env` is read by the shell (quote the values; comments after them are fine). `build.sh` downloads and
+verifies the Debian cloud image (`SHA512SUMS`, and `DEBIAN_IMAGE_SHA512` when set; the pin is recommended because
+Debian publishes no signature for the cloud image checksums), generates stable MAC addresses (saved back into
+`config.env`), creates the private PKI (`pki/`), renders the cloud-init seed, converts the disk to the formats in
+`OUTPUT_FORMATS` and writes `out/SHA256SUMS`. Everything it writes is private to the build user (umask 077), and
+the seed's working files are deleted once `out/seed.iso` exists. Keep `config.env`, `pki/` and `out/seed.iso` out
+of version control and out of reach: the seed contains the TLS private key, the enrollment password and the
+administrator password hash. Move `pki/ca/ca.key` offline.
+
+The appliance configuration is `config.env` without the build-only values and the administrator password;
+`CERT_DAYS` and `CERT_IP_SAN` stay in it. The Wazuh agent version is pinned in
+`rootfs/usr/local/lib/esetlog/wazuh.env`; a `WAZUH_VERSION` in `config.env` has no effect. `config.env.example`
+ships without SSH (`SSH_ALLOWED_FROM` empty).
+
+`./build.sh --seed-only` rebuilds only the server certificate (under the existing root CA in `pki/ca/`) and the
+seed; the disk image does not depend on the configuration.
+
+## 3. Create the VM
+
+See [deploy/README.md](../deploy/README.md). Hyper-V:
+
+```powershell
+.\deploy\hyperv\Deploy-HyperV.ps1 -WanSwitch "DMZ" -LanSwitch "LAN" -Start
+```
+
+Proxmox: copy `out/` to the host and run `deploy/proxmox/deploy-proxmox.sh <vmid> <storage> <wan-bridge> <lan-bridge>`
+(the disk is imported with `import-from`, which works on every storage type; a failed run removes the half-created
+VM and its seed copy again).
+
+## 4. First boot
+
+1. cloud-init applies the network configuration (interfaces matched by MAC), stops and masks the image's SSH
+   server, installs the base packages from the configured Debian mirror, `APT_MIRRORS` (before the firewall is
+   loaded, with no inbound service listening), unpacks the appliance payload and runs `esetlog-firstboot`: firewall
+   first, then the Wazuh agent (from packages.wazuh.com, verified by apt with the repository key shipped in the
+   appliance; the installer ISO carries the package instead), rsyslog, hardening, timers; then it reboots. A
+   failure leaves a FIRST BOOT FAILED line on the banner and no reboot.
+2. On the second boot `esetlog-trim` removes cloud-init, netplan and python (unless a protected package depends on
+   them) and the appliance settles. Total time: 2-6 minutes depending on the mirror speed (an appliance installed
+   from the ISO shows a notice and its progress on the console meanwhile, see [INSTALLER.md](INSTALLER.md)).
+3. The console login screen shows the status banner. Log in as the administrator (`ADMIN_USER`, the build
+   password; root is locked) and run `esetlog status` and `esetlog doctor`.
+4. Detach and delete the seed ISO.
+
+Expected state: `rsyslog`, `wazuh-agent`, `nftables` active; listener on 6514; agent `connected`; current hour file
+present and tailed by the agent (`esetlog doctor`: "Wazuh agent tails the current file"). Until the manager (with
+several nodes: any of them) answers on 1514/tcp the agent shows "activating" and the events wait on disk.
+
+## 5. Verify from both sides
+
+* From an allowed address (`TEST_SOURCES`): `tests/send-test-event.sh <appliance> 6514 out/ca.pem <FQDN>` produces two
+  `Threat_Event` alerts (rule 100516, the EICAR test file) on the manager, one HEARTBEAT line in `/var/log/esetlog/heartbeat.log`. With a
+  CA file it verifies the chain and the name (the `<FQDN>` argument, an IPv4 address included) the way ESET does,
+  and it exits non-zero when the connection or the verification fails.
+* From the internet: `tests/public-check.sh <public-ip>` must show no ping replies, no TCP connections on
+  6514/22/80/443/1514/1515; it exits 1 when a node got a reply or a check did not complete. It sends the address to
+  check-host.net and Shodan InternetDB.
+* ESET: configure the Syslog Forwarder ([ESET.md](ESET.md)), click **Test Log**, watch `esetlog status`
+  (last HEARTBEAT, last event) and the manager's alerts.
+
+## 6. Reconfigure or renew
+
+* New identity or certificate: change `FQDN`, `CERT_IP_SAN` or `CERT_DAYS` in `config.env` as needed, run
+  `./build.sh --seed-only`, attach the new `out/seed.iso` to the VM, run `esetlog seed-apply` on the console, then
+  detach the ISO. `seed-apply` takes over only `FQDN`, `CERT_IP_SAN`, `CERT_DAYS` and the TLS certificate, key and
+  CA (the host name follows `FQDN`), restarts rsyslog and checks a local TLS handshake; every other setting of the
+  appliance stays as it is.
+* Certificate renewal: the same procedure (the CA stays, ESET keeps trusting it). Renew before `CERT_DAYS` expires;
+  `esetlog status` and the banner show the expiry date.
+* Everything else is changed on the appliance with the `esetlog` commands ([OPERATIONS.md](OPERATIONS.md)):
+  `set-region`, `set-ecos-region`, `set-sources`, `set-test-sources`, `set-tenant`, `set-wazuh`, `set-agent-name`, `set-retention`,
+  `ssh-enable`, `ssh-keys-only`, `ssh-disable`. Network addressing, DNS and NTP have no command: redeploy, or edit
+  the files in `/etc/systemd/network/` (and `/etc/chrony/chrony.conf` for NTP) together with the same values in
+  `/etc/esetlog/config`, then run `esetlog fw-reload` and reboot.
+* Rebuilding a fresh appliance under the same Wazuh agent name: remove the old agent on the manager first
+  (`manage_agents -r <id>`).
+
+An HA pair ([HA.md](HA.md)) is set up with the installer ISO, or with `esetlog ha enable` on two appliances of
+this workflow once they run.
+
+## 7. Sizing
+
+An event is 0.5-7 KB. With compression after one day, 7 days of 20 000 events/day use well under 1 GB. The default
+15 GB disk leaves ample room for the OS, the Wazuh agent and the queues. Memory: 1 GB is sufficient (rsyslog and the
+agent use ~150 MB); CPU: 1 vCPU. After a manager outage the backlog is read at up to 250 events per second and
+file (below the agent's send rate, so nothing is dropped): a day of 20 000 events is caught up in a few minutes.

@@ -1,0 +1,258 @@
+#!/bin/sh
+# esetlog-firstboot - one-time configuration of Debian 13 after cloud-init installed the base packages
+# Fails closed: the firewall is loaded before this script touches the network (an error before that loads a fallback
+# ruleset that drops all inbound traffic), and any error leaves a FAILED marker (console banner, no reboot); cloud-init
+# reboots only when the "done" marker exists.
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+. /etc/esetlog/config
+. /usr/local/lib/esetlog/wazuh.env 2>/dev/null || true
+. /usr/local/lib/esetlog/nodes.sh
+. /usr/local/lib/esetlog/agentconf.sh
+# every step also goes to the hypervisor console (tty1), below the first-start notice of /etc/issue, so the operator
+# sees the appliance working until it restarts by itself; nothing goes there while somebody is logged in or logging in
+CON=/dev/tty1; [ -c "$CON" ] && [ -w "$CON" ] || CON=""
+con_free(){ ! who 2>/dev/null | awk '$2=="tty1"{f=1} END{exit !f}' && ! pgrep -t tty1 -x login >/dev/null 2>&1; }
+log(){ printf '[firstboot %s] %s\n' "$(date +%H:%M:%S)" "$*"
+  if [ -n "$CON" ] && con_free; then
+    _m="$*"; case "$_m" in ERROR*|WARNING*) ;; *) _m=${_m%% (*} ;; esac      # remarks in brackets: log only
+    printf '\r\033[K  [first start %s] %s\n' "$(date +%H:%M:%S)" "$_m" | cut -c1-124 > "$CON" 2>/dev/null || true
+  fi; }
+# the package stage's status line (esetlog-firstboot-console) ends here and clears itself; this script lists its
+# own steps from now on
+systemctl stop esetlog-firstboot-console.service 2>/dev/null || true
+APT="apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+STATE=/etc/esetlog/state; mkdir -p "$STATE"; chmod 0700 "$STATE"
+fallback_fw(){ # an error before the appliance ruleset was loaded: nothing inbound but loopback and replies
+  command -v nft >/dev/null 2>&1 || return 1
+  nft -f - <<'NFT'
+flush ruleset
+table inet esetlog_fallback {
+    chain input { type filter hook input priority filter; policy drop; iif "lo" accept; ct state established,related accept; }
+}
+NFT
+}
+on_exit(){ rc=$?
+  /usr/local/sbin/esetlog-open-mirrors --close 2>/dev/null || true
+  if [ "$rc" -ne 0 ]; then
+    date -Iseconds > "$STATE/firstboot.failed" || true
+    if nft list set inet filter eset_src >/dev/null 2>&1; then fw="with its firewall loaded"
+    elif fallback_fw >/dev/null 2>&1; then fw="WITHOUT its firewall: a fallback ruleset drops all inbound traffic except loopback and replies"
+    else fw="WITHOUT any firewall (nftables is not installed or the fallback ruleset did not load)"; fi
+    log "FAILED (exit $rc): see /var/log/esetlog/firstboot.log; the appliance stays up $fw, no reboot"
+    /usr/local/sbin/esetlog-banner --no-redraw 2>/dev/null || true
+  fi; }
+trap on_exit EXIT
+
+log "accounts: unprivileged service user for rsyslog, administrator with sudo, root locked"
+getent passwd esetlog >/dev/null || adduser --system --group --no-create-home --home /var/spool/rsyslog --shell /usr/sbin/nologin esetlog
+ADM="${ADMIN_USER:-admin}"
+id "$ADM" >/dev/null 2>&1 || { log "ERROR: administrator account $ADM was not created by cloud-init"; exit 1; }
+usermod -aG sudo,adm "$ADM"
+rm -f /etc/sudoers.d/90-esetlog-admin                              # sudo asks for the administrator's password
+passwd -l root >/dev/null 2>&1 || true
+passwd -l debian 2>/dev/null || true; userdel -r debian 2>/dev/null || true
+# node B of an HA pair gets the certificate of the pair from node A after the pairing: a throw-away one until then
+if [ "${HA_MODE:-}" = b ] && [ ! -s /etc/esetlog/tls/server.crt ]; then
+  log "HA pair, node B: temporary certificate until node A sends the certificate of the pair"
+  /usr/local/sbin/esetlog-ha placeholder
+fi
+
+log "file permissions"
+chmod 0755 /usr/local/sbin/esetlog*
+# the administrator's PATH has no sbin directories (the console tool re-runs itself through sudo)
+ln -sfn /usr/local/sbin/esetlog /usr/local/bin/esetlog
+chown root:esetlog /etc/esetlog /etc/esetlog/tls; chmod 0750 /etc/esetlog /etc/esetlog/tls
+chown root:root "$STATE"; chmod 0700 "$STATE"
+chmod 0600 /etc/esetlog/config /etc/esetlog/nftables.nft.tpl
+# the receiver's TLS material: readable by root and the rsyslog service user only (esetlog cert-renew and
+# seed-apply set the same)
+chown root:esetlog /etc/esetlog/tls/server.key /etc/esetlog/tls/server.crt /etc/esetlog/tls/ca.pem
+chmod 0640 /etc/esetlog/tls/server.key /etc/esetlog/tls/server.crt /etc/esetlog/tls/ca.pem
+if [ -d /etc/esetlog/pki ]; then chown -R root:root /etc/esetlog/pki; chmod 0700 /etc/esetlog/pki; chmod 0600 /etc/esetlog/pki/ca.key.enc /etc/esetlog/pki/serial 2>/dev/null || true; fi
+chmod 0644 /etc/esetlog/version
+chmod 0644 /etc/systemd/system/esetlog-* /etc/systemd/system/keepalived.service.d/esetlog.conf /etc/sysctl.d/90-hardening.conf /etc/rsyslog.conf /etc/logrotate.d/esetlog /etc/logrotate.d/rsyslog /etc/esetlog/logrotate-agent.conf
+# /var/log/eset belongs to the receiver (it creates the hourly files); /var/log/esetlog is root's with the receiver's
+# group (the receiver appends to the files made for it but cannot create or remove any), so no root process ever
+# writes into a directory the receiver controls. /var/lib/esetlog: self-check markers, read positions the manager
+# has confirmed.
+mkdir -p /var/log/eset /var/log/esetlog /var/spool/rsyslog /var/lib/esetlog
+chown root:root /var/lib/esetlog; chmod 0755 /var/lib/esetlog
+chown -h esetlog:esetlog /var/log/eset; chmod 0750 /var/log/eset
+chown -h root:esetlog /var/log/esetlog; chmod 0750 /var/log/esetlog
+find /var/log/eset -maxdepth 1 -type f -exec chown -h esetlog:esetlog {} + 2>/dev/null || true
+chown -h esetlog:esetlog /var/spool/rsyslog; chmod 0700 /var/spool/rsyslog
+/usr/local/sbin/esetlog-precreate
+
+log "network: systemd-networkd files (netplan/cloud-init are removed by esetlog-trim after the reboot)"
+mkdir -p /etc/systemd/network
+printf '[Match]\nMACAddress=%s\n\n[Link]\nName=eth0\n' "$WAN_MAC" > /etc/systemd/network/10-eth0.link
+printf '[Match]\nMACAddress=%s\n\n[Link]\nName=eth1\n' "$LAN_MAC" > /etc/systemd/network/10-eth1.link
+DNS_LINES=$(for d in $DNS_SERVERS; do printf 'DNS=%s\n' "$d"; done)
+printf '[Match]\nMACAddress=%s\n\n[Network]\nAddress=%s\nGateway=%s\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n%s\n' "$WAN_MAC" "$WAN_ADDR" "$WAN_GW" "$DNS_LINES" > /etc/systemd/network/10-eth0.network
+printf '[Match]\nMACAddress=%s\n\n[Network]\nAddress=%s\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n' "$LAN_MAC" "$LAN_ADDR" > /etc/systemd/network/10-eth1.network
+# routes through LAN_GW (manager, SSH sources outside the LAN prefix): the same helper as esetlog set-wazuh / ssh-enable
+/usr/local/sbin/esetlog lan-routes --no-reload
+chmod 0644 /etc/systemd/network/10-eth*
+systemctl enable systemd-networkd systemd-resolved >/dev/null 2>&1 || true
+
+log "nftables firewall first (also renders the apt mirror lists and the receiver's peer list)"
+/usr/local/sbin/esetlog-render
+nft -f /etc/nftables.conf
+systemctl enable nftables
+DEB=/var/cache/esetlog/wazuh-agent.deb
+# a run after a late failure keeps the agent an earlier run installed in the pinned version
+AGENT=install; [ "$(dpkg-query -W -f '${db:Status-Status} ${Version}' wazuh-agent 2>/dev/null)" = "installed ${WAZUH_VERSION:?}" ] && AGENT=keep
+NEED_REPO=0; if [ "$AGENT" = install ] && [ ! -f "$DEB" ]; then NEED_REPO=1; fi
+# shellcheck disable=SC2086
+if [ "$NEED_REPO" = 1 ]; then /usr/local/sbin/esetlog-open-mirrors 2 ${APT_MIRRORS:-deb.debian.org security.debian.org} packages.wazuh.com
+else /usr/local/sbin/esetlog-open-mirrors 2 ${APT_MIRRORS:-deb.debian.org security.debian.org}; fi
+apt-get -q -o APT::Update::Error-Mode=any update
+
+log "hypervisor integration"
+VENDOR=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo unknown)
+case "$VENDOR" in
+  # hyperv-daemons: its udev rules start the daemons when their devices appear, at every boot; the units stay
+  # disabled (an enabled unit is started once more before its device exists, and that start fails)
+  *Microsoft*) $APT install hyperv-daemons ;;
+  *QEMU*|*Proxmox*|*"Red Hat"*) $APT install qemu-guest-agent; systemctl enable --now qemu-guest-agent 2>/dev/null || true ;;
+  *VMware*) $APT install open-vm-tools; systemctl enable --now open-vm-tools 2>/dev/null || true ;;
+esac
+
+log "Wazuh agent ${WAZUH_VERSION} (server nodes: $WAZUH_MANAGER)"
+install -d -m 0755 /usr/share/keyrings
+# the package's own configuration step gets the first node only; the appliance writes the whole list below
+# shellcheck disable=SC2086
+set -- $WAZUH_MANAGER; NODE1="${1:?WAZUH_MANAGER is empty}"
+if [ "$AGENT" = keep ]; then
+  log "already installed in this version (first boot run again): not installed again"
+elif [ "$NEED_REPO" = 0 ]; then
+  # the package shipped on the installer medium: verified against the checksum pinned in wazuh.env
+  echo "${WAZUH_DEB_SHA256:?}  $DEB" | sha256sum -c - >/dev/null || { log "ERROR: $DEB does not match the pinned checksum"; exit 1; }
+  log "installing the pinned package from the installer medium (no download)"
+  WAZUH_MANAGER="$NODE1" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" \
+    WAZUH_REGISTRATION_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}" $APT install "$DEB"
+else
+  # apt verifies the repository with the signing key shipped with the appliance (wazuh.env): nothing is downloaded
+  # for it and no gpg is needed
+  log "installing from packages.wazuh.com (repository verified with the shipped key $WAZUH_GPG_KEY)"
+  install -m 0644 "${WAZUH_GPG_KEY:?}" /usr/share/keyrings/wazuh.gpg
+  echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" > /etc/apt/sources.list.d/wazuh.list
+  apt-get -q -o APT::Update::Error-Mode=any update
+  WAZUH_MANAGER="$NODE1" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" \
+    WAZUH_REGISTRATION_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}" $APT install "wazuh-agent=$WAZUH_VERSION"
+  rm -f /etc/apt/sources.list.d/wazuh.list                        # opened again only by esetlog agent-upgrade
+fi
+rm -f "$DEB"; rmdir /var/cache/esetlog 2>/dev/null || true
+apt-mark hold wazuh-agent >/dev/null
+if [ -s /etc/esetlog/wazuh-manager-ca.pem ]; then
+  install -m 0640 -o root -g wazuh /etc/esetlog/wazuh-manager-ca.pem /var/ossec/etc/manager-ca.pem
+fi
+# ossec.conf from its template and local_internal_options.conf (agentconf.sh, also used by an upgrade)
+agent_conf_write || { log "ERROR: the Wazuh agent configuration could not be written (/var/ossec/etc/ossec.conf)"; exit 1; }
+if [ -n "${WAZUH_ENROLL_PASSWORD:-}" ]; then
+  printf '%s\n' "$WAZUH_ENROLL_PASSWORD" > /var/ossec/etc/authd.pass
+  chown root:wazuh /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
+elif [ -s /var/ossec/etc/authd.pass ]; then
+  log "enrollment password kept from the earlier run (authd.pass; the configuration no longer holds it)"
+elif [ "${HA_MODE:-}" = b ]; then
+  log "HA pair, node B: the enrollment password comes from node A after the pairing"
+else
+  log "ERROR: WAZUH_ENROLL_PASSWORD is empty: enrollment requires the manager's authd password (esetlog set-enroll-password)"
+fi
+grep -v '^WAZUH_ENROLL_PASSWORD=' /etc/esetlog/config > /etc/esetlog/config.new; printf "WAZUH_ENROLL_PASSWORD=''\n" >> /etc/esetlog/config.new
+cat /etc/esetlog/config.new > /etc/esetlog/config; rm -f /etc/esetlog/config.new          # the password does not stay
+rm -f /etc/esetlog/wazuh-manager-ca.pem
+systemctl daemon-reload
+systemctl enable wazuh-agent
+
+log "rsyslog"
+rm -f /etc/rsyslog.d/*.conf
+rsyslogd -N1 -f /etc/rsyslog.conf >/dev/null 2>&1 || { echo "ERROR: rsyslog.conf does not validate"; rsyslogd -N1 -f /etc/rsyslog.conf; exit 1; }
+systemctl enable rsyslog
+
+log "time"
+if [ -n "${NTP_SERVERS:-}" ]; then
+  { for n in $NTP_SERVERS; do echo "server $n iburst"; done
+    echo "driftfile /var/lib/chrony/chrony.drift"; echo "rtcsync"; echo "makestep 1 3"; echo "leapsectz right/UTC"
+    echo "user _chrony"; } > /etc/chrony/chrony.conf
+  systemctl enable chrony
+else
+  systemctl disable --now chrony 2>/dev/null || true     # time from the hypervisor (Hyper-V time sync / kvm-clock)
+fi
+systemctl mask systemd-timesyncd 2>/dev/null || true
+
+log "sysctl and GRUB kernel hardening"
+sysctl --system >/dev/null 2>&1 || true
+if ! grep -q 'slab_nomerge' /etc/default/grub; then
+  sed -i 's|^GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"|GRUB_CMDLINE_LINUX_DEFAULT="\1 slab_nomerge init_on_alloc=1 init_on_free=1 page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none systemd.ssh_auto=no"|' /etc/default/grub
+  update-grub >/dev/null 2>&1 || true
+fi
+
+log "systemd-ssh-generator disabled (no SSH over AF_VSOCK from the hypervisor; also silences its boot-time warnings)"
+mkdir -p /etc/systemd/system-generators; ln -sf /dev/null /etc/systemd/system-generators/systemd-ssh-generator
+
+log "updates: own window instead of apt-daily"
+systemctl disable --now apt-daily.timer apt-daily-upgrade.timer apt-listchanges.timer 2>/dev/null || true
+systemctl mask apt-daily.service apt-daily-upgrade.service 2>/dev/null || true
+
+# the SSH server package stays installed either way, so that "esetlog ssh-enable" needs no download later; cloud-init
+# stopped and masked it before its package stage (bootcmd), esetlog-ssh-setup unmasks it
+if [ -n "${SSH_ALLOWED_FROM:-}" ]; then
+  log "administrative SSH from the LAN: user ${ADMIN_USER:-admin}, listening on eth1 (key, or the account password until a key is added)"
+  $APT install sudo openssh-server
+  /usr/local/sbin/esetlog-ssh-setup
+else
+  log "SSH disabled: the server package stays installed, disabled and masked (esetlog ssh-enable turns it on)"
+  $APT install sudo openssh-server
+  systemctl disable ssh.service ssh.socket >/dev/null 2>&1 || true
+  systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || true
+  rm -rf /root/.ssh
+fi
+
+log "journald: kept on the disk and capped, local logs forwarded to the unprivileged rsyslog (90-esetlog.conf)"
+systemctl restart systemd-journald 2>/dev/null || true
+
+if [ -n "${HA_MODE:-}" ]; then
+  log "HA pair: node $(printf '%s' "$HA_MODE" | tr 'ab' 'AB'), other node $HA_PEER, shared address $HA_VIP (keepalived, channel on port ${HA_PORT:-6515})"
+  /usr/local/sbin/esetlog-ha setup --firstboot
+fi
+
+# ESET's products, when the installer was given the download link of an ESET PROTECT installer. A failure leaves a
+# warning and the first start goes on (esetlog edr-install later); the link and the signing key's password are used
+# once and deleted. With Secure Boot the next restart shows the blue screen of the MOK manager.
+if [ -n "${EDR_INSTALL_LINK:-}" ]; then
+  log "ESET's products on this appliance: installing from the link of ESET PROTECT (several minutes)"
+  if (umask 077; /usr/local/sbin/esetlog-edr install "$EDR_INSTALL_LINK" --yes > /var/log/esetlog/edr-firstboot.out 2>&1); then :; fi
+  _edr=$(. /usr/local/lib/esetlog/edr.sh; edr_summary 2>/dev/null) || _edr=""
+  log "${_edr:-state of the ESET products unknown} (details: /var/log/esetlog/edr.log)"
+  grep -v -e '^EDR_INSTALL_LINK=' -e '^EDR_MOK_PASSWORD=' /etc/esetlog/config > /etc/esetlog/config.new
+  printf "EDR_INSTALL_LINK=''\nEDR_MOK_PASSWORD=''\n" >> /etc/esetlog/config.new
+  cat /etc/esetlog/config.new > /etc/esetlog/config; rm -f /etc/esetlog/config.new
+  if [ -s /var/lib/esetlog/edr/mok-pending ]; then
+    log "Secure Boot: at the restart in a moment a blue screen asks to confirm ESET's key: press a key within 10 seconds, then Enroll MOK, Continue, Yes and the password$( [ -n "${EDR_MOK_PASSWORD:-}" ] && echo " chosen in the installer" || echo " shown below")"
+    if [ -z "${EDR_MOK_PASSWORD:-}" ] && [ -n "$CON" ]; then
+      printf '\n  password for the blue screen: %s\n\n' "$(sed -n 's/^MOK password //p' /var/lib/esetlog/edr/mok-pending)" > "$CON" 2>/dev/null || true
+    fi
+  fi
+fi
+
+log "CIS settings: /tmp and /dev/shm, banners, PAM, sudo, auditd, GRUB (esetlog-harden, /var/log/esetlog/harden.log)"
+/usr/local/sbin/esetlog-harden || log "WARNING: esetlog-harden ended with an error (/var/log/esetlog/harden.log)"
+
+log "console: status banner"
+/usr/local/sbin/esetlog-banner --no-redraw
+
+log "timers and services"
+sed -i "s/^OnCalendar=.*/OnCalendar=*-*-* $(printf '%02d' "${UPDATE_HOUR:-4}"):00:00/" /etc/systemd/system/esetlog-update.timer
+systemctl daemon-reload
+systemctl enable esetlog-precreate.service esetlog-precreate.timer esetlog-cleanup.timer esetlog-update.timer esetlog-banner.service esetlog-banner.timer esetlog-watchdog.service esetlog-selfcheck.timer esetlog-rotate.timer esetlog-trim.service esetlog-fwlog.service esetlog-upgrade-verify.timer
+systemctl disable esetlog-firstboot-console.service >/dev/null 2>&1 || true     # its job ended with the package stage
+/usr/local/sbin/esetlog-precreate
+touch "$STATE/trim-pending"
+
+log "cloud-init: disabled for the next boots (removed entirely by esetlog-trim)"
+if [ -d /etc/cloud ]; then touch /etc/cloud/cloud-init.disabled; fi           # gone if esetlog-trim ran before a re-run
+rm -f "$STATE/firstboot.failed"
+date -Iseconds > "$STATE/firstboot.done"
+log "done: the appliance restarts by itself in a moment and then shows its status banner here"

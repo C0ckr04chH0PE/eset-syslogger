@@ -1,0 +1,9 @@
+# LF line endings, also on Windows: the scripts run in Linux containers and on the appliance, and
+# scripts/validate.sh rejects CRLF
+* text=auto eol=lf
+*.gpg binary
+*.png binary
+*.jpg binary
+*.iso binary
+*.qcow2 binary
+*.vhdx binary

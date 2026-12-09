@@ -1,0 +1,45 @@
+#!/bin/sh
+# esetlog-trim - one-time removal of provisioning-only packages after the first reboot
+# cloud-init, netplan and python only bring the appliance up; networking then runs on the systemd-networkd files
+# written by esetlog-firstboot
+set -u
+export DEBIAN_FRONTEND=noninteractive
+LOG=/var/log/esetlog/trim.log; mkdir -p "$(dirname "$LOG")"
+log(){ printf '%s %s\n' "$(date -Iseconds)" "$*" | tee -a "$LOG" | logger -t esetlog-trim; }
+APT="apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+PROTECTED='wazuh-agent|rsyslog|nftables|chrony|openssh-server|sudo|hyperv-daemons|qemu-guest-agent|open-vm-tools|systemd|jq|openssl|ca-certificates|grub|linux-image|initramfs-tools|lsb-release|dbus|udev|login|passwd'
+
+installed(){ dpkg-query -W -f '${Status}\n' "$1" 2>/dev/null | grep -q '^install ok installed$'; }
+log "start"
+# 1) provisioning and unneeded packages
+LIST=""
+for p in cloud-init cloud-guest-utils cloud-initramfs-growroot cloud-image-utils cloud-init-base netplan.io unattended-upgrades apt-listchanges iptables gnupg curl wget; do
+  installed "$p" && LIST="$LIST $p"
+done
+if [ -n "$LIST" ]; then
+  log "purging:$LIST"
+  $APT purge $LIST >>"$LOG" 2>&1 || log "warning: purge returned an error (see $LOG)"
+fi
+rm -rf /etc/netplan /etc/cloud /var/lib/cloud
+# 2) python and tools the role does not need (socat, tcpdump, polkit): only if nothing protected depends on them
+purge_if_safe(){ # purge_if_safe <label> <package> [package ...]
+  label="$1"; shift
+  installed "$1" || return 0
+  SIM=$(apt-get -s purge "$@" 2>/dev/null | grep -E '^(Purg|Remv)' | awk '{print $2}' | tr '\n' ' ')
+  if printf '%s' "$SIM" | tr ' ' '\n' | grep -qE "^($PROTECTED)"; then
+    log "$label kept: its removal would also remove: $SIM"
+  else
+    log "purging $label and dependents: $SIM"
+    $APT purge "$@" >>"$LOG" 2>&1 || log "warning: $label purge returned an error"
+  fi
+}
+purge_if_safe python3 python3 python3-minimal libpython3-stdlib
+purge_if_safe socat socat
+purge_if_safe tcpdump tcpdump
+purge_if_safe polkitd polkitd
+$APT autoremove --purge >>"$LOG" 2>&1; apt-get clean
+log "installed packages: $(dpkg-query -W | wc -l); disk: $(df -h / | awk 'NR==2{print $3" used, "$4" free"}')"
+rm -f /etc/esetlog/state/trim-pending
+systemctl disable esetlog-trim.service >/dev/null 2>&1 || true
+log "done"
+exit 0

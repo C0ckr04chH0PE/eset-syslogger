@@ -1,0 +1,264 @@
+#!/bin/sh
+# esetlog-edr - install, remove and maintain ESET's own products on the appliance (recommended, not required)
+# ESET Management Agent, ESET Server Security for Linux and ESET Inspect Connector, as the installer includes them
+#   install <link|file> [--yes]   from the download link of a Linux installer created in ESET PROTECT (Installers,
+#                                 Copy link: its live installer, a program run unattended, or an archive with a
+#                                 script) or from such a file copied to the appliance (scp)
+#   remove [--yes]                remove ESET's products and close the outbound path to ESET
+#   egress on|off                 the local resolver that opens the firewall to the addresses of ESET's names
+#   kernel                        after a kernel update: build and sign ESET's kernel modules for the new kernel
+#   mok                           sign ESET's kernel modules and enroll the signing key (Secure Boot)
+#   no-mta                        drop the mail transfer agent ESET's dependencies bring (also run by upgrades)
+# the installer's download link is the one input: the cloud console has no installation from parameters, the agent
+# needs the company certificate that the console puts into its installers (docs/EDR.md, "Installation")
+set -u
+export DEBIAN_FRONTEND=noninteractive
+[ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
+CFG=/etc/esetlog/config
+# shellcheck source=/dev/null
+. "$CFG" 2>/dev/null || true
+. /usr/local/lib/esetlog/edr.sh
+. /usr/local/lib/esetlog/ha.sh
+LOG=/var/log/esetlog/edr.log
+APT="apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+SIGN="$EDR_EFS_DIR/lib/install_scripts/sign_modules.sh"
+MOK="$EDR_STATE/mok"
+# ESET's products may reach the addresses of these domains (the local resolver puts them into the firewall set)
+ESET_DOMAINS="eset.com eset.systems e5.sk"
+log(){ printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG" 2>/dev/null; logger -t esetlog-edr -- "$*" 2>/dev/null; printf '%s\n' "$*"; }
+die(){ log "ERROR: $*" >&2; exit 1; }
+setcfg(){ _v=$(printf '%s' "$2" | sed "s/'/'\\\\''/g"); (umask 077; { grep -v "^$1=" "$CFG"; printf "%s='%s'\n" "$1" "$_v"; } > "$CFG.new") && cat "$CFG.new" > "$CFG"; rm -f "$CFG.new"; }
+yes_or_die(){ [ "$ASSUME_YES" = yes ] && return 0; printf '%s [yes/NO] ' "$1"; read -r _a; [ "$_a" = yes ] || die "cancelled"; }
+mirrors_open(){ # shellcheck disable=SC2086
+  /usr/local/sbin/esetlog-open-mirrors 1 ${APT_MIRRORS:-deb.debian.org security.debian.org} >/dev/null 2>&1 && apt-get -q -o APT::Update::Error-Mode=any update >/dev/null 2>&1; }
+pkgs(){ # pkgs <package...>: installed from the Debian mirrors (opened for this run only); noted for edr-remove
+  _miss=""; for _p in "$@"; do dpkg-query -W -f '${Status}' "$_p" 2>/dev/null | grep -q 'install ok installed' || _miss="$_miss $_p"; done
+  [ -n "$_miss" ] || return 0
+  log "installing from the Debian mirrors:$_miss"
+  mirrors_open || { /usr/local/sbin/esetlog-open-mirrors --close; die "cannot reach the Debian mirrors (DNS, firewall)"; }
+  # shellcheck disable=SC2086
+  $APT install $_miss >> "$LOG" 2>&1; _rc=$?; /usr/local/sbin/esetlog-open-mirrors --close
+  [ "$_rc" -eq 0 ] || die "cannot install:$_miss (see $LOG)"
+  mkdir -p "$EDR_STATE"; for _p in $_miss; do echo "$_p"; done >> "$EDR_STATE/packages"
+}
+reload_fw(){ /usr/local/sbin/esetlog-render >/dev/null && nft -f /etc/nftables.conf || die "the firewall could not be rendered or loaded"; }
+MTA_PKGS="exim4-daemon-light exim4-daemon-heavy exim4-base exim4-config bsd-mailx"
+no_mta(){ # purges the mail transfer agent ESET's dependencies bring along, unless that would remove more
+  _m=""; for _p in $MTA_PKGS; do dpkg-query -W -f '${Status}' "$_p" 2>/dev/null | grep -q 'install ok installed' && _m="$_m $_p"; done
+  [ -n "$_m" ] || return 0
+  # shellcheck disable=SC2086
+  _more=$(apt-get -s purge $_m 2>/dev/null | awk '/^(Purg|Remv) / {print $2}' | grep -vxF -e exim4-daemon-light -e exim4-daemon-heavy -e exim4-base -e exim4-config -e bsd-mailx | tr '\n' ' ')
+  if [ -n "$_more" ]; then log "note: the mail transfer agent stays, its removal would also remove: $_more"; return 0; fi
+  # shellcheck disable=SC2086
+  $APT purge $_m >> "$LOG" 2>&1 && log "removed the mail transfer agent ESET's dependencies brought (the appliance sends no mail):$_m"
+}
+
+egress_on(){
+  pkgs dnsmasq-base
+  getent passwd dnsmasq >/dev/null 2>&1 || adduser --system --group --no-create-home --home /var/lib/misc --shell /usr/sbin/nologin dnsmasq >/dev/null 2>&1
+  # on Debian 13 the package creates the account itself, with the group nogroup: use its primary group, whatever it is
+  _grp=$(id -gn dnsmasq 2>/dev/null) || die "no account dnsmasq for the local resolver"
+  # the local resolver forwards to the configured resolvers and adds every address it gets for ESET's names to the
+  # firewall set eset_out. No cache here or in systemd-resolved: a cached answer would not refill the set after a
+  # firewall reload.
+  {
+    echo "# rendered by esetlog-edr: local resolver while ESET's products run on the appliance"
+    echo "listen-address=127.0.0.2"; echo "bind-interfaces"; echo "port=53"
+    echo "no-resolv"; echo "no-hosts"; echo "no-poll"; echo "cache-size=0"; echo "domain-needed"; echo "bogus-priv"
+    echo "user=dnsmasq"; echo "group=$_grp"
+    for _d in ${DNS_SERVERS:?}; do echo "server=$_d"; done
+    printf 'nftset=/%s/4#inet#filter#eset_out\n' "$(printf '%s' "$ESET_DOMAINS" | tr ' ' '/')"
+  } > /etc/esetlog/dnsmasq.conf.new
+  dnsmasq --test --conf-file=/etc/esetlog/dnsmasq.conf.new >/dev/null 2>&1 || { dnsmasq --test --conf-file=/etc/esetlog/dnsmasq.conf.new; rm -f /etc/esetlog/dnsmasq.conf.new; die "the resolver configuration does not validate"; }
+  chmod 0644 /etc/esetlog/dnsmasq.conf.new; mv -f /etc/esetlog/dnsmasq.conf.new /etc/esetlog/dnsmasq.conf
+  setcfg EDR_EGRESS yes; EDR_EGRESS=yes; reload_fw
+  systemctl daemon-reload; systemctl enable esetlog-dns.service >/dev/null 2>&1; systemctl restart esetlog-dns.service >/dev/null 2>&1
+  # dnsmasq --test checks the syntax only (not the account or the address): the service has to run
+  sleep 1; systemctl is-active --quiet esetlog-dns.service || die "the local resolver (esetlog-dns) did not start: $(journalctl -u esetlog-dns.service -n 3 --no-pager -q 2>/dev/null | tail -n 1)"
+  mkdir -p /etc/systemd/resolved.conf.d; printf '[Resolve]\nCache=no\n' > /etc/systemd/resolved.conf.d/92-esetlog-edr.conf
+  # restart systemd-resolved first (no cache), then set the WAN interface's resolver (ha_eth0_dns: networkd is not
+  # reconfigured on the node that holds the shared address of an HA pair)
+  systemctl restart systemd-resolved; ha_eth0_dns 127.0.0.2
+  sleep 2
+  getent ahostsv4 update.eset.com >/dev/null 2>&1 || log "warning: update.eset.com does not resolve through the local resolver"
+  nft list set inet filter eset_out 2>/dev/null | grep -q 'elements' && log "outbound to ESET open: the addresses of ${ESET_DOMAINS} are allowed as they are resolved" || log "warning: the firewall set eset_out stays empty (esetlog fw)"
+}
+egress_off(){
+  systemctl disable --now esetlog-dns.service >/dev/null 2>&1 || true
+  rm -f /etc/esetlog/dnsmasq.conf /etc/systemd/resolved.conf.d/92-esetlog-edr.conf
+  # shellcheck disable=SC2086
+  systemctl restart systemd-resolved; ha_eth0_dns ${DNS_SERVERS:?}
+  setcfg EDR_EGRESS no; EDR_EGRESS=no; reload_fw
+  log "outbound to ESET closed"
+}
+
+link_host(){ # link_host <link>: the host of an https link to a domain of ESET, or an error
+  _h=$(printf '%s' "$1" | sed -n 's|^https://\([^/:?#]*\).*|\1|p' | tr 'A-Z' 'a-z')
+  [ -n "$_h" ] || die "not an https link: $1"
+  _ok=no; for _d in $ESET_DOMAINS; do case "$_h" in "$_d"|*."$_d") _ok=yes ;; esac; done
+  [ "$_ok" = yes ] || die "the link points to $_h, not to a domain of ESET ($ESET_DOMAINS): nothing done"
+  printf '%s\n' "$_h"; }
+fetch(){ # fetch <link> <file>: only from ESET's domains, only https
+  _h=$(link_host "$1") || exit 1
+  log "downloading the installer from $_h"
+  curl -fsSL --proto '=https' --tlsv1.2 --max-filesize 314572800 --retry 2 -o "$2" "$1" >> "$LOG" 2>&1 || die "the download from $_h failed (link expired? see $LOG)"
+}
+unpack(){ # unpack <file> <dir>: prints the installer to run: a script, or the live installer program
+  case "$(od -An -tx1 -N4 "$1" | tr -d ' ')" in
+    1f8b*) tar -C "$2" -xzf "$1" 2>/dev/null || die "the archive cannot be unpacked"
+           _s=$(find "$2" -maxdepth 2 -type f -name '*.sh' | head -n 1); [ -n "$_s" ] || die "the archive holds no installer script"; echo "$_s" ;;
+    2321*) cp "$1" "$2/installer.sh"; echo "$2/installer.sh" ;;
+    # the live installer of ESET PROTECT for Linux (epi_lin_live_installer.bin): a program for x86-64
+    7f454c46) cp "$1" "$2/epi_lin_live_installer.bin"; chmod 0700 "$2/epi_lin_live_installer.bin"; echo "$2/epi_lin_live_installer.bin" ;;
+    *) die "not an installer of ESET PROTECT (neither its live installer, a script nor a .tar.gz)" ;;
+  esac
+}
+mok(){
+  [ -x "$SIGN" ] || die "ESET Server Security's module script is missing ($SIGN)"
+  pkgs mokutil
+  mkdir -p "$MOK"; chmod 0700 "$MOK"
+  if [ ! -s "$MOK/MOK.priv" ]; then
+    openssl req -new -x509 -newkey rsa:2048 -nodes -days 36500 -subj "/CN=eset-syslogger ESET kernel module signing/" \
+      -keyout "$MOK/MOK.priv" -outform DER -out "$MOK/MOK.der" >/dev/null 2>&1 || die "cannot create the signing key"
+    chmod 0600 "$MOK/MOK.priv"
+  fi
+  # -c keeps a copy of the key for ESET Server Security, which signs its modules again after a kernel update
+  "$SIGN" -p "$MOK/MOK.priv" -d "$MOK/MOK.der" -c < /dev/null >> "$LOG" 2>&1 || log "warning: ESET's module signing reported an error (see $LOG)"
+  if mokutil --test-key "$MOK/MOK.der" 2>&1 | grep -qi 'already enrolled'; then rm -f "$EDR_STATE/mok-pending"; log "the signing key is enrolled"; return 0; fi
+  # the password typed at the blue screen: the one chosen in the installer (EDR_MOK_PASSWORD, used once), or 8 digits
+  _pw="${EDR_MOK_PASSWORD:-}"
+  [ -n "$_pw" ] || _pw=$(od -An -N8 -tu8 /dev/urandom | tr -d ' ' | cut -c1-8)
+  mokutil --generate-hash="$_pw" > "$MOK/hash" 2>/dev/null && mokutil --import "$MOK/MOK.der" --hash-file "$MOK/hash" >> "$LOG" 2>&1 || die "mokutil could not queue the key for enrollment"
+  rm -f "$MOK/hash"
+  if [ -n "${EDR_MOK_PASSWORD:-}" ]; then setcfg EDR_MOK_PASSWORD ""; EDR_MOK_PASSWORD=""; fi
+  printf 'MOK password %s\n' "$_pw" > "$EDR_STATE/mok-pending"; chmod 0600 "$EDR_STATE/mok-pending"
+  # the password goes to the screen (and esetlog edr-status, root only), not to the system log: that reaches Wazuh
+  log "Secure Boot: ESET's modules are signed; the key is queued. Restart the appliance at a quiet time and confirm at its console within 10 seconds of the blue screen: Enroll MOK, Continue, Yes, the password esetlog edr-status shows"
+  printf 'MOK password: %s\n' "$_pw"
+}
+kernel(){ # run by the update window: a new kernel gets ESET's modules before the restart
+  [ "$(edr_protect_state)" != none ] || exit 0
+  [ -x "$SIGN" ] || exit 0
+  _k=$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1)
+  pkgs "linux-headers-$_k"
+  if [ "$(edr_secure_boot)" = yes ] && [ -s "$MOK/MOK.priv" ]; then
+    "$SIGN" -a -p "$MOK/MOK.priv" -d "$MOK/MOK.der" < /dev/null >> "$LOG" 2>&1 && log "ESET's kernel modules built and signed for $_k" || log "warning: ESET's kernel modules for $_k: see $LOG"
+  fi
+}
+
+install(){
+  _src="${1:-}"; [ "$_src" != - ] || _src="${EDR_LINK:-}"
+  [ -n "$_src" ] || die "usage: esetlog edr-install <download link of a Linux installer from ESET PROTECT | installer file>"
+  # the source is checked before anything is changed on the appliance
+  case "$_src" in
+    https://*) link_host "$_src" >/dev/null || exit 1 ;;
+    *://*) die "only an https link of ESET, or a file on the appliance: $_src" ;;
+    *) [ -f "$_src" ] || die "no such file: $_src" ;;
+  esac
+  # /tmp is small (256 MB) and noexec: the installer and what it unpacks and runs (TMPDIR) work in a directory on the
+  # root file system
+  _w="$EDR_STATE/work"; rm -rf "$_w"; mkdir -p "$_w" && chmod 0700 "$_w" || die "cannot create $_w"; trap 'rm -rf "$_w"' EXIT
+  _mem=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo); _cpu=$(nproc); _free=$(df -Pm / | awk 'NR==2{print $4}')
+  log "installation of ESET's products requested (memory ${_mem} MB, ${_cpu} vCPU, ${_free} MB free, Secure Boot $(edr_secure_boot))"
+  [ "$_free" -ge 3000 ] || die "only ${_free} MB free on /: ESET's products need about 3 GB (grow the disk to 20 GB)"
+  # what runs: the console's archive (agent only: PROTECTAgentInstaller.sh) or its live installer
+  pkgs curl ca-certificates lshw
+  # also when an earlier run left the outbound path half open (the local resolver not running)
+  if [ "${EDR_EGRESS:-no}" != yes ] || ! systemctl is-active --quiet esetlog-dns.service; then egress_on; fi
+  case "$_src" in
+    https://*) fetch "$_src" "$_w/download" ;;
+    *) [ -f "$_src" ] || die "no such file: $_src"; [ "$(stat -c %s "$_src")" -le 314572800 ] || die "the file is larger than 300 MB"; cp "$_src" "$_w/download" ;;
+  esac
+  _script=$(unpack "$_w/download" "$_w") || exit 1
+  # the agent-only installer by its name: inside the archive, or the name of the file or link it came from
+  _agentonly=no; case "$(basename "$_script") $(basename "${_src%%\?*}")" in *PROTECTAgentInstaller.sh*) _agentonly=yes ;; esac
+  if [ "$_agentonly" = no ] && [ "$_mem" -lt 1900 ]; then
+    die "ESET Server Security needs 2 GB of memory and this appliance has ${_mem} MB: give the VM 2 vCPU and 4 GB, or use an agent-only installer (PROTECTAgentInstaller.tar.gz)"; fi
+  [ "$_cpu" -ge 2 ] || [ "$_agentonly" = yes ] || log "note: ESET Server Security asks for 2 processor cores, this appliance has $_cpu"
+  _live=no; case "$_script" in *.bin) _live=yes ;; esac
+  echo "installer: $(basename "$_script") ($(stat -c %s "$_script") bytes, sha256 $(sha256sum "$_script" | cut -c1-16)), $( [ "$_agentonly" = yes ] && echo "ESET Management Agent only" || echo "ESET Management Agent and ESET's security product")"
+  [ "$_live" = yes ] || grep -aoE '(eraa_server_hostname|eraa_server_port|hostname|eraa_installer_url)="?[^" ]{1,120}' "$_script" 2>/dev/null | head -n 4 | sed 's/^/  /'
+  # ESET Server Security builds kernel modules on the machine
+  [ "$_agentonly" = yes ] || pkgs gcc make "linux-headers-$(uname -r)" linux-headers-amd64
+  if [ "$_live" = yes ]; then
+    yes_or_die "Run ESET's live installer as root now? It accepts ESET's End User License Agreement for you (--accept-license), joins this appliance to your ESET PROTECT company and gives the console control over it."
+  else
+    yes_or_die "Run this installer as root now? It joins this appliance to your ESET PROTECT company and gives the console control over it."
+  fi
+  # ESET's installers unpack into /tmp on their own (ESET Server Security: about 270 MB, /tmp holds 256 MB): /tmp
+  # grows for the installation and goes back to its size afterwards
+  _tmpsz=$(findmnt -no OPTIONS /tmp 2>/dev/null | tr ',' '\n' | sed -n 's/^size=//p')
+  if [ -n "$_tmpsz" ] && mount -o remount,size=1536M /tmp 2>/dev/null; then
+    log "/tmp enlarged to 1536M for the installation (was $_tmpsz)"
+    trap 'rm -rf "$_w"; mount -o remount,size="$_tmpsz" /tmp 2>/dev/null' EXIT
+  else _tmpsz=""; fi
+  # ESET Server Security installs its dependencies with apt (cron, anacron, file system tools, compilers, ...): the
+  # Debian mirrors are open while the installer runs
+  mirrors_open || log "warning: the Debian mirrors could not be opened: the installer may not get its dependencies"
+  # ESET's products log below /var/log/eset (efs, eei, RemoteAdministrator), ESET Server Security as daemons of their
+  # own, so others may pass through the event store (1771, no listing; event files stay 0640; esetlog-precreate keeps
+  # the mode). root creates their directories first: in the sticky event store the receiver cannot replace them
+  # ("command install": install() is this script's own function).
+  chmod 1771 /var/log/eset 2>/dev/null || true
+  for _d in /var/log/eset/RemoteAdministrator /var/log/eset/RemoteAdministrator/Agent /var/log/eset/efs /var/log/eset/eei; do
+    [ -L "$_d" ] && rm -f "$_d"
+    [ ! -d "$_d" ] || [ "$(stat -c %u "$_d")" = 0 ] || mv "$_d" "$_d.not-root.$(date +%s)"
+    [ -d "$_d" ] || command install -d -m 0755 -o root -g root "$_d"; done
+  log "running $(basename "$_script")"
+  if [ "$_live" = yes ]; then
+    ( cd "$_w" && TMPDIR="$_w" timeout 1800 "$_script" --unattended --accept-license < /dev/null ) >> "$LOG" 2>&1; _rc=$?
+  else
+    ( cd "$_w" && TMPDIR="$_w" timeout 1800 bash "$_script" < /dev/null ) >> "$LOG" 2>&1; _rc=$?
+  fi
+  /usr/local/sbin/esetlog-open-mirrors --close >/dev/null 2>&1 || true
+  # cron and anacron recommend a mail transfer agent; exim4 does not even start here (it binds ::1, IPv6 is off)
+  no_mta
+  if [ -n "$_tmpsz" ]; then
+    mount -o remount,size="$_tmpsz" /tmp 2>/dev/null || log "note: /tmp stays at 1536M until the next restart (it holds more than $_tmpsz now)"
+  fi
+  if [ "$_rc" -ne 0 ]; then
+    log "warning: the installer ended with code $_rc (see $LOG)"
+    # the live installer keeps its own log next to ESET's other logs
+    _il=$(ls -1t /var/log/eset/epi_linux_live_installer.*.log 2>/dev/null | head -n 1)
+    [ -z "$_il" ] || { echo "last lines of $_il:"; tail -n 15 "$_il" | sed 's/^/  /'; }
+  fi
+  mkdir -p "$EDR_STATE"; printf 'installed %s from %s\n' "$(date -Iseconds)" "$(case "$_src" in https://*) printf '%s' "$_src" | sed 's|^https://\([^/]*\).*|\1|' ;; *) basename "$_src" ;; esac)" >> "$EDR_STATE/history"
+  sleep 10
+  log "after the installation: agent $(edr_agent_state), protection $(edr_protect_state)"
+  if [ "$(edr_protect_state)" = no-module ] && [ "$(edr_secure_boot)" = yes ]; then mok; fi
+  [ "$(edr_exclusions_state)" = ok ] || log "set the exclusions in the ESET policy of this appliance now: /var/log/eset/, /var/lib/esetlog/, /var/ossec/ (docs/EDR.md): otherwise an event file can be quarantined before Wazuh reads it"
+  # ESET's installer adds system accounts: the password ageing fields of CIS for them too
+  /usr/local/sbin/esetlog-harden accounts 2>/dev/null || true
+  /usr/local/sbin/esetlog-banner --no-redraw 2>/dev/null || true
+  edr_status_lines
+}
+remove(){
+  yes_or_die "Remove ESET's products from this appliance? (the device stays in the ESET console until you delete it there)"
+  for _u in "$EDR_AGENT_DIR/setup/uninstall.sh" "$EDR_AGENT_DIR/uninstall.sh"; do [ -x "$_u" ] && { "$_u" < /dev/null >> "$LOG" 2>&1 || true; }; done
+  _p=$(dpkg-query -W -f '${Package}\n' 2>/dev/null | grep -E '^(eset|efs|eea|eraagent)' | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  [ -z "$_p" ] || { mirrors_open; $APT purge $_p >> "$LOG" 2>&1; /usr/local/sbin/esetlog-open-mirrors --close; }
+  systemctl disable --now eraagent.service efs.service >/dev/null 2>&1 || true
+  [ "${EDR_EGRESS:-no}" = no ] || egress_off
+  if [ -s "$EDR_STATE/packages" ]; then
+    _b=$(grep -vE '^(curl|ca-certificates|mokutil)$' "$EDR_STATE/packages" | tr '\n' ' ')
+    # shellcheck disable=SC2086
+    [ -z "$_b" ] || $APT purge $_b >> "$LOG" 2>&1 || true
+  fi
+  rm -rf "$EDR_STATE/packages" "$EDR_STATE/mok-pending"
+  [ -d /opt/eset ] || chmod 1770 /var/log/eset 2>/dev/null || true
+  log "ESET's products removed: agent $(edr_agent_state), protection $(edr_protect_state)"
+  /usr/local/sbin/esetlog-banner --no-redraw 2>/dev/null || true
+}
+
+ASSUME_YES=no; for _a in "$@"; do [ "$_a" = --yes ] && ASSUME_YES=yes; done
+case "${1:-}" in
+  install) install "${2:-}" ;;
+  remove) remove ;;
+  egress) case "${2:-}" in on) egress_on ;; off) egress_off ;; *) die "usage: esetlog-edr egress on|off" ;; esac ;;
+  kernel) kernel ;;
+  mok) mok ;;
+  status) edr_status_lines ;;
+  no-mta) no_mta ;;
+  *) echo "usage: esetlog-edr install <link|file> [--yes] | remove [--yes] | egress on|off | kernel | mok | status"; exit 1 ;;
+esac

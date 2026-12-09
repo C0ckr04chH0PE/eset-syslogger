@@ -1,0 +1,11 @@
+[Unit]
+Description=eset-syslogger: outage guard (pauses event reading while the Wazuh manager does not answer, keeps the read positions the manager has confirmed)
+After=esetlog-precreate.service
+
+[Service]
+ExecStart=/usr/local/sbin/esetlog-watchdog --loop
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

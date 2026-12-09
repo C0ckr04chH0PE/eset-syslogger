@@ -1,0 +1,10 @@
+[Unit]
+Description=eset-syslogger: daily update window
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

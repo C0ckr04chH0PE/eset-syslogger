@@ -1,0 +1,166 @@
+#!/bin/sh
+# esetlog-agent-prestart - ExecStartPre of wazuh-agent: waits for a Wazuh node, then puts the reader on the read
+# positions the manager has confirmed (docs/DESIGN.md, "Delivery to the manager" and "Several Wazuh nodes")
+# 1. Wait until a node of WAZUH_MANAGER answers on 1514/tcp: a reader started while no node can take events would
+#    read the files into memory with nowhere to hand them, and move the read positions. The unit shows "activating"
+#    meanwhile and nothing else waits for it; the receiver keeps writing its current file until the new reader has
+#    taken over (outage.sh). The agent stays about a minute and a half with a node before it tries the next, so the
+#    nodes that answer now are written first, in the configured order: the reader does not fill its memory while
+#    the agent waits for a node that is down. Every start begins from the configured order, and only the order of
+#    the <server> blocks changes, never the set. A restart the outage guard asked for keeps the node in use before
+#    if it still answers, so the agent does not return to a node it had left.
+# 2. The logcollector resumes a file at the position in its status file when the SHA-1 stored there matches the
+#    content up to it (else from the beginning); a file without an entry is opened at its end, at start-up and when
+#    a wildcard match appears later. That status says how far the previous reader read, not what the manager has
+#    received, so every file is set to its confirmed position (delivery.sh) with a SHA-1 computed from the file, or
+#    to 0 when nothing of it is confirmed; what lies between is sent again. A rotated appliance log is a new file
+#    and is read from its beginning (told by its inode, or by the SHA-1 the previous reader stored); event files
+#    are never rotated.
+# 3. A token tells the outage guard that the next agent processes read from the confirmed positions; processes
+#    without it (the manager can restart them without the service) make the guard restart the agent through the
+#    service, and so through this hook.
+set -u
+RUND=/run/esetlog
+LOGD=/var/log/eset
+CONF=/var/ossec/etc/ossec.conf
+rm -f "$RUND/not-connected-since" "$RUND/reconnected-since"   # a fresh start gets the handshake grace again
+[ -d "$LOGD" ] && [ -d /var/ossec/queue/logcollector ] || exit 0      # agent not installed yet
+. /etc/esetlog/config 2>/dev/null || true
+. /usr/local/lib/esetlog/nodes.sh
+. /usr/local/lib/esetlog/outage.sh
+. /usr/local/lib/esetlog/delivery.sh
+FS=$ESETLOG_AGENT_FS
+say(){ logger -t esetlog-agent "$*"; }
+mkdir -p "$RUND"
+[ -n "$(pinned_file)" ] || pin_file "$LOGD/eset-$(date -u +%Y%m%d-%H).json"
+NODES="${WAZUH_MANAGER:-}"
+[ -n "$NODES" ] || NODES=$(agent_conf_nodes)
+if [ -n "${NODES# }" ]; then
+  i=0; t0=$(date +%s); up=""
+  while :; do
+    for M in $NODES; do if node_answers "$M"; then up="$M"; break; fi; done
+    [ -n "$up" ] && break
+    [ $(( i % 30 )) -eq 0 ] && say "waiting for a Wazuh node to answer on 1514 before starting the agent (nodes: $NODES; events wait in $LOGD)"
+    i=$((i+1)); sleep 10
+  done
+  [ "$i" -gt 0 ] && say "the Wazuh node $up answers on 1514 after $(( $(date +%s) - t0 )) s: starting the agent"
+  if [ "$(nodes_count "$NODES")" -gt 1 ] && [ -s "$CONF" ]; then
+    order=$(nodes_live_first "$NODES")
+    kept=""; hint=""; [ ! -s "$ESETLOG_NODE_HINT" ] || read -r hint < "$ESETLOG_NODE_HINT"
+    rm -f "$ESETLOG_NODE_HINT"
+    if [ -n "$hint" ]; then
+      case " $NODES " in *" $hint "*)
+        if node_answers "$hint"; then
+          kept=$hint; _o=$hint; for _n in $order; do [ "$_n" = "$hint" ] || _o="$_o $_n"; done; order=$_o
+        fi ;;
+      esac
+    fi
+    cur=$(agent_conf_nodes "$CONF")
+    if [ "$order" != "$cur" ]; then
+      if ! nodes_same_set "$order" "$cur"; then
+        say "the <server> blocks of ossec.conf ($cur) do not match WAZUH_MANAGER ($NODES): left as they are (esetlog set-wazuh writes them)"
+      elif agent_set_servers "$CONF" "$order"; then
+        if [ -n "$kept" ]; then say "Wazuh nodes for this start, the node in use before the restart first: $order (configured order: $NODES)"
+        else say "Wazuh nodes for this start, those that answer first: $order (configured order: $NODES)"; fi
+      fi
+    fi
+  fi
+fi
+
+# --- read positions -------------------------------------------------------------------------------------------
+exec 9>"$RUND/guard.lock"; flock -w 10 9 || true                # no look of the outage guard while they are set
+# agent processes the service did not start (the manager can restart them) would read on from their own positions:
+# stop them before the positions are set
+if [ -n "$(reader_pid)$(agentd_pid)" ]; then
+  say "agent processes are running although the service is only starting: stopping them first"
+  /var/ossec/bin/wazuh-control stop >/dev/null 2>&1
+fi
+# SHA-1 of a file up to a position: at start the reader checks a given SHA-1 over the bytes (sha1_head), but the one
+# it stores while reading is built over its lines, each only up to a NUL byte (lines as C strings: sha1_lines). A
+# power loss can leave NUL bytes in a file (blocks it had grown into whose data never reached the disk); its stored
+# SHA-1 then matches only sha1_lines, and given back it would make the reader start the file from its beginning.
+# perl is Essential in Debian.
+sha1_head(){ head -c "$1" "$2" 2>/dev/null | sha1sum | cut -d' ' -f1; }
+sha1_lines(){ head -c "$1" "$2" 2>/dev/null | perl -pe 's/\0.*//s' | sha1sum | cut -d' ' -f1; }
+D=$ESETLOG_DELIVERED; jq -e . "$D" >/dev/null 2>&1 || D=/dev/null
+O=$FS;                jq -e . "$O" >/dev/null 2>&1 || O=/dev/null      # also when the reader was ended while writing it
+# every file the reader follows: the event files and the plain <location> files of its configuration
+{ sed -n 's|.*<location>\(/[^<*?]*\)</location>.*|\1|p' "$CONF" 2>/dev/null; ls "$LOGD"/eset-*.json 2>/dev/null; } | sort -u |
+  while IFS= read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && stat -c '%s %i %n' "$f"; done > "$RUND/positions.files"
+rm -f "$RUND/positions.cut"
+# per file: size, inode, confirmed position (-1: none) and the inode it had then (0: none, from an older version),
+# and the position and SHA-1 the previous reader stored (-1 and -: none)
+jq -R -r -n --slurpfile d "$D" --slurpfile o "$O" '
+    (($d[0].files // []) | map({key: .path, value: {offset: (.offset | tonumber), ino: (.ino // 0)}}) | from_entries) as $dm
+    | (($o[0].files // []) | map({key: .path, value: {offset: (.offset | tonumber), hash: .hash}}) | from_entries) as $om
+    | inputs | select(length > 0) | capture("^(?<size>[0-9]+) (?<ino>[0-9]+) (?<path>.+)$")
+    | ($dm[.path] // {offset: -1, ino: 0}) as $c
+    | "\(.size) \(.ino) \($c.offset) \($c.ino) \($om[.path].offset // -1) \($om[.path].hash // "-") \(.path)"' "$RUND/positions.files" 2>/dev/null |
+  while read -r size ino d dino oo oh f; do
+    # same: the file still begins with what the previous reader had read (r: the SHA-1 of its bytes up to there)
+    same=1; r=""
+    case "$f" in
+      "$LOGD"/eset-*.json) [ "$oo" -le "$size" ] || same=0 ;;
+      *) if [ "$oo" -gt "$size" ]; then same=0
+         elif [ "$oo" -ge 0 ]; then
+           r=$(sha1_head "$oo" "$f")
+           if [ "$r" != "$oh" ] && [ "$(sha1_lines "$oo" "$f")" != "$oh" ]; then same=0; fi
+         fi ;;
+    esac
+    off=0; cut=0
+    case "$f" in
+      "$LOGD"/eset-*.json) if [ "$d" -ge 0 ] && [ "$d" -le "$size" ] && [ "$same" = 1 ]; then off=$d; fi ;;
+      *)
+        if [ "$dino" -gt 0 ]; then
+          # same inode, same file: the appliance rotates by making a new file, never by cutting one. A power loss can
+          # leave the file shorter than the read positions or with NUL bytes where its last lines were (event files
+          # are synced batch by batch, these logs are not): read on from the confirmed position, or from the end if
+          # shorter, never from the beginning again. Another inode: a new file, read from its beginning.
+          if [ "$dino" = "$ino" ] && [ "$d" -ge 0 ]; then
+            if [ "$d" -le "$size" ]; then off=$d; else off=$size; fi
+            [ "$same" = 1 ] || cut=1
+          fi
+        elif [ "$d" -ge 0 ] && [ "$d" -le "$size" ] && [ "$same" = 1 ]; then
+          # a confirmation without the inode (an older version): checked through the previous reader's position
+          if [ "$oo" -lt 0 ] || [ "$d" -le "$oo" ]; then off=$d; fi
+        fi ;;
+    esac
+    # the reader gets a SHA-1 over the bytes, as it checks it (the stored one only where it is such a SHA-1)
+    h=$ESETLOG_EMPTY_SHA1
+    if [ "$off" -gt 0 ]; then
+      case "$f" in
+        "$LOGD"/eset-*.json) if [ "$off" = "$oo" ] && [ "$same" = 1 ]; then h=$oh; else h=$(sha1_head "$off" "$f"); fi ;;
+        *) if [ "$off" = "$oo" ] && [ "$r" = "$oh" ]; then h=$oh; else h=$(sha1_head "$off" "$f"); fi ;;
+      esac
+      case "$h" in *[!0-9a-f]*) h="" ;; esac
+      [ "${#h}" -eq 40 ] || { off=0; cut=0; h=$ESETLOG_EMPTY_SHA1; }      # no usable SHA-1: from the beginning
+    fi
+    [ "$cut" = 0 ] || printf '%s\n' "$f" >> "$RUND/positions.cut"
+    again=0; if [ "$same" = 1 ] && [ "$oo" -gt "$off" ]; then again=$(( oo - off )); fi
+    printf '%s %s %s %s\n' "$off" "$h" "$again" "$f"
+  done > "$RUND/positions.plan"
+if [ "$(wc -l < "$RUND/positions.plan")" -eq "$(wc -l < "$RUND/positions.files")" ] &&
+   jq -R -n '{files: [inputs | select(length > 0) | capture("^(?<offset>[0-9]+) (?<hash>[0-9a-f]{40}) (?<again>[0-9]+) (?<path>.+)$") | {path, hash, offset}]}' \
+     "$RUND/positions.plan" > "$FS.new" 2>/dev/null && [ -s "$FS.new" ] &&
+   [ "$(jq '.files | length' "$FS.new" 2>/dev/null)" = "$(wc -l < "$RUND/positions.files")" ]; then
+  if [ -e "$FS" ]; then chown --reference="$FS" "$FS.new" 2>/dev/null; chmod --reference="$FS" "$FS.new" 2>/dev/null
+  else chown root:wazuh "$FS.new" 2>/dev/null; chmod 0640 "$FS.new"; fi
+  mv -f "$FS.new" "$FS"                                        # replaced whole, never truncated in place
+  again=$(awk '$3 > 0 { n++; b += $3 } END { printf "%d %d", n, b }' "$RUND/positions.plan")
+  t=$(delivered_time)
+  if [ -z "$t" ]; then say "read positions: nothing is confirmed by the manager yet, every file is read from its beginning"
+  elif [ "${again%% *}" -gt 0 ]; then say "read positions set to what the manager has confirmed ($t): ${again##* } bytes in ${again%% *} file(s), read later and not confirmed, are sent again"
+  else say "read positions set to what the manager has confirmed ($t): the previous reader had saved no later position, so at most what it read in its last seconds is repeated"; fi
+  if [ -s "$RUND/positions.cut" ]; then
+    say "$(wc -l < "$RUND/positions.cut") file(s) no longer as the previous reader left them ($(tr '\n' ' ' < "$RUND/positions.cut" | sed 's/ $//')): shorter, or with NUL bytes where lines were, as a power loss leaves a file whose last lines had not reached the disk; read on from the confirmed position or their end, not from their beginning"
+  fi
+else
+  say "ERROR: the confirmed read positions could not be written to $FS: the reader starts with the positions it finds there"
+fi
+rm -f "$FS.new" "$RUND/positions.plan" "$RUND/positions.files" "$RUND/positions.cut"
+# everything noted about the previous agent process is void: the new one starts from the confirmed positions
+checkpoint_drop
+rm -f "$ESETLOG_AGENT_STATE" "$ESETLOG_CONN" "$ESETLOG_REWIND" "$ESETLOG_UNSURE" "$ESETLOG_FLOW" "$ESETLOG_PAUSE_FLAG" "$ESETLOG_PAUSE_REASON" "$RUND/agent-process-missing-since"
+agent_log_mark
+date -u +%FT%TZ > "$ESETLOG_TOKEN"
+exit 0

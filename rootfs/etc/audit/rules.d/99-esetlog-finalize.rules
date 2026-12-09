@@ -1,0 +1,2 @@
+## eset-syslogger (CIS 6.2.3): no change to the audit rules until the next boot
+-e 2

@@ -1,0 +1,148 @@
+#!/bin/sh
+# esetlog-selfcheck - periodic self-check (timer, every 10 minutes): writes WARNING lines with a fixed tag to
+# /var/log/esetlog/selfcheck.log (forwarded to the Wazuh manager, rules 100597-100598), each condition at most once
+# per REPEAT_MIN minutes, and repairs what it can. Checks: ESET heartbeat (HEARTBEAT_MAX_MIN, once heartbeats were
+# seen), certificate expiry (30 days), receiver, outage guard and agent processes (restarted), long reading pause
+# (PAUSE_WARN_MIN), read positions not confirmed although the agent is connected (CONFIRM_WARN_MIN), event store
+# near its cap, test sources, tenant pinning, the HA pair (services restarted), ESET's products on the appliance.
+set -u
+. /etc/esetlog/config 2>/dev/null || true
+. /usr/local/lib/esetlog/outage.sh
+. /usr/local/lib/esetlog/delivery.sh
+. /usr/local/lib/esetlog/ha.sh
+. /usr/local/lib/esetlog/edr.sh
+LOG=/var/log/esetlog/selfcheck.log; ST=/run/esetlog/selfcheck; META=/var/log/esetlog; LOGD=/var/log/eset
+VAR=/var/lib/esetlog                     # survives reboots and log rotations: "seen" markers
+HEARTBEAT_MAX_MIN="${HEARTBEAT_MAX_MIN:-30}"; PAUSE_WARN_MIN="${PAUSE_WARN_MIN:-120}"; REPEAT_MIN="${REPEAT_MIN:-60}"
+CONFIRM_WARN_MIN="${CONFIRM_WARN_MIN:-30}"
+mkdir -p "$ST" "$VAR"
+[ -L "$LOG" ] && exit 1
+warn(){ # warn <key> <message> [minutes]: report at most once per REPEAT_MIN (or the given) minutes per key
+  if [ -f "$ST/$1" ] && [ -z "$(find "$ST/$1" -mmin "+${3:-$REPEAT_MIN}" 2>/dev/null)" ]; then return 0; fi
+  touch "$ST/$1"
+  printf '%s esetlog-selfcheck WARNING: %s\n' "$(date -Iseconds)" "$2" >> "$LOG"; logger -t esetlog-selfcheck "WARNING: $2"
+}
+clear(){ rm -f "$ST/$1"; }
+newest(){ stat -c %Y "$@" 2>/dev/null | sort -n | tail -n 1; }   # newest modification time of the files that exist
+
+# receiver and agent processes (restarts are not waited for: the agent's start waits for the manager)
+case "$(systemctl is-active rsyslog 2>/dev/null)" in
+  active|activating|reloading) clear rsyslog ;;
+  # a receiver stopped by systemd's start limit stays down until the counter is reset
+  *) warn rsyslog "receiver (rsyslog) not active: restarting it"; systemctl reset-failed rsyslog 2>/dev/null; systemctl restart --no-block rsyslog ;;
+esac
+case "$(systemctl is-active esetlog-watchdog 2>/dev/null)" in
+  active|activating) clear guard ;;
+  *) warn guard "outage guard (esetlog-watchdog) not active: restarting it"; systemctl restart --no-block esetlog-watchdog ;;
+esac
+# the agent: a restart in progress is not a finding. Its stop waits up to 45 s for the manager's confirmation and its
+# start for a node that answers, so a transition gets a minute to settle before it is reported
+st=$(systemctl is-active wazuh-agent 2>/dev/null); n=0
+while { [ "$st" = deactivating ] || [ "$st" = activating ]; } && [ "$n" -lt 12 ]; do
+  sleep 5; n=$(( n + 1 )); st=$(systemctl is-active wazuh-agent 2>/dev/null)
+done
+case "$st" in
+  active)
+    clear agent
+    if ! pgrep -f -x /var/ossec/bin/wazuh-logcollector >/dev/null || ! pgrep -x wazuh-agentd >/dev/null; then
+      warn agentproc "Wazuh agent process missing (logcollector or agentd): restarting the agent"; systemctl restart --no-block wazuh-agent
+    else clear agentproc; fi ;;
+  activating) warn agent "Wazuh agent waiting for the manager before starting (events wait in $LOGD within the retention)" ;;
+  *) warn agent "Wazuh agent service not active" ;;
+esac
+
+# ESET heartbeat: only after the first heartbeat ever (a fresh appliance has none); the rotated file counts too.
+# An HA node only while active (the standby node receives nothing), counted from when it became active at the latest
+[ -f "$VAR/heartbeat-seen" ] || { [ -s "$META/heartbeat.log" ] && touch "$VAR/heartbeat-seen"; }
+hbcheck=yes; ha_enabled && [ "$(ha_role)" != MASTER ] && hbcheck=no
+if [ -f "$VAR/heartbeat-seen" ] && [ "$hbcheck" = yes ]; then
+  last=$(newest "$META/heartbeat.log" "$META/heartbeat.log.1")
+  if ha_enabled; then rs=$(ha_role_since); [ -z "$rs" ] || [ "${last:-0}" -ge "$rs" ] || last=$rs; fi
+  if [ $(( $(date +%s) - ${last:-0} )) -gt $(( HEARTBEAT_MAX_MIN * 60 )) ]; then
+    warn heartbeat "no ESET heartbeat for more than $HEARTBEAT_MAX_MIN minutes (last: $(date -u -d "@${last:-0}" +%FT%TZ)); check the ESET console, the certificate and the ESET source addresses"
+  else clear heartbeat; fi
+else clear heartbeat
+fi
+
+# certificate
+if ! openssl x509 -in /etc/esetlog/tls/server.crt -noout -checkend 2592000 >/dev/null 2>&1; then
+  warn cert "server certificate expires within 30 days ($(openssl x509 -in /etc/esetlog/tls/server.crt -noout -enddate 2>/dev/null | cut -d= -f2)): esetlog cert-renew, then paste the chain into the ESET console"
+else clear cert; fi
+
+# outage guard: a long pause, and confirmations that do not come although the agent is connected and reading
+if [ -f "$ESETLOG_PAUSE_FLAG" ] && [ -n "$(find "$ESETLOG_PAUSE_FLAG" -mmin "+$PAUSE_WARN_MIN" 2>/dev/null)" ]; then
+  warn paused "event reading paused since $(cat "$ESETLOG_PAUSE_FLAG") (the agent has no manager, esetlog doctor tells why); events accumulate in $LOGD within the retention"
+else clear paused; fi
+last=$(newest "$ESETLOG_DELIVERED" "$ESETLOG_PROCS")        # last confirmation, or start of the agent's processes
+if [ "$(awk -F"'" '/^status=/{print $2}' "$ESETLOG_AGENT_STATE" 2>/dev/null)" = connected ] && [ ! -f "$ESETLOG_PAUSE_FLAG" ] &&
+   [ -n "$last" ] && [ $(( $(date +%s) - last )) -gt $(( CONFIRM_WARN_MIN * 60 )) ]; then
+  warn confirm "the Wazuh manager has not confirmed a read position for more than $CONFIRM_WARN_MIN minutes although the agent is connected (last: $(delivered_time | sed 's/^$/none/')); after a restart of the agent everything read since then is sent again (journalctl -t esetlog-watchdog)"
+else clear confirm; fi
+
+# event store
+used=$(event_store_mb); cap="${EVENTS_MAX_MB:-4096}"
+if [ "${used:-0}" -gt $(( cap * 9 / 10 )) ]; then warn store "event store at ${used} MB of the ${cap} MB cap: oldest files are deleted early soon (lower RETENTION_DAYS or grow the disk)"; else clear store; fi
+
+# configuration hygiene
+if [ -n "${TEST_SOURCES:-}" ]; then warn testsrc "test sources still allowed on 6514 (${TEST_SOURCES}): esetlog set-test-sources \"\""; else clear testsrc; fi
+[ -f "$VAR/events-seen" ] || { [ -s "$META/eset-audit.log" ] && touch "$VAR/events-seen"; }
+# the tenant filter is for ESET PROTECT only: without it there is nothing to pin
+if [ -z "${ESET_TENANT_ID:-}" ] && [ -n "${ESET_SYSLOG_SOURCES:-}" ] && [ -f "$VAR/events-seen" ]; then
+  warn tenant "no ESET PROTECT tenant pinned: any tenant behind the ESET source addresses is accepted (esetlog set-tenant <id>; see tenant= in the audit log)"
+else clear tenant; fi
+
+# HA pair
+if ha_enabled; then
+  for u in keepalived esetlog-ha esetlog-peer-sshd; do
+    case "$(systemctl is-active "$u" 2>/dev/null)" in active|activating|reloading) clear "ha-$u" ;;
+      *) warn "ha-$u" "HA pair: $u not active: restarting it"; systemctl reset-failed "$u" 2>/dev/null; systemctl restart --no-block "$u" ;; esac
+  done
+  ot=$(ha_other | tr 'ab' 'AB'); up=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
+  if ! ha_paired; then
+    [ "${up:-0}" -lt 1800 ] || warn ha-pair "HA pair: not paired with node $ot at ${HA_PEER:-?} (both nodes installed, the same pairing password? esetlog ha pair)"
+  else
+    clear ha-pair
+    if ha_peer_fresh 120; then
+      clear ha-peer
+      if [ "$(ha_peer idfp)" != "$(ha_identity_fp)" ]; then warn ha-cert "HA pair: the nodes present different certificates (esetlog ha status; esetlog ha sync)"; else clear ha-cert; fi
+      if [ "$(ha_peer sdig)" != "$(ha_settings_digest)" ]; then warn ha-settings "HA pair: the shared settings differ between the nodes (esetlog ha status; esetlog ha sync)"; else clear ha-settings; fi
+    else warn ha-peer "HA pair: node $ot does not answer on the channel for $(ha_peer_age) s"; fi
+    # who holds the shared address: this node per its interfaces, the other node per its published state while
+    # recent, else (channel down, LAN cut) per an ARP duplicate address probe on the WAN side (answered when another
+    # machine holds the address); with this node's WAN link down nothing is concluded (it is not eligible then and
+    # says so). Only once the roles have settled for 30 s: during a takeover the other node's last state still shows
+    # the address for a moment (the pair daemon reports two active nodes itself, rule 100652)
+    v=no; ha_has_vip && v=yes; tn=$(date +%s); rs=$(ha_role_since); prs=0
+    case "$rs" in ''|*[!0-9]*) rs=$tn ;; esac
+    if ha_peer_fresh 20; then
+      pv=$(ha_peer vip); prs=$(ha_peer since); case "$prs" in ''|*[!0-9]*) prs=$tn ;; esac
+    elif [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ] && command -v arping >/dev/null 2>&1; then
+      pv=no; arping -D -q -c 2 -w 2 -I eth0 "$(ha_vip_ip)" >/dev/null 2>&1 || pv=yes
+    else pv=unknown; fi
+    if [ "$pv" = unknown ] || [ $(( tn - rs )) -lt 30 ] || [ $(( tn - prs )) -lt 30 ]; then :
+    elif [ "$v" = yes ] && [ "$pv" = yes ]; then warn ha-role "HA pair: BOTH nodes hold the shared address $(ha_vip_ip)"
+    elif [ "$v" = no ] && [ "$pv" != yes ]; then warn ha-role "HA pair: NO node holds the shared address $(ha_vip_ip): ESET cannot deliver"
+    else clear ha-role; fi
+    if [ -f /var/lib/esetlog/ha/hold ]; then warn ha-hold "HA pair: this node is held as standby (esetlog ha hold off)"
+    elif [ "$(ha_role)" = FAULT ]; then
+      # the reason as the pair daemon names it: the health check, else a link that is down (keepalived)
+      warn ha-hold "HA pair: this node is NOT ELIGIBLE for the shared address: $(ha_fault_reason)"
+    else clear ha-hold; fi
+  fi
+fi
+
+# ESET's own products on the appliance
+ea=$(edr_agent_state); ep=$(edr_protect_state)
+if [ "$ea" = none ] && [ "$ep" = none ]; then
+  clear edr-agent; clear edr-protect; clear edr-excl
+  if [ "${EDR_RECOMMEND:-yes}" = no ]; then clear edr-missing
+  else warn edr-missing "ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)" 1440; fi
+else
+  clear edr-missing
+  case "$ea" in running|none) clear edr-agent ;; *) warn edr-agent "ESET on this appliance: the ESET Management Agent is $ea" ;; esac
+  case "$ep" in running|none) clear edr-protect ;;
+    no-module) if edr_mok_pending; then warn edr-protect "ESET on this appliance: protection waits for its signing key (restart and confirm the key at the console)"; else warn edr-protect "ESET on this appliance: protection runs WITHOUT its real-time kernel module"; fi ;;
+    *) warn edr-protect "ESET on this appliance: protection is $ep" ;; esac
+  if [ "$(edr_exclusions_state)" = missing ]; then warn edr-excl "ESET on this appliance: the scanning does not exclude /var/log/eset, /var/lib/esetlog and /var/ossec (an event file can be quarantined before Wazuh reads it)"; else clear edr-excl; fi
+fi
+exit 0

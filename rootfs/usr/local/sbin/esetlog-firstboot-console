@@ -1,0 +1,31 @@
+#!/bin/sh
+# esetlog-firstboot-console - status line on the hypervisor console (tty1) while cloud-init installs the base packages
+# that stage prints nothing there: one line below the login prompt, rewritten every 3 s with the elapsed time and the
+# package manager's last message. Ends when esetlog-firstboot takes over (it stops this one), when the first start
+# has finished or failed, or after 30 minutes. Silent while somebody is logged in or logging in on tty1. Only package
+# manager messages are shown (a fixed list of line beginnings), never secrets.
+CON=/dev/tty1; [ -c "$CON" ] && [ -w "$CON" ] || exit 0
+OUT=/var/log/cloud-init-output.log; STATE=/etc/esetlog/state
+finished(){ [ -e "$STATE/firstboot.done" ] || [ -e "$STATE/firstboot.failed" ] || [ -e /var/log/esetlog/firstboot.log ]; }
+busy(){ who 2>/dev/null | awk '$2=="tty1"{f=1} END{exit !f}' || pgrep -t tty1 -x login >/dev/null 2>&1; }
+# the cursor sits in the login prompt: save it, write two lines below, restore it
+put(){ printf '\033[s\033[2B\r\033[K%s\033[u' "$1" > "$CON" 2>/dev/null; }
+pause(){ sleep "$1" & wait $!; }          # the stop signal ends a wait at once
+shown=""
+bye(){ if [ -n "$shown" ] && ! busy; then put ""; fi; exit 0; }      # clears the status line
+trap bye TERM INT
+# wait for the login prompt: the status line is placed relative to it
+i=0; until pgrep -t tty1 -x agetty >/dev/null 2>&1 || finished || [ "$i" -ge 180 ]; do i=$((i+1)); pause 1; done
+pause 2
+t0=$(date +%s)
+while ! finished; do
+  el=$(( $(date +%s) - t0 )); [ "$el" -lt 1800 ] || break
+  if ! busy; then
+    line=$(tail -n 20 "$OUT" 2>/dev/null | tr -d '\r' | tr -c '[:print:]\n' ' ' \
+      | grep -E '^(Get:|Hit:|Ign:|Fetched |Reading |Building |Selecting |Preparing to unpack |Unpacking |Setting up |Processing triggers |Created symlink )' \
+      | tail -n 1 | cut -c1-56)
+    if put "$(printf '  [first start %d:%02d] %s' $((el / 60)) $((el % 60)) "${line:-working}")"; then shown=1; fi
+  fi
+  pause 3
+done
+bye

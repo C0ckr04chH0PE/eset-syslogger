@@ -1,0 +1,11 @@
+[Unit]
+Description=eset-syslogger: status banner on the console login screen
+After=network-online.target nftables.service chrony.service
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/esetlog-banner
+
+[Install]
+WantedBy=multi-user.target

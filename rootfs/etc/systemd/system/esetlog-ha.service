@@ -1,0 +1,13 @@
+[Unit]
+Description=eset-syslogger: HA pair daemon (state of both nodes, settings and certificate in step, requests of the other node)
+After=network-online.target nftables.service esetlog-peer-sshd.service
+Wants=network-online.target
+ConditionPathExists=/etc/esetlog/ha
+
+[Service]
+ExecStart=/usr/local/sbin/esetlog-ha daemon
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
