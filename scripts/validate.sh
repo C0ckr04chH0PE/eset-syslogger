@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # validate.sh - offline checks of the repository, no VM needed (Linux or WSL)
-# Needs dash, bash, nft, rsyslogd with rsyslog-openssl, systemd-analyze and openssl; shellcheck and gpg are optional.
+# Needs dash, bash, nft, rsyslogd with rsyslog-openssl, systemd-analyze and openssl; shellcheck, gpg and python3
+# (scripts/check-rules.py) are optional.
 # scripts/build-in-docker.sh and installer/build-iso.sh run it in a container that has them all.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -9,7 +10,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 in_container(){ [[ -f /.dockerenv ]] || grep -qE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; }
 
 echo "== shell syntax"
-SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
+SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
 for f in "${SH_FILES[@]}"; do
   [[ -f "$f" ]] || { fail "not a file: $f (a pattern of the list matched nothing: is the source tree complete?)"; continue; }
   if head -1 "$f" | grep -q bash; then bash -n "$f" && ok "bash $f" || fail "$f"; else dash -n "$f" && ok "sh   $f" || fail "$f"; fi
@@ -170,7 +171,17 @@ got=$(dash -c '. rootfs/usr/local/lib/esetlog/edr.sh; edr_summary; EDR_RECOMMEND
 grep -q 'event_store_mb' rootfs/usr/local/sbin/esetlog-cleanup && ! grep -q 'du -sm "\$LOGD"' rootfs/usr/local/sbin/esetlog-cleanup rootfs/usr/local/sbin/esetlog-selfcheck \
   && ok "the size of the event store counts the event files only" || fail "the event store is still measured with du over /var/log/eset"
 
+echo "== Wazuh rules and pipeline"
+if command -v python3 >/dev/null; then python3 scripts/check-rules.py || rc=1; else echo "SKIP Wazuh rules (python3 not installed)"; fi
+
 echo "== pinned versions and keys"
+# the pinned inputs of an ISO build (a value from the environment would win: checked as the file has them)
+pins=$(env -i PATH="$PATH" bash -c '. installer/build.env; printf "%s|%s|%s|%s" "$DEBIAN_IMAGE_URL" "$DEBIAN_IMAGE_SHA512" "$DEBIAN_SNAPSHOT" "$BUILD_IMAGE"')
+IFS='|' read -r p_url p_sha p_snap p_img <<<"$pins"
+[[ "$p_url" =~ ^https://cloud\.debian\.org/images/cloud/trixie/[0-9]{8}-[0-9]+/debian-13-generic-amd64-[0-9]{8}-[0-9]+\.qcow2$ ]] && ok "build.env: a dated Debian image" || fail "build.env: DEBIAN_IMAGE_URL is not a dated build ($p_url)"
+[[ "$p_sha" =~ ^[0-9a-f]{128}$ ]] && ok "build.env: SHA-512 of the image" || fail "build.env: DEBIAN_IMAGE_SHA512 malformed"
+[[ "$p_snap" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && ok "build.env: snapshot $p_snap" || fail "build.env: DEBIAN_SNAPSHOT is not a snapshot time ($p_snap)"
+[[ "$p_img" =~ @sha256:[0-9a-f]{64}$ ]] && ok "build.env: build container by digest" || fail "build.env: BUILD_IMAGE is not pinned by digest ($p_img)"
 # shellcheck source=rootfs/usr/local/lib/esetlog/wazuh.env
 . rootfs/usr/local/lib/esetlog/wazuh.env
 [[ "$WAZUH_DEB_URL" == *"/wazuh-agent_${WAZUH_VERSION}_amd64.deb" ]] && ok "wazuh.env: package URL matches WAZUH_VERSION $WAZUH_VERSION" || fail "wazuh.env: WAZUH_DEB_URL does not match WAZUH_VERSION"

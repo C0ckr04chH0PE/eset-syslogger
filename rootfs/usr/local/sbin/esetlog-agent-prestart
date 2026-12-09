@@ -18,7 +18,8 @@
 #    are never rotated.
 # 3. A token tells the outage guard that the next agent processes read from the confirmed positions; processes
 #    without it (the manager can restart them without the service) make the guard restart the agent through the
-#    service, and so through this hook.
+#    service, and so through this hook. When the positions cannot be written, the start fails (no token) and
+#    systemd tries again (tests/agent-start/run.sh covers both).
 set -u
 RUND=/run/esetlog
 LOGD=/var/log/eset
@@ -155,7 +156,14 @@ if [ "$(wc -l < "$RUND/positions.plan")" -eq "$(wc -l < "$RUND/positions.files")
     say "$(wc -l < "$RUND/positions.cut") file(s) no longer as the previous reader left them ($(tr '\n' ' ' < "$RUND/positions.cut" | sed 's/ $//')): shorter, or with NUL bytes where lines were, as a power loss leaves a file whose last lines had not reached the disk; read on from the confirmed position or their end, not from their beginning"
   fi
 else
-  say "ERROR: the confirmed read positions could not be written to $FS: the reader starts with the positions it finds there"
+  # the positions found there are where the previous reader stopped reading, not what the manager confirmed: a
+  # reader started on them could skip events it had read but not delivered. The start fails instead, the notes on
+  # the previous agent process (an uncertain delivery among them) stay, no token is written, and systemd starts the
+  # agent again in 10 s (Restart=on-failure), which runs this hook again; the events wait in their files.
+  say "ERROR: the confirmed read positions could not be written to $FS: the agent does not start now (systemd tries again in 10 s); the events wait in $LOGD"
+  # a token left from an earlier start must not vouch for agent processes started some other way
+  rm -f "$ESETLOG_TOKEN" "$FS.new" "$RUND/positions.plan" "$RUND/positions.files" "$RUND/positions.cut" 2>/dev/null
+  exit 1
 fi
 rm -f "$FS.new" "$RUND/positions.plan" "$RUND/positions.files" "$RUND/positions.cut"
 # everything noted about the previous agent process is void: the new one starts from the confirmed positions

@@ -50,7 +50,9 @@ unstage(){ [ -s "$DIR/staged.version" ] || return 0; log "staged version $(cat "
 backup(){ # backup <work dir>: the files the upgrade replaces or adds, and a script that puts them back
   R="$DIR/rollback.new"; rm -rf "$R"; mkdir -p "$R"
   tar -tf "$1/payload.tar" | sed 's#^\./##; /\/$/d; /^$/d' > "$R/new.list" || return 1
-  { cat /usr/local/lib/esetlog/payload.list 2>/dev/null; cat "$R/new.list"; } | sort -u > "$R/all.list"
+  # the trusted keys never go back with a rollback: a key a later version no longer trusts (lost, or compromised)
+  # stays out (RELEASING.md, "Release keys"); a version only ever adds or removes keys through a signed package
+  { cat /usr/local/lib/esetlog/payload.list 2>/dev/null; cat "$R/new.list"; } | grep -vxF "${KEY#/}" | sort -u > "$R/all.list"
   : > "$R/keep.list"; : > "$R/added.list"
   while IFS= read -r f; do
     if [ -e "/$f" ] || [ -L "/$f" ]; then echo "$f" >> "$R/keep.list"; else echo "$f" >> "$R/added.list"; fi

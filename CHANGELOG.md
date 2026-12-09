@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.0.1 (2026-12-10)
+
+* Agent start: when the read positions the manager confirmed cannot be written for the new reader, the start
+  fails and systemd tries again every 10 seconds (`esetlog-agent-prestart`). Before, the reader started on the
+  positions it had saved itself, and could skip events it had read but not delivered, while the start counted as
+  one on the confirmed positions.
+* Upgrades: a rollback no longer puts back the trusted keys (`release-key.pgp`) of the previous version, so a key
+  a newer version removed stays removed. The installed version makes the copy for the rollback, so this holds for
+  upgrades from 1.0.1 on.
+* README and docs/DESIGN.md state the delivery guarantee with its conditions: at least once, as long as the manager
+  answers a keepalive within five seconds and the two other assumptions listed there hold; a confirmation means
+  the manager's receipt, not the indexer's.
+* Checks on GitHub Actions (`.github/workflows/checks.yml`, in Debian 13): `scripts/validate.sh` with the new
+  `scripts/check-rules.py` (the rules parse, every id once and within 100500-100999, every `if_sid`,
+  `if_matched_sid`, `if_group` and `if_matched_group` resolves, correlations have a timeframe, the pipeline is
+  JSON), and `tests/agent-start/run.sh`: the start hook, unchanged, against prepared files (confirmed positions,
+  NUL bytes and a shorter log after a power loss, a rotated log, a first start, a failed write), each case with the
+  invariant that no read position lies past the confirmed one.
+* Pinned build inputs (`installer/build.env`, RELEASING.md): a dated Debian cloud image with its SHA-512, a
+  snapshot.debian.org time for the build tools and the live system, the build container by digest.
+  `SOURCE_DATE_EPOCH` (default: the snapshot time) dates the archives, the files of the medium and BUILD-INFO; the
+  live system keeps no package indices and no binary caches of APT. Built twice from the same tree, 1.0.1 gave the
+  same ISO, package list and upgrade package bit for bit. `eset-syslogger-installer-<version>.packages` lists the
+  packages of the live system and is part of the release.
+
 ## 1.0.0 (2026-12-09)
 
 Initial release.

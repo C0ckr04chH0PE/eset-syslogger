@@ -14,8 +14,11 @@ manager.
 
 The Wazuh agent gets no acknowledgement for single events. The appliance works out what the manager has received
 from the manager's answers to the agent's keepalives, and after anything that may have lost events (a lost
-connection, a restart, a power loss) it sends again from that point. An event can therefore arrive twice, but it
-is not lost between the appliance and the manager. On the manager side an optional ingest pipeline keeps one
+connection, a restart, a power loss) it sends again from that point. Delivery is therefore at least once: an event
+can arrive twice, and none is lost between the appliance and the manager as long as the assumptions in
+[docs/DESIGN.md](docs/DESIGN.md#delivery-to-the-manager) hold (among them, the manager answers a keepalive within five
+seconds). A confirmation means that the manager has received an event, not that the indexer has stored it. On the
+manager side an optional ingest pipeline keeps one
 document per event in the indexer, and the rules do not mail a copy that reaches the manager within 15 minutes of
 the first.
 
@@ -145,7 +148,8 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | `wazuh/` | manager rules, the optional indexer pipeline and their guide |
 | `deploy/` | Hyper-V and Proxmox helpers, notes for other hypervisors |
 | `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`) |
-| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance |
+| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the read positions of the agent's start (`tests/agent-start/`) |
+| `.github/workflows/` | the checks GitHub Actions runs on every push: `scripts/validate.sh` with the Wazuh rules, `tests/agent-start/` |
 | `docs/` | the documentation listed above |
 
 ## License

@@ -1,0 +1,33 @@
+# Checks of every push and pull request, in Debian 13 like the appliance: the offline validation (scripts/validate.sh,
+# with the Wazuh rules of scripts/check-rules.py) and the read positions the start hook of the agent gives a new
+# reader (tests/agent-start/run.sh). No secrets; the token can only read.
+name: checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      # validate.sh parses the firewall rules with nft -c and gives keepalived dummy interfaces
+      options: --cap-add=NET_ADMIN
+    steps:
+      - name: tools
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends git ca-certificates \
+            dash nftables rsyslog rsyslog-openssl systemd openssl shellcheck gnupg keepalived openssh-server \
+            iproute2 python3 jq procps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: scripts/validate.sh
+        run: bash scripts/validate.sh
+      - name: tests/agent-start/run.sh
+        run: bash tests/agent-start/run.sh

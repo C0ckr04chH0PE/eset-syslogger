@@ -9,6 +9,9 @@
 #
 # Runs scripts/validate.sh first. Needs a Debian/Ubuntu host with live-build, or Docker: the script then runs itself
 # in a privileged debian:trixie container (live-build needs chroot and mounts).
+# The inputs are pinned in installer/build.env (a dated Debian image with its SHA-512, a snapshot.debian.org time
+# for the build tools and the live system, the container by digest), and SOURCE_DATE_EPOCH (default: the snapshot
+# time) dates every file the build writes; out/eset-syslogger-installer-<version>.packages lists the live system.
 # The ISO holds a minimal live system with the wizard (no network services, firewall drops everything), the
 # unmodified Debian cloud image as the appliance disk and the payload (rootfs/): everything the installation needs,
 # so the installer never touches the network.
@@ -27,20 +30,35 @@ cd "$(dirname "$0")/.."
 # ESETLOG_VERSION overrides VERSION (a test build of a later version, for trying an upgrade)
 VERSION="${ESETLOG_VERSION:-$(cat VERSION)}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+~-][0-9A-Za-z.]+)?$ ]] || { echo "invalid version: $VERSION"; exit 1; }
-IMG_URL="${DEBIAN_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2}"
+# shellcheck source=installer/build.env
+. installer/build.env
+[[ "$DEBIAN_SNAPSHOT" == none || "$DEBIAN_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "invalid DEBIAN_SNAPSHOT: $DEBIAN_SNAPSHOT (YYYYMMDDTHHMMSSZ or none)"; exit 1; }
+# one date for every timestamp the build writes (files of the archives and of the medium, BUILD-INFO): the snapshot's
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  if [[ "$DEBIAN_SNAPSHOT" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]]; then
+    SOURCE_DATE_EPOCH=$(date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}" +%s)
+  else SOURCE_DATE_EPOCH=$(date -u +%s); fi
+fi
+export DEBIAN_IMAGE_URL DEBIAN_IMAGE_SHA512 DEBIAN_SNAPSHOT BUILD_IMAGE SOURCE_DATE_EPOCH
+IMG_URL="$DEBIAN_IMAGE_URL"
 IMG="$(basename "$IMG_URL")"
 if ! command -v lb >/dev/null; then
   command -v docker >/dev/null || { echo "live-build (lb) not found and no docker available"; exit 1; }
-  echo "== running inside a privileged debian:trixie container (live-build needs chroot and mounts)"
+  echo "== running inside a privileged container, $BUILD_IMAGE (live-build needs chroot and mounts)"
   export MSYS_NO_PATHCONV=1                                   # Git Bash on Windows must not rewrite the container paths
   host_pwd="$(pwd -W 2>/dev/null || pwd)"                     # Windows path for Docker Desktop, else as is
   extra=()
   if [[ -n "$ANSWERS" ]]; then a="$ANSWERS"; command -v cygpath >/dev/null && a="$(cygpath -w "$ANSWERS")"; extra=(--mount "type=bind,src=$a,dst=/answers.env,readonly"); fi
-  exec docker run --rm --privileged -v "$host_pwd:/work" -w /work -e DEBIAN_IMAGE_URL -e DEBIAN_IMAGE_SHA512 -e ESETLOG_VERSION -e UPDATE_MIN_FROM -e UPDATE_ONLY -e ESETLOG_TEST_BUILD ${extra[@]+"${extra[@]}"} debian:trixie bash -c '
+  exec docker run --rm --privileged -v "$host_pwd:/work" -w /work -e DEBIAN_IMAGE_URL -e DEBIAN_IMAGE_SHA512 -e DEBIAN_SNAPSHOT -e BUILD_IMAGE -e SOURCE_DATE_EPOCH -e ESETLOG_VERSION -e UPDATE_MIN_FROM -e UPDATE_ONLY -e ESETLOG_TEST_BUILD ${extra[@]+"${extra[@]}"} "$BUILD_IMAGE" bash -c '
     set -e
     export DEBIAN_FRONTEND=noninteractive
+    # the build tools from the pinned snapshot (its Release files are past their Valid-Until date by design)
+    if [ "$DEBIAN_SNAPSHOT" != none ]; then
+      printf "Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s/\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\nTypes: deb\nURIs: http://snapshot.debian.org/archive/debian-security/%s/\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n" "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list.d/debian.sources
+      echo "Acquire::Check-Valid-Until \"false\";" > /etc/apt/apt.conf.d/80snapshot
+    fi
     apt-get update -q >/dev/null
-    apt-get install -y -q --no-install-recommends live-build xorriso curl ca-certificates qemu-utils dash nftables rsyslog rsyslog-openssl systemd shellcheck gnupg xz-utils >/dev/null
+    apt-get install -y -q --no-install-recommends live-build xorriso curl ca-certificates qemu-utils dash nftables rsyslog rsyslog-openssl systemd shellcheck gnupg xz-utils python3 >/dev/null
     bash scripts/validate.sh || { echo "validation failed: fix the findings above before building the ISO"; exit 1; }
     args=(); [ -f /answers.env ] && args=(--answers /answers.env)
     ESETLOG_VALIDATED=1 exec bash ./installer/build-iso.sh "${args[@]}"'
@@ -95,13 +113,15 @@ FBC=etc/systemd/system/multi-user.target.wants/esetlog-firstboot-console.service
 find "$STAGE" -type d -exec chmod 0755 {} +; find "$STAGE" -type f -exec chmod 0644 {} +
 chmod 0755 "$STAGE"/usr/local/sbin/*; chmod 0600 "$STAGE/etc/esetlog/nftables.nft.tpl"; chmod 0700 "$STAGE/etc/esetlog"
 chmod 0440 "$STAGE"/etc/sudoers.d/*; chmod 0755 "$STAGE"/etc/update-motd.d/*; chmod 0640 "$STAGE"/etc/audit/rules.d/*
-tar -C "$STAGE" --owner=0 --group=0 --numeric-owner -cf work/iso/rootfs.tar .
+# archives in name order with one date: the same tree gives the same bytes
+TAR=(--owner=0 --group=0 --numeric-owner --sort=name --mtime="@$SOURCE_DATE_EPOCH")
+tar -C "$STAGE" "${TAR[@]}" -cf work/iso/rootfs.tar .
 # the same payload as an upgrade package for installed appliances (unsigned: installer/sign-update.sh signs it)
 UPD="$(mktemp -d)"
-tar -C "$STAGE" --owner=0 --group=0 --numeric-owner --exclude="./$FBC" -cf "$UPD/payload.tar" .
-printf 'version=%s\nmin_from=%s\nbuilt=%s\n' "$VERSION" "${UPDATE_MIN_FROM:-1.0.0}" "$(date -u +%FT%TZ)" > "$UPD/meta"
+tar -C "$STAGE" "${TAR[@]}" --exclude="./$FBC" -cf "$UPD/payload.tar" .
+printf 'version=%s\nmin_from=%s\nbuilt=%s\n' "$VERSION" "${UPDATE_MIN_FROM:-1.0.0}" "$(date -u -d "@$SOURCE_DATE_EPOCH" +%FT%TZ)" > "$UPD/meta"
 install -m 0755 installer/update-apply.sh "$UPD/apply.sh"
-tar -C "$UPD" --owner=0 --group=0 --numeric-owner -cJf "out/eset-syslogger-update-$VERSION.tar.xz" meta payload.tar apply.sh
+tar -C "$UPD" "${TAR[@]}" -cJf "out/eset-syslogger-update-$VERSION.tar.xz" meta payload.tar apply.sh
 rm -rf "$UPD"
 if [[ -n "$UPDATE_ONLY" ]]; then
   ( cd out && sha256sum "eset-syslogger-update-$VERSION.tar.xz" > "eset-syslogger-update-$VERSION.tar.xz.sha256" )
@@ -112,7 +132,15 @@ echo "== [3/5] live-build configuration"
 # live-build must run on a native Linux filesystem (debootstrap fails on bind-mounted Windows/macOS volumes)
 REPO="$PWD"; LB="$(mktemp -d /var/tmp/eset-lb.XXXXXX)"; cd "$LB"
 BOOTAPPEND="boot=live components nonetworking quiet loglevel=3 systemd.show_status=false ipv6.disable=1 init_on_alloc=1 init_on_free=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on vsyscall=none console=ttyS0,115200 console=tty1"
-lb config --distribution trixie --archive-areas main --debian-installer none --apt-recommends false \
+# the live system from the pinned snapshot; its own sources.list keeps the normal mirrors (it never uses them)
+LBM=()
+if [[ "$DEBIAN_SNAPSHOT" != none ]]; then
+  LBM=(--mirror-bootstrap "http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT/"
+       --mirror-chroot "http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT/"
+       --mirror-chroot-security "http://snapshot.debian.org/archive/debian-security/$DEBIAN_SNAPSHOT/"
+       --apt-options "--yes -o Acquire::Check-Valid-Until=false")
+fi
+lb config --distribution trixie --archive-areas main --debian-installer none --apt-recommends false --apt-indices false ${LBM[@]+"${LBM[@]}"} \
   --binary-images iso-hybrid --bootloaders "grub-pc,grub-efi" --uefi-secure-boot enable \
   --iso-volume "ESETSYSLOGGER" --iso-application "eset-syslogger installer $VERSION" --iso-publisher "eset-syslogger" \
   --memtest none --firmware-chroot false --firmware-binary false --cache-packages true \
@@ -216,6 +244,9 @@ systemctl disable getty@tty1.service || true
 systemctl mask ssh.service systemd-networkd.service systemd-networkd.socket systemd-resolved.service NetworkManager.service networking.service ifup@.service dhcpcd.service serial-getty@ttyS0.service 2>/dev/null || true
 usermod -L root
 echo "eset-syslogger installer" > /etc/issue
+# no binary caches of APT: they differ from build to build, and the live system never uses APT
+printf 'Dir::Cache::pkgcache "";\nDir::Cache::srcpkgcache "";\n' > /etc/apt/apt.conf.d/90esetlog-no-binary-cache
+rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
 HOOK
 chmod 0755 config/hooks/normal/9000-esetlog.hook.chroot
 mkdir -p config/includes.chroot/etc/live/config.conf.d
@@ -231,20 +262,27 @@ echo "$WAZUH_VERSION" > config/includes.binary/appliance/WAZUH_VERSION
 cp "$REPO/$DEB" config/includes.binary/appliance/wazuh-agent.deb
 cat > config/includes.binary/appliance/BUILD-INFO <<INFO
 eset-syslogger installer $VERSION
-built:         $(date -u +%Y-%m-%dT%H:%M:%SZ)
+source date:   $(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 base image:    $IMG
 image sha512:  $IMG_SHA512
+packages:      $( [[ "$DEBIAN_SNAPSHOT" == none ]] && echo "deb.debian.org at build time" || echo "snapshot.debian.org $DEBIAN_SNAPSHOT")
+container:     $BUILD_IMAGE
 wazuh agent:   $WAZUH_VERSION
 INFO
 ( cd config/includes.binary/appliance && sha256sum appliance.qcow2 rootfs.tar VERSION WAZUH_VERSION wazuh-agent.deb BUILD-INFO > SHA256SUMS )
 [[ -n "$ANSWERS" ]] && cp "$ANSWERS" config/includes.binary/answers.env
+# the files put on the medium and into the live system carry the source date, not the time of the copy
+find config/includes.binary config/includes.chroot -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
 echo "== [4/5] live-build (downloads the live packages; several minutes)"
 lb build > build.log 2>&1 || { tail -30 build.log; echo "live-build failed (full log: $LB/build.log)"; exit 1; }
 ISO=$(ls -1 live-image-amd64.hybrid.iso 2>/dev/null || ls -1 ./*.iso 2>/dev/null | head -1)
 [[ -n "$ISO" && -f "$ISO" ]] || { tail -30 build.log; echo "live-build did not produce an ISO (see $LB/build.log)"; exit 1; }
 cd "$REPO"
-OUT="out/eset-syslogger-installer-$VERSION${ANSWERS:+-unattended}.iso"; mv "$LB/$ISO" "$OUT"; rm -rf --one-file-system "$LB"
+OUT="out/eset-syslogger-installer-$VERSION${ANSWERS:+-unattended}.iso"; mv "$LB/$ISO" "$OUT"
+# the packages of the live system and their versions, for comparing two builds
+[[ ! -f "$LB/live-image-amd64.packages" ]] || cp "$LB/live-image-amd64.packages" "${OUT%.iso}.packages"
+rm -rf --one-file-system "$LB"
 echo "== [5/5] done: $OUT ($(du -h "$OUT" | cut -f1))"
 ( cd out && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" )
 cat "out/$(basename "$OUT").sha256"

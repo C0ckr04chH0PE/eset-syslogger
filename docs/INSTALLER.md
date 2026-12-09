@@ -40,8 +40,8 @@ Without live-build on the host the script runs itself in a privileged `debian:tr
 in `rootfs/usr/local/lib/esetlog/wazuh.env`, packs `rootfs/` into the appliance payload (and stops when the copy
 does not match a second listing of the directory: a folder shared into a container can list a directory
 incompletely while its files change, so leave the source tree alone while a build runs), writes
-`appliance/SHA256SUMS` and `appliance/BUILD-INFO` (version, build time, base image and its SHA-512, agent
-version) on the medium (checked by the wizard before anything is written to disk) and builds a BIOS+UEFI hybrid
+`appliance/SHA256SUMS` and `appliance/BUILD-INFO` (version, source date, base image and its SHA-512, package
+snapshot, build container, agent version; the pins are in `installer/build.env`, RELEASING.md) on the medium (checked by the wizard before anything is written to disk) and builds a BIOS+UEFI hybrid
 ISO with signed shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the ISO together with
 its `.sha256` file.
 

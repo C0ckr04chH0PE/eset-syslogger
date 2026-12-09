@@ -220,6 +220,10 @@ keeps its version and the package is dropped.
 Kept: `/etc/esetlog/config`, certificates and keys, the event files, the Wazuh agent's key and read positions, the
 pair's state. Written again from the configuration: the firewall, the agent configuration, the pair's files.
 
+A rollback puts back the code and the configuration of the previous version, but not the release keys the
+appliance trusts (`/usr/local/lib/esetlog/release-key.pgp`): a key that the newer version removed stays removed. The
+copy aside is made by the installed version, so this holds for upgrades from version 1.0.1 on.
+
 | Command | What it does |
 |---|---|
 | `esetlog upgrade <file>` | check, keep and install a package (a pair: node by node) |

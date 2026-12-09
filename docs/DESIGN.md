@@ -85,8 +85,14 @@ happened that a checkpoint cannot vouch for: the connection to the manager was r
 message it dropped (a full queue or buffer, a refused socket, a failed send), the agent's processes were
 restarted without the service (the manager can do that: an active response, a changed group configuration), a
 process of the agent is missing, or a paused reader would continue with an event file it has never seen. The
-result is delivery at least once: an event may arrive twice, it is not lost between the appliance and the
-manager.
+result is delivery at least once: an event may arrive twice, and it is not lost between the appliance and the
+manager as long as three assumptions hold: the manager answers a keepalive within five seconds (a later answer
+could confirm a checkpoint too early), the lines read up to a candidate's positions reach the send buffer within
+the four seconds of step 2, and the agent logs every message it drops. A confirmation means that the manager has
+received the events; storing them in the indexer is the manager's side (the optional pipeline of `wazuh/` keeps one
+document per event). When the confirmed positions cannot be given to a new reader, the agent does not start
+(`esetlog-agent-prestart` fails and systemd tries again in 10 seconds): a reader started on its own positions could
+skip what was read but not confirmed.
 
 Four things keep the repeated part small:
 

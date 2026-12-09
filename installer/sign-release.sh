@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # sign-release.sh - signs the checksums of a release with an OpenPGP release key (which may sit on a smartcard)
 #   installer/sign-release.sh <key id or fingerprint> [version]
-# Writes out/SHA256SUMS (the ISO, the signed upgrade package when there is one, the files for the Wazuh manager)
-# and its detached signature out/SHA256SUMS.asc, and verifies it against rootfs/usr/local/lib/esetlog/release-key.pgp.
+# Writes out/SHA256SUMS (the ISO with the package list of its live system, the signed upgrade package when there is
+# one, the files for the Wazuh manager) and its detached signature out/SHA256SUMS.asc, and verifies it against
+# rootfs/usr/local/lib/esetlog/release-key.pgp.
 # GPG names the gpg program (default gpg), for example Gpg4win's from Git Bash on Windows.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,6 +13,7 @@ GPG="${GPG:-gpg}"
 ISO="out/eset-syslogger-installer-$VERSION.iso"
 [[ -f "$ISO" ]] || { echo "no $ISO (build it first: installer/build-iso.sh)"; exit 1; }
 FILES=("$ISO")
+[[ ! -f "out/eset-syslogger-installer-$VERSION.packages" ]] || FILES+=("out/eset-syslogger-installer-$VERSION.packages")
 [[ ! -f "out/eset-syslogger-update-$VERSION.pgp" ]] || FILES+=("out/eset-syslogger-update-$VERSION.pgp")
 FILES+=(wazuh/eset-syslogger-rules.xml wazuh/eset-syslogger-dedup.sh wazuh/eset-syslogger-dedup-pipeline.json)
 # one line per file, under the name it has on the releases page
