@@ -9,7 +9,8 @@ What you need:
   [Wazuh documentation](https://documentation.wazuh.com/current/installation-guide/) describes;
 * two VMs, each with two network interfaces (WAN or DMZ towards ESET, LAN towards Wazuh): 1 vCPU, 1 GB of memory and a
   15 GB disk, or 2 vCPU, 4 GB and 20 GB with ESET's products on the appliance ([EDR.md](EDR.md));
-* the installer ISO;
+* the installer ISO from the [releases page](https://github.com/C0ckr04chH0PE/eset-syslogger/releases/latest),
+  checked as the [README](../README.md#verifying-a-download) describes;
 * one more address on the WAN side for the shared address of the pair, and on the
   edge a forward of TCP 6514 to it ([HA.md](HA.md));
 * in ESET PROTECT, the right to change the Syslog Forwarder settings.

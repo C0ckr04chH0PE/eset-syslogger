@@ -21,7 +21,11 @@ the first.
 
 ## Getting started
 
-1. Download the installer ISO with `SHA256SUMS` and `SHA256SUMS.asc` from the releases page and verify it
+Step by step with screenshots: [one Wazuh manager, one appliance](docs/INSTALL-SINGLE.md), or
+[a Wazuh cluster of two nodes, an HA pair of two appliances](docs/INSTALL-HA.md). In short:
+
+1. Download the installer ISO with `SHA256SUMS` and `SHA256SUMS.asc` from the
+   [releases page](https://github.com/C0ckr04chH0PE/eset-syslogger/releases/latest) and verify it
    ([Verifying a download](#verifying-a-download)), or build it with `./installer/build-iso.sh` (needs Docker or a
    Debian host with live-build).
 2. Create a virtual machine: UEFI or BIOS, 1 vCPU, 1 GB RAM, a 15 GB disk and two network adapters, one for the
@@ -36,16 +40,14 @@ the first.
    rules from `wazuh/`. The appliance's agent enrolls by itself once the manager answers.
    [wazuh/README.md](wazuh/README.md) explains it, also for a cluster.
 5. In the ESET consoles, point the syslog export at the appliance: port 6514, JSON, the root CA that
-   `esetlog show-ca` prints. [docs/ESET.md](docs/ESET.md) lists the settings for both products.
+   `esetlog show-ca` prints (ESET Cloud Office Security: the chain that `esetlog show-chain` prints).
+   [docs/ESET.md](docs/ESET.md) lists the settings for both products.
 6. Log in on the console as the administrator and run `esetlog doctor` and `esetlog status`. When the first events
    have arrived, pin your ESET tenant with `esetlog set-tenant` (ESET's source addresses are shared by all tenants
    of a region) and keep a copy of the encrypted CA key (`esetlog cert-export-ca`).
 
 <details>
-<summary>Step by step with screenshots</summary>
-
-* [One Wazuh manager, one appliance](docs/INSTALL-SINGLE.md)
-* [A Wazuh cluster of two nodes, an HA pair of two appliances](docs/INSTALL-HA.md)
+<summary>What the installer looks like</summary>
 
 ![summary of the installer](docs/img/install/single/041-summary.png)
 </details>
@@ -63,8 +65,11 @@ C0ckr04ch with one of the two keys that the appliances also trust for upgrade pa
 | A | `77CA FE86 C8E2 B425 E90E  30A0 6C35 2EDF D7DE 9065` |
 | B | `4650 757F 4A19 E876 72DD  1AB6 A3EC 3081 311F DCAF` |
 
+Both keys are in [release-key.pgp](rootfs/usr/local/lib/esetlog/release-key.pgp) of this repository. With that
+file next to the downloaded ones:
+
 ```
-gpg --import rootfs/usr/local/lib/esetlog/release-key.pgp
+gpg --import release-key.pgp
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 ```
