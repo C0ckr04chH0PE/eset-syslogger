@@ -59,13 +59,15 @@ the same inputs and an input that changed stops the build instead of slipping in
 | `DEBIAN_IMAGE_URL`, `DEBIAN_IMAGE_SHA512` | the Debian cloud image that becomes the appliance disk: a dated build and its checksum |
 | `DEBIAN_SNAPSHOT` | the time on snapshot.debian.org whose packages the build tools and the live system come from |
 | `BUILD_IMAGE` | the container the build runs in, by digest |
+| `WAZUH_AGENT_VERSION` | the Wazuh agent on the medium: `latest` (the published ISOs: the newest Wazuh 4 agent of the repository when the build runs) or a version; the build names the version it took in `BUILD-INFO` and its last line, and the release notes name it |
 
 `SOURCE_DATE_EPOCH` (default: the snapshot time) dates every file the build writes into its archives and onto the
 medium. With these pins, two builds of the same tree give the same ISO, package list and upgrade package, bit for
-bit (checked for 1.0.1 by building it twice): a release can be built again from its tag and compared with its
-`SHA256SUMS`. The packages the appliance installs at its first start come from the mirror chosen in the wizard, at
-that time: they are current security updates, not part of the build. A value set in the environment wins over the
-file; `DEBIAN_SNAPSHOT=none` builds from the current packages of deb.debian.org.
+bit (checked for 1.0.1 and 1.1.0 by building them twice): a release can be built again from its tag, with
+`WAZUH_AGENT_VERSION` set to the agent version its release notes name, and compared with its `SHA256SUMS`. The
+packages the appliance installs at its first start come from the mirror chosen in the wizard, at that time: they are
+current security updates, not part of the build. A value set in the environment wins over the file;
+`DEBIAN_SNAPSHOT=none` builds from the current packages of deb.debian.org.
 
 To move the pins on for a release: the newest dated directory under `https://cloud.debian.org/images/cloud/trixie/`
 with the `SHA512SUMS` line of `debian-13-generic-amd64-<date>.qcow2`, a snapshot time that lies in the past,

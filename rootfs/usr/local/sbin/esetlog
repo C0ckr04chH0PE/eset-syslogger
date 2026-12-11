@@ -23,7 +23,11 @@ VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
 # shellcheck source=/dev/null
 [ -f "$LIB/delivery.sh" ] && . "$LIB/delivery.sh"
 # shellcheck source=/dev/null
+[ -f "$LIB/guard.sh" ] && . "$LIB/guard.sh"
+# shellcheck source=/dev/null
 [ -f "$LIB/nodes.sh" ] && . "$LIB/nodes.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/agentconf.sh" ] && . "$LIB/agentconf.sh"
 # shellcheck source=/dev/null
 [ -f "$LIB/ha.sh" ] && . "$LIB/ha.sh"
 # shellcheck source=/dev/null
@@ -195,6 +199,7 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
       HA_VIP) re "$_sx" '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$' && node_on_lan "${_sx%/*}" "$WAN_ADDR" || _sok=no ;;
       HA_PREFER) re "$_sx" '^(a|b)?$' || _sok=no ;;
       EDR_RECOMMEND) re "$_sx" '^(yes|no)?$' || _sok=no ;;
+      DELIVERY_GUARD) re "$_sx" '^(auto|off)?$' || _sok=no ;;
       TIMEZONE) valid_tz "$_sx" || _sok=no ;;
       DNS_SERVERS) valid_ip_list "$_sx" 1 2 || _sok=no ;;
       NTP_SERVERS) valid_ip_list "$_sx" 0 2 || _sok=no ;;
@@ -236,7 +241,7 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
     sed -i "/<manager_address>[^<]*<\/manager_address>/d; s|<groups>[^<]*</groups>|<groups>$WAZUH_AGENT_GROUP</groups>|" /var/ossec/etc/ossec.conf || undo "/var/ossec/etc/ossec.conf could not be updated"
     lan_routes || true; _agent=yes ;; esac
   if [ -n "$_authd" ] && [ "$_authd" != "$(head -n 1 /var/ossec/etc/authd.pass 2>/dev/null)" ]; then
-    printf '%s\n' "$_authd" > /var/ossec/etc/authd.pass.new && chown root:wazuh /var/ossec/etc/authd.pass.new && chmod 0640 /var/ossec/etc/authd.pass.new &&
+    printf '%s' "$_authd" > /var/ossec/etc/authd.pass.new && chown "root:$(agent_group)" /var/ossec/etc/authd.pass.new && chmod 0640 /var/ossec/etc/authd.pass.new &&
       mv /var/ossec/etc/authd.pass.new /var/ossec/etc/authd.pass && _changed="$_changed enrollment-password" && _agent=yes
   fi
   if [ "$_have_taught" = yes ] && ! cmp -s "$_taught" "$TAUGHT" 2>/dev/null; then
@@ -245,6 +250,7 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
     fi
   fi
   case " $_changed " in *" UPDATE_HOUR "*) update_timer || true ;; esac
+  case " $_changed " in *" DELIVERY_GUARD "*) delivery_guard_apply "$DELIVERY_GUARD" >/dev/null ;; esac
   case " $_changed " in *" HA_VIP "*) systemctl reload keepalived 2>/dev/null || systemctl restart keepalived ;; esac
   case " $_changed " in *" DNS_SERVERS "*) apply_dns || echo "note: the DNS resolvers could not be applied (esetlog doctor)" ;; esac
   case " $_changed " in *" NTP_SERVERS "*) apply_ntp || echo "note: the time servers could not be applied (esetlog doctor)" ;; esac
@@ -276,8 +282,15 @@ ha_apply_identity(){ # ha_apply_identity <dir with server.crt server.key ca.pem>
   ha_log "certificate taken over from the other node: $(openssl x509 -in $TLS/server.crt -noout -subject -enddate 2>/dev/null | tr '\n' ' ')"
   echo "OK certificate installed, the receiver presents it"
 }
+delivery_guard_apply(){ # delivery_guard_apply auto|off: the guard follows the setting at its next look (no restart)
+  if [ "$1" = off ]; then
+    logger -t esetlog-watchdog "WARNING: delivery guard OFF: set off by the administrator. The guard only feeds the agent from now on, it neither holds the events back nor feeds again: what the agent holds when a connection breaks, a process ends or a queue overflows is lost"
+  else
+    logger -t esetlog-watchdog "delivery guard on (set by the administrator): the events are held back while the manager does not answer and fed again from the confirmed positions after a failure"
+  fi
+}
 case "${1:-help}" in
-  set-region|set-ecos-region|set-sources|set-test-sources|set-tenant|set-retention|set-wazuh|set-enroll-password|set-task-type|del-task-type|set-update-hour|edr-recommend|set-dns|set-ntp|set-timezone|ssh-enable|ssh-keys-only|ssh-disable)
+  set-region|set-ecos-region|set-sources|set-test-sources|set-tenant|set-retention|set-wazuh|set-enroll-password|set-task-type|del-task-type|set-update-hour|edr-recommend|set-dns|set-ntp|set-timezone|ssh-enable|ssh-keys-only|ssh-disable|set-delivery-guard)
     trap 'ha_after_change' EXIT
     # bump the version of the shared settings before the change: otherwise the pair's daemon could see the change
     # first and take it for one made by hand
@@ -296,14 +309,28 @@ case "${1:-help}" in
         ssh:inactive:disabled|ssh:inactive:masked) st="off (administrative SSH is not enabled: esetlog ssh-enable)" ;;
       esac
       printf '%-26s %s\n' "$s" "$st"; done
-    c "-- Wazuh agent"; grep -E "^(status|last_keepalive|last_ack|msg_count|msg_sent|msg_buffer)=" /var/ossec/var/run/wazuh-agentd.state 2>/dev/null || echo "no state file yet (agent not connected)"
+    c "-- Wazuh agent"; guard_version_note
+    grep -E "^(status|last_keepalive|last_ack|msg_count|msg_sent|msg_buffer)=" "$(agent_state_file)" 2>/dev/null || echo "no state file yet (agent not connected)"
     act=$(agent_active_node 2>/dev/null); echo "server nodes, in the configured order: ${WAZUH_MANAGER:-?}${LAN_GW:+ (LAN-side gateway $LAN_GW)}"
     ord=$(agent_conf_nodes); [ -z "$ord" ] || [ "$ord" = "${WAZUH_MANAGER:-}" ] || echo "order since the last start of the agent (the nodes that answered then go first): $ord"
     echo "connected to: ${act:-no node}"
+    c "-- delivery of the ESET events (docs/OPERATIONS.md, \"Delivery to the manager\")"
     pause_note
-    dt=$(delivered_time); da=$(delivered_age)
-    if [ -n "$dt" ]; then echo "confirmed by the manager: everything read up to $dt (confirmed ${da:-?} s ago); after a restart or a lost connection reading continues from there"
+    if [ "$(guard_mode)" = off ]; then
+      c "delivery guard: OFF (set by the administrator)"
+      echo "  the guard only feeds the agent: what it holds when a connection breaks, a process ends or a queue overflows is lost (esetlog set-delivery-guard auto)"
+    else
+      echo "delivery guard: on; it goes by $(guard_views_note)"
+    fi
+    feed_dose; ff=$(feed_current); feed_reader || true
+    if [ -n "$FR_pid" ]; then rd="read by the agent (process $FR_pid)"; else rd="not opened by the agent yet"; fi
+    # shellcheck disable=SC2154  # D_bytes and D_lines come from feed_dose (delivery.sh)
+    echo "feed file: ${ff:-none yet} ($D_bytes bytes, $D_lines events fed into it; $rd)"
+    u=$(unfed); [ "${u%% *}" = 0 ] && echo "not fed yet: nothing" || echo "not fed yet: ${u%% *} bytes in ${u##* } event file(s)"
+    dt=$(delivered_time); da=$(delivered_age); u=$(unconfirmed)
+    if [ -n "$dt" ]; then echo "confirmed by the manager: what was fed up to $dt (${da:-?} s ago); not confirmed yet: ${u%% *} bytes in ${u##* } event file(s), fed again after a failure"
     else echo "confirmed by the manager: nothing yet (the first confirmation follows within a minute of the agent's connection)"; fi
+    nt=$(guard_agent_note); [ -z "$nt" ] || echo "note: $nt"
     if [ -n "${HA_MODE:-}" ]; then c "-- HA pair (esetlog ha status)"; /usr/local/sbin/esetlog-ha status 2>/dev/null | head -n 9; fi
     c "-- ESET on this appliance (esetlog edr-status)"; edr_status_lines 2>/dev/null || echo "unknown"
     c "-- TLS certificate"; openssl x509 -in $TLS/server.crt -noout -subject -enddate -ext subjectAltName 2>/dev/null
@@ -349,8 +376,8 @@ case "${1:-help}" in
   fw)        nft list ruleset ;;
   fw-reload) reload_fw && c "firewall reloaded" ;;
   fw-log)    tail -n "${2:-50}" $META/firewall.log 2>/dev/null ;;
-  tail)      # the file in use: the pinned one while no reader follows the hourly files, else the current UTC hour's
-             f=$(pinned_file 2>/dev/null); [ -n "$f" ] || f="$LOGD/eset-$(date -u +%Y%m%d-%H).json"; c "following $f"; tail -f "$f" ;;
+  tail)      # the file the receiver writes now: the current UTC hour's
+             f="$LOGD/eset-$(date -u +%Y%m%d-%H).json"; c "following $f"; tail -f "$f" ;;
   nonjson)   tail -n "${2:-20}" $META/eset-nonjson.log 2>/dev/null ;;
   rejected)  tail -n "${2:-20}" $META/eset-rejected.log 2>/dev/null ;;
   retention-now) /usr/local/sbin/esetlog-cleanup -v ;;
@@ -380,8 +407,9 @@ case "${1:-help}" in
     esac ;;
   selfcheck-now) /usr/local/sbin/esetlog-selfcheck; tail -n 5 $META/selfcheck.log 2>/dev/null || echo "no warnings" ;;
   wazuh-log)     tail -n "${2:-40}" /var/ossec/logs/ossec.log ;;
-  # the agent's start waits for the manager (esetlog-agent-prestart): every restart below is queued, not waited for
-  wazuh-restart) systemctl restart --no-block wazuh-agent && c "agent restart queued: the agent starts once the manager answers; esetlog status shows it" ;;
+  # the agent's stop waits up to 45 s for the manager's confirmation (esetlog-agent-prestop): every restart below is
+  # queued, not waited for
+  wazuh-restart) systemctl restart --no-block wazuh-agent && c "agent restart queued: its stop waits up to 45 s for the manager's confirmation of what was fed; esetlog status shows it" ;;
 
   # --- certificates -------------------------------------------------------------------------------
   cert-renew)
@@ -488,7 +516,7 @@ case "${1:-help}" in
     g=""; [ -z "${3:-}" ] || g="; s|<groups>[^<]*</groups>|<groups>$3</groups>|"
     sed -i "/<manager_address>[^<]*<\/manager_address>/d$g" /var/ossec/etc/ossec.conf || undo "/var/ossec/etc/ossec.conf could not be updated"
     rc=0; lan_routes || rc=1; systemctl restart --no-block wazuh-agent
-    c "Wazuh server node(s) set to: $nodes (a manager outside the previous cluster needs a new enrollment: remove the old agent there); the agent starts once a node answers; esetlog status shows it"; exit $rc ;;
+    c "Wazuh server node(s) set to: $nodes (a manager outside the previous cluster needs a new enrollment: remove the old agent there); the agent restarts now, and while no node answers the events wait on disk; esetlog status shows it"; exit $rc ;;
   set-lan-gw)
     g="${2:-}"
     if [ -n "$g" ]; then
@@ -504,22 +532,33 @@ case "${1:-help}" in
     setcfg WAZUH_AGENT_NAME "$n"
     sed -i "s|<agent_name>[^<]*</agent_name>|<agent_name>$n</agent_name>|; s|<label key=\"eset_collector\">[^<]*</label>|<label key=\"eset_collector\">$n</label>|" /var/ossec/etc/ossec.conf || undo "/var/ossec/etc/ossec.conf could not be updated"
     : > /var/ossec/etc/client.keys                                   # the agent enrolls again under the new name
-    systemctl restart --no-block wazuh-agent && c "agent name set to $n; the agent starts once the manager answers and enrolls under the new name (esetlog status shows it); an entry under the old name stays on the manager until removed there" ;;
+    systemctl restart --no-block wazuh-agent && c "agent name set to $n; the agent enrolls under the new name once the manager answers (esetlog status shows it); an entry under the old name stays on the manager until removed there" ;;
   set-enroll-password)
     read_secret P "enrollment password of the manager (authd.pass)"; [ ${#P} -ge 8 ] || { echo "too short (minimum 8 characters)"; exit 1; }
-    printf '%s\n' "$P" > /var/ossec/etc/authd.pass.new; unset P; chown root:wazuh /var/ossec/etc/authd.pass.new; chmod 0640 /var/ossec/etc/authd.pass.new
-    mv /var/ossec/etc/authd.pass.new /var/ossec/etc/authd.pass; systemctl restart --no-block wazuh-agent && c "enrollment password set; the agent starts once the manager answers (esetlog status shows it) and enrolls with it when the manager asks for a new key" ;;
+    printf '%s' "$P" > /var/ossec/etc/authd.pass.new; unset P; chown "root:$(agent_group)" /var/ossec/etc/authd.pass.new; chmod 0640 /var/ossec/etc/authd.pass.new
+    mv /var/ossec/etc/authd.pass.new /var/ossec/etc/authd.pass; systemctl restart --no-block wazuh-agent && c "enrollment password set; the agent enrolls with it when it needs a new key (esetlog status shows it)" ;;
   set-manager-ca)
     c "Paste the manager's CA certificate (PEM), finish with an empty line (or pipe the file in):"
     t=$(mktemp) || exit 1; trap 'rm -f "$t"' EXIT
     while IFS= read -r l; do [ -z "$l" ] && break; printf '%s\n' "$l" >> "$t" || { echo "cannot write $t"; exit 1; }; done
     openssl x509 -in "$t" -noout >/dev/null 2>&1 || { echo "not a valid PEM certificate"; exit 1; }
-    install -m 0640 -o root -g wazuh "$t" /var/ossec/etc/manager-ca.pem || { echo "cannot install /var/ossec/etc/manager-ca.pem"; exit 1; }
+    install -m 0640 -o root -g "$(agent_group)" "$t" /var/ossec/etc/manager-ca.pem || { echo "cannot install /var/ossec/etc/manager-ca.pem"; exit 1; }
     if grep -q '<server_ca_path>' /var/ossec/etc/ossec.conf; then sed -i 's|<server_ca_path>[^<]*</server_ca_path>|<server_ca_path>/var/ossec/etc/manager-ca.pem</server_ca_path>|' /var/ossec/etc/ossec.conf
     else sed -i 's|</enrollment>|  <server_ca_path>/var/ossec/etc/manager-ca.pem</server_ca_path>\n    </enrollment>|' /var/ossec/etc/ossec.conf; fi || { echo "cannot update /var/ossec/etc/ossec.conf"; exit 1; }
-    systemctl restart --no-block wazuh-agent && c "manager CA installed: enrollment now verifies the manager's identity; the agent starts once the manager answers (esetlog status shows it)" ;;
+    systemctl restart --no-block wazuh-agent && c "manager CA installed: enrollment now verifies the manager's identity (esetlog status shows it)" ;;
+  set-delivery-guard)
+    v="${2:-}"
+    case "$v" in auto|off) ;; *) echo "usage: esetlog set-delivery-guard auto|off   (now: $(guard_setting); docs/OPERATIONS.md, \"Delivery guard\")"; exit 1 ;; esac
+    setcfg DELIVERY_GUARD "$v"; delivery_guard_apply "$v"
+    if [ "$v" = off ]; then
+      c "delivery guard OFF: the guard only feeds the agent from now on (within seconds)"
+      echo "events the agent holds when a connection breaks, a process ends or a queue overflows are lost; the banner, esetlog status and doctor and a daily self-check warning say so"
+    else
+      c "delivery guard on (within seconds): events are held back while the manager does not answer and fed again from the confirmed positions after a failure"
+    fi ;;
   agent-upgrade)
-    v="${2:-}"; re "$v" '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' || { echo "usage: esetlog agent-upgrade <version>   (e.g. 4.14.9-1; upgrade the manager first)"; exit 1; }
+    v="${2:-}"; re "$v" '^4\.[0-9]+\.[0-9]+(-[0-9]+)?$' || { echo "usage: esetlog agent-upgrade <version>   (any Wazuh 4 agent, e.g. 4.14.11 or 4.14.11-1; never newer than the manager, an older one for an older manager)"; exit 1; }
+    case "$v" in *-*) ;; *) v="$v-1" ;; esac
     export DEBIAN_FRONTEND=noninteractive
     # like the update window: the repositories are opened in the firewall for this run only and closed again on exit;
     # apt verifies packages.wazuh.com with the signing key shipped with the appliance (nothing is downloaded for it)
@@ -531,9 +570,14 @@ case "${1:-help}" in
     # every apt warning counts as a failure: an unreachable or unverified repository never passes as up to date
     o=$(apt-get -q -o APT::Update::Error-Mode=any update 2>&1) && ! printf '%s\n' "$o" | grep -qE '^(W|E):' || { printf '%s\n' "$o"; echo "apt update failed or reported warnings"; exit 1; }
     apt-mark unhold wazuh-agent >/dev/null
-    if apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install "wazuh-agent=$v"; then
-      apt-mark hold wazuh-agent >/dev/null; setcfg WAZUH_VERSION "$v"; systemctl restart --no-block wazuh-agent
-      c "Wazuh agent upgraded to $v (pinned again); the agent starts once the manager answers; esetlog status shows it"
+    # --allow-downgrades: an older version for an older manager (an agent newer than its manager is refused there)
+    if apt-get -y -q --allow-downgrades -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install "wazuh-agent=$v"; then
+      apt-mark hold wazuh-agent >/dev/null; setcfg WAZUH_VERSION "$v"
+      # the agent's configuration for this version (an older agent refuses elements it does not know)
+      agent_conf_write || echo "WARNING: the agent's configuration could not be written for this version (/var/ossec/etc/ossec.conf)"
+      agent_enroll_old || echo "note: the agent $v enrolls with agent-auth, which failed for now: the delivery guard tries again"
+      systemctl restart --no-block wazuh-agent
+      c "Wazuh agent $v installed (pinned again); the delivery guard feeds it as any other version ($(guard_version_note)); esetlog status shows it"
     else apt-mark hold wazuh-agent >/dev/null; echo "upgrade failed; the installed version stays pinned"; exit 1; fi ;;
   ssh-enable)
     key=""; from="${SSH_ALLOWED_FROM:-$(lan_net)}"
@@ -737,7 +781,8 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   update-now                           run the OS update window right now
   upgrade <file> | status | rollback   install a signed upgrade package of the appliance (a pair: node by node),
                                        show the versions, or go back to the version before the last upgrade
-  agent-upgrade <version>              install an exact Wazuh agent version from packages.wazuh.com and pin it
+  agent-upgrade <version>              install any Wazuh 4 agent version from packages.wazuh.com and pin it
+                                       (also an older one: the agent must not be newer than the manager)
 
   CONFIGURE
   set-region [code|none]               ESET PROTECT source addresses by region (no code: list regions)
@@ -751,6 +796,9 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   set-enroll-password                  set the manager's enrollment password (asks for it)
   set-manager-ca                       paste the manager's CA certificate: enrollment verifies the manager
   set-retention <days>                 keep event files for 7 to 14 days
+  set-delivery-guard auto|off          the delivery guard: auto (holds the events back while the manager does not
+                                       answer, feeds again after a failure) or off (only feeds: events the agent
+                                       holds when a connection breaks are lost)
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)

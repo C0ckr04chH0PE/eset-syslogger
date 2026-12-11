@@ -1,14 +1,13 @@
 #!/bin/sh
-# esetlog-precreate - creates the empty hourly event files (UTC) for the current and the next hour, and the
-# diagnostic log files the receiver writes; runs at boot (before wazuh-agent and rsyslog) and hourly at :45 (timer)
-# The Wazuh logcollector opens a newly found file at its end (like tail -f); one it finds while still empty has
-# position 0, so everything rsyslog appends later is read.
+# esetlog-precreate - creates the event store with its rights, the empty hourly event files (UTC) for the current and
+# the next hour, and the diagnostic log files the receiver writes; runs at boot (before wazuh-agent and rsyslog) and
+# hourly at :45 (timer). The receiver writes the event files with its own rights; the delivery guard reads them and
+# feeds their lines to the Wazuh agent (delivery.sh).
 # Runs as root: the event store is root's with the sticky bit (group esetlog may add files, not rename or replace
 # those of others) and the event files are created there with the receiver's rights, so no symbolic link can
 # redirect what root does there. Elsewhere symbolic links are never followed and anything but a regular file is
 # left alone.
 set -u
-. /usr/local/lib/esetlog/outage.sh
 LOGD=/var/log/eset; META=/var/log/esetlog
 mkdir -p "$LOGD" "$META"
 [ -L "$LOGD" ] || [ -L "$META" ] && { logger -t esetlog-precreate "ERROR: $LOGD or $META is a symbolic link"; exit 1; }
@@ -41,10 +40,6 @@ if getent passwd esetlog >/dev/null; then
 fi
 # root services append to these; the agent reads them
 for f in update.log selfcheck.log trim.log; do mk "$META/$f" root adm 0640; done
-# lookup table of the pinned output file (outage.sh): rsyslog needs the file at start; created with an empty value,
-# which means the hourly files
-mkdir -p "$(dirname "$ESETLOG_FREEZE")"
-if [ ! -f "$ESETLOG_FREEZE" ]; then freeze_table "" > "$ESETLOG_FREEZE"; chmod 0644 "$ESETLOG_FREEZE"; fi
 # the two local logs may pre-exist from the image (owned by root); /var/log belongs to root, so a regular file there
 # can be handed to the receiver safely
 for f in /var/log/syslog /var/log/auth.log; do

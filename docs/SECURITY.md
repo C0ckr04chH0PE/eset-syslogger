@@ -67,28 +67,35 @@ connections from the allowed addresses are accepted and logged with their real s
   are written with control characters removed and under fixed tags.
 * Root never writes through a path the receiver controls. The event store (`/var/log/eset`) belongs to root with
   the sticky bit: the receiver adds its files there but cannot rename or replace others, and the event files are
-  created with the receiver's rights. The diagnostic log directory belongs to root. The receiver's state directory
-  (learned client task types) is read with the receiver's rights and changed only by renaming a file root prepared
-  elsewhere; the task types set by hand are root's file in `/etc/esetlog`. The hourly file maintenance never follows
-  symbolic links.
+  created with the receiver's rights. The delivery guard's feed directory in it (`feed/`) is root's alone: the guard
+  makes it itself and first removes whatever else it finds under that name. The guard reads only regular files named
+  as the receiver names them (`eset-YYYYMMDD-HH.json`), never through a symbolic link and only as the file it
+  listed; the retention touches no other name. The diagnostic log directory belongs to root. The receiver's state
+  directory (learned client task types) is read with the receiver's rights and changed only by renaming a file root
+  prepared elsewhere; the task types set by hand are root's file in `/etc/esetlog`. The hourly file maintenance never
+  follows symbolic links.
 * Optional ESET tenant filter: only the pinned tenant identifier is accepted (the HOSTNAME of the Syslog envelope
   or the `tenant_uuid` of a JSON event; with the BSD envelope, which names no tenant, also the tenant field of a
   CEF or LEEF message); other tenants behind the same ESET addresses, and messages that name no tenant, are
   rejected and reported.
-* Self-check every 10 minutes (heartbeat, certificate, processes, outage guard, storage, configuration hygiene)
-  with alerts on the manager (rules 100597-100598) and automatic restarts of a missing receiver or agent process.
-* Wazuh agent: pinned version (4.14.9-1; the manager must run the same or a newer version), enrollment only with
+* Self-check every 10 minutes (heartbeat, certificate, processes, the delivery guard and the feed, storage,
+  configuration hygiene) with alerts on the manager (rules 100597-100599, 100625) and automatic restarts of a missing
+  receiver or guard; the guard itself restarts an agent that does not read the feed.
+* Wazuh agent: pinned version (the one the installer medium carried, changed only by `esetlog agent-upgrade`; the
+  manager must run the same or a newer minor version), enrollment only with
   the manager's authd password (plus optional manager identity verification), no remote commands, no remote
-  configuration, no remote upgrade, active response and the legacy rootcheck disabled; FIM on the appliance
+  configuration, no remote upgrade (from Wazuh 4.1; 4.0 has no such setting), active response and the legacy
+  rootcheck disabled; FIM on the appliance
   configuration, SCA with the CIS Debian 13 policy, daily inventory.
 * Storage: event files capped by age (7 to 14 days), by size (`EVENTS_MAX_MB`) and by disk usage; diagnostic
   logs rotated daily with size limits; journald bounded.
-* Delivery at least once: the appliance records what the manager has confirmed and reads again from there after
-  anything that may have lost events on the way (a lost connection, a restart, a dropped message, a crash); during
-  a manager outage the event reader is paused and the events wait on disk.
+* Delivery at least once: the appliance feeds the events to the agent itself, records what the manager has
+  confirmed and feeds again from there after anything that may have lost events on the way (a lost connection, a
+  crash or restart of the agent, a dropped message, a crash of the appliance); during a manager outage nothing is fed
+  and the events wait on disk. It relies on nothing of a particular agent version (DESIGN.md, "Agent versions").
 * The appliance's own logs (system log, logins and sudo, kernel, firewall drops, package changes, updates, the
-  agent's own log, the outage guard's decisions) are forwarded to the manager from their beginning, like the
-  events.
+  agent's own log, the delivery guard's decisions) are read by the agent itself, from their beginning, as on any
+  host with the agent.
 * Kernel: `slab_nomerge init_on_alloc init_on_free page_alloc.shuffle randomize_kstack_offset vsyscall=none`,
   sysctl hardening (ptrace scope, kptr, bpf, redirects, source routing, protected links), AppArmor enabled by
   Debian, Secure Boot with the Microsoft UEFI CA template on Hyper-V / pre-enrolled keys on Proxmox.
@@ -175,23 +182,23 @@ account names matched with a bracket expression the agent's regex engine lacks (
 * Delivery to the manager: Wazuh has no end-to-end acknowledgement per event; the appliance derives one from the
   manager's answers to the agent's keepalives and sends again whatever is not confirmed
   ([DESIGN.md](DESIGN.md), "Delivery to the manager"). What remains:
-  * Events can arrive twice: after a lost connection, a switch to another node, a restart of the agent or a
-    crash of the appliance, the events of the last 10 to 25 seconds before it are sent again (after an orderly
-    restart only those of the last seconds). The repeated event is identical to the first copy.
+  * Events can arrive twice: after a lost connection, a switch to another node, a crash or restart of the agent or a
+    crash of the appliance, the events of the last 10 to 25 seconds before it are fed again (after an orderly
+    restart none or those of the last seconds). The repeated event is identical to the first copy.
   * Confirmed means received by the manager. What happens to an event inside the manager afterwards (its analysis
     queue, the indexer) is outside the appliance's reach; the manager reports events it drops in its own log.
   * An outage longer than the retention loses the oldest events: the event store is capped by age, size and disk
     usage, and the retention says so when it deletes a file the manager had not confirmed (rules 100594, 100595).
-  * The appliance's own logs are rotated; the last seconds of such a log before a rotation can be lost when the
-    connection breaks at that very moment. Event files are never rotated. Three logs are rotated by their own
-    programs, without waiting for the manager's confirmation: the package log (monthly), the agent's own log (at
-    midnight) and the audit log (at 8 MB); what they took in while a manager outage paused the reader can be missing
-    in Wazuh (it stays in the rotated file on the appliance).
+  * The appliance's own logs are read by the agent as on any host, without the appliance's account: what the agent
+    holds in memory when a connection breaks or a process ends is lost, and during an outage longer than the agent's
+    send buffer (20000 messages) holds, the later lines are dropped (rule 100623). They stay in the logs on the
+    appliance. Three logs are rotated by their own programs: the package log (monthly), the agent's own log (at
+    midnight) and the audit log (at 8 MB). The ESET events are not affected: they are fed by the appliance.
   * A confirmation counts the manager's answers as arriving within 5 seconds of a keepalive. A manager that answers
     later, all the time, could have a checkpoint confirmed a few seconds early.
-  * The start hook's wait is a TCP connection to 1514/tcp: a manager that accepts connections but does not answer
-    (a proxy or port forwarding in front of it) is caught by the agent's own handshake instead; the events wait
-    on disk meanwhile.
+  * The delivery guard is in the path of the events: while it does not run, nothing is fed (systemd restarts it, and
+    a look that hangs for two minutes too; the self-check restarts it and alerts, rule 100625). The receiver keeps
+    the events on disk meanwhile.
 * ESET's source addresses are shared by every tenant of the region: without a pinned tenant (`esetlog set-tenant`)
   another tenant could deliver events to the appliance. Pin your tenant once the first events have arrived. The
   same holds for ESET Cloud Office Security (one address per data center, shared by all its customers there), and

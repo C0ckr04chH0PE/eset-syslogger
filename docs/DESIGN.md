@@ -22,117 +22,158 @@ it and adds the seed; the appliance configures itself on its first boot either w
 ## Why files, not a socket into the agent
 
 ESET requires a TLS syslog receiver; the Wazuh agent cannot terminate TLS syslog. rsyslog does, and the handover to
-the agent can be done through files (tailed by the logcollector) or by injecting into the agent's queue socket.
-The socket path was tested and discarded: rsyslog's `omuxsock` does not retry when the agent is down, so events
-would be lost during agent restarts. Files are durable, inspectable, give the operator a local copy for
-`RETENTION_DAYS`, and the agent reads them live. The receiver syncs every batch of events to the disk before it
-takes the next one: a machine that loses its power (a node of an HA pair that fails hard, too) keeps what it had
-received, and its agent delivers it when the machine is back. Without the sync the last half minute of events
-could be only in the page cache, and the file would end in zeros after the restart.
+the agent can be done through files (read by the agent's logcollector) or by injecting into the agent's queue
+socket. The socket path was tested and discarded: rsyslog's `omuxsock` does not retry when the agent is down, so
+events would be lost during agent restarts, and the socket is internal to the agent. Files are durable, inspectable,
+give the operator a local copy for `RETENTION_DAYS`, and every agent version reads them. The receiver syncs every
+batch of events to the disk before it takes the next one: a machine that loses its power (a node of an HA pair that
+fails hard, too) keeps what it had received, and it is delivered when the machine is back. Without the sync the last
+half minute of events could be only in the page cache, and the file would end in zeros after the restart.
 
-## The Wazuh 4.x logcollector caveat
+## Why the appliance feeds the agent
 
-The logcollector opens a file it discovers at runtime at its end (like `tail -f`), regardless of
-`only-future-events`. With hourly files that would lose the first lines of every hour. The appliance therefore
-pre-creates the next hour's file empty 15 minutes early (`esetlog-precreate`), so the agent finds it at position 0;
-a start of rsyslog waits until a running reader has registered the current file (`esetlog-wait-agent`); while no
-reader follows the hourly files (agent stopped, starting or paused) the receiver keeps writing the file of that
-moment, also across hour boundaries; and every start of the agent writes the read position of every file before
-the reader runs (`esetlog-agent-prestart`, next section). Wazuh 5.0 changes this behaviour for files found at
-runtime; the workaround is harmless there.
+The receiver writes hourly event files (`/var/log/eset/eset-YYYYMMDD-HH.json`, UTC) that the agent never reads. The
+delivery guard (`esetlog-watchdog`) copies their lines, in order, into a feed file the agent is told to read
+(`/var/log/eset/feed/eset-<time>-<n>.json`), a dose at a time. Reading the event files directly would tie the
+appliance to the behaviour of one agent version, and the versions differ:
+
+* the logcollector opens a file it finds while it runs at the file's end, whatever `only-future-events` says: the
+  first lines of a new hourly file, or of any file written while the agent was stopped, would be skipped;
+* agents before 4.12.0 drop the line that follows a full batch of `logcollector.max_lines` lines read from one file in
+  one go, without a trace (`tests/agent-contract` showed it on every version from 4.0 to 4.11);
+* the agent keeps its read positions in an internal file whose form Wazuh does not document, and a restarted agent
+  takes up a file where that file says, not where the manager has confirmed;
+* the agent's processes, sockets and files changed their names over the versions (`ossec-` before 4.2, the local
+  sockets between 4.14.9 and 4.14.11).
+
+The feed leaves all of this to the appliance. A feed file is created empty and written only once the agent's reader
+holds it open, so it is read from its start, and no feed file name is ever used again, so no read position an agent
+kept for an earlier file applies to it. A dose has at most 250 lines, a quarter of what the reader takes from one
+file in one go (1000): no agent meets a full batch of the feed, even a slow one that finds several doses at once.
+The next dose follows only once the reader has read the last one. The appliance decides what the agent reads and
+when; of the agent it needs only what every version does with a log file it is told to read.
 
 ## Delivery to the manager
 
-The Wazuh agent has no acknowledgement per event. A line the reader has taken from a file exists only in memory
-(the reader's queue, a local socket, the agent's send buffer) until the manager has received it, while the read
-position saved for the file has already moved past it. Whatever was in memory or on its way when a connection
-broke, a process of the agent ended or a queue overflowed is gone without a trace, and the agent keeps reading
-for a minute after the manager went silent. Narrowing these windows (pausing the reader early, never restarting
-it under load) is not enough: against a node that died silently, everything read until the pause was lost.
+The Wazuh agent has no acknowledgement per event. A line the reader has taken exists only in memory (the reader's
+queue, a local socket, the agent's send buffer) until the manager has received it, and whatever was in memory or on
+its way when a connection broke, a process of the agent ended or a queue overflowed is gone without a trace. The
+appliance therefore keeps its own account of what the manager has received, and feeds again from there whenever
+something may have been lost. The account rests on the one answer the protocol gives: the manager answers every
+keepalive of the agent (every 2 seconds), on the same connection and in order, so an answer to a keepalive sent after
+an event proves that the event has arrived. At every look (every second; every five seconds while everything fed has
+been read and confirmed and nothing waits to be fed, as the limits below count seconds, not looks) the guard moves a
+checkpoint on by one step:
 
-The appliance therefore keeps its own account of what the manager has received and reads again from there
-whenever something may have been lost. The account rests on the one answer the protocol gives: the manager
-answers every keepalive of the agent, on the same connection and in order, so an answer to a keepalive that was
-sent after an event proves that the event has arrived. Every two seconds the outage guard (`esetlog-watchdog`)
-moves a checkpoint on by one step:
+1. candidate: the reader has read everything fed so far, the way to the manager has been open for six seconds (the
+   manager answering, the reader holding the feed file, nothing waiting in the agent's local socket); the positions
+   fed in the event files are noted;
+2. settled: the way has stayed open for four more seconds, so the lines of those doses have reached the agent's send
+   buffer; the number of buffered messages is noted;
+3. ready: those messages have left the buffer (it was seen empty since, or that many messages and more were sent);
+4. confirmed: the manager has answered a keepalive sent after "ready", more than five seconds after it, on the
+   connection the candidate was taken on. An answer cannot be matched to its keepalive: a late answer to an earlier
+   keepalive must not count (answers are taken to come within five seconds).
 
-1. candidate: the read positions as the reader saved them, taken only when the way from the reader to the send
-   buffer had been open for six seconds before that save (agent connected and answered, no agent lock, nothing
-   waiting in the agent's local socket, reader running);
-2. settled: the way has stayed open for four more seconds, so every line read up to those positions has reached
-   the send buffer; the number of buffered messages is noted;
-3. ready: those messages have left the buffer (it was seen empty since, or that many messages and more were
-   sent);
-4. confirmed: two keepalives were sent after that, the manager has answered after the second one and more than five
-   seconds after the ready moment, all of it on the connection the candidate was taken on. An answer cannot be
-   matched to its keepalive: a late answer to an earlier keepalive must not count (answers are taken to come
-   within five seconds).
+The confirmed positions are kept in `/var/lib/esetlog/delivered.json` (the one before as `delivered.json.prev`), each
+with the inode of its event file. A checkpoint is confirmed about ten seconds after its doses were read, and a new
+one follows as soon as there is something new.
 
-The confirmed positions are kept in `/var/lib/esetlog/delivered.json`, each with the inode of its file (a checkpoint
-is taken only while every file is at least as long as its saved position, otherwise a rotation is under way). With a
-keepalive every 2 seconds a checkpoint is confirmed 9 to 12 seconds after its positions were saved, and a new one
-follows every 10 seconds. Every start of the agent puts the reader on the confirmed positions, with the SHA-1 Wazuh
-checks for them, and on position 0 for a file nothing is confirmed of (`esetlog-agent-prestart`). What was read
-after the confirmed positions is sent again. A power loss can leave a log the appliance writes without syncing (its
-own system log, for example) shorter than the positions read before, or with NUL bytes where its last lines were;
-the same inode marks it as the same file (the appliance rotates by making new files), and it is read on from the
-confirmed position, or from its end when it is shorter than that, not from its beginning. Wazuh stores the SHA-1 of
-a file line by line, each line only up to a NUL byte, but checks the one it is given over the bytes: the start hook
-compares with both and gives the reader the second.
+The guard feeds again from the confirmed positions (a rewind: a new feed file, every event file from its confirmed
+position) whenever something may have been lost: the agent's connection to the manager was replaced, another process
+of the agent holds the feed file or the connection (a crash, a restart without the service, an upgrade), the agent
+dropped a message (its reader's statistics count one, its send buffer is full, or its log tells of one), the reader
+passed over lines (it is at the end of the feed and counts fewer bytes than were fed), or the feed file is not as the
+guard left it. Nothing is confirmed and nothing fed between such a moment and the rewind; at most one rewind follows
+in 30 seconds. Every start of the agent is such a moment too: its start hook (`esetlog-agent-prestart`) gives it a new
+feed file and has the guard feed from the confirmed positions. Nothing is written to the agent's own files. The
+result is delivery at least once: an event may arrive twice, and it is not lost between the appliance and the manager
+as long as three assumptions hold: the manager answers a keepalive within five seconds (a later answer could confirm
+a checkpoint too early), the lines read reach the send buffer within the four seconds of step 2, and a message the
+agent drops is counted in its reader's statistics, fills its send buffer or is logged. A confirmation means that the
+manager has received the events; storing them in the indexer is the manager's side (the optional pipeline of `wazuh/`
+keeps one document per event).
 
-The guard restarts the agent, through its service and so through that start hook, whenever something has
-happened that a checkpoint cannot vouch for: the connection to the manager was replaced, the agent reported a
-message it dropped (a full queue or buffer, a refused socket, a failed send), the agent's processes were
-restarted without the service (the manager can do that: an active response, a changed group configuration), a
-process of the agent is missing, or a paused reader would continue with an event file it has never seen. The
-result is delivery at least once: an event may arrive twice, and it is not lost between the appliance and the
-manager as long as three assumptions hold: the manager answers a keepalive within five seconds (a later answer
-could confirm a checkpoint too early), the lines read up to a candidate's positions reach the send buffer within
-the four seconds of step 2, and the agent logs every message it drops. A confirmation means that the manager has
-received the events; storing them in the indexer is the manager's side (the optional pipeline of `wazuh/` keeps one
-document per event). When the confirmed positions cannot be given to a new reader, the agent does not start
-(`esetlog-agent-prestart` fails and systemd tries again in 10 seconds): a reader started on its own positions could
-skip what was read but not confirmed.
-
-Four things keep the repeated part small:
+Three things keep the repeated part small:
 
 * When the manager stops answering (keepalives going out for more than five seconds after its last answer, no answer
-  for 25 seconds, or the agent not connected), the reader process is paused and the receiver keeps writing the file
-  the reader already follows. Nothing more is read into memory. When the manager answers again and the agent still
-  holds the connection it had before, nothing was lost on it and the reader is continued where it stopped, without
-  any repetition. Only a connection that was replaced meanwhile leads to the restart described above.
-* The reader is held back while the agent's send buffer fills up (8000 of its 20000 messages) and continued when
-  it has emptied, so a backlog never overflows the buffer. One reading thread and a reader queue of 16384 lines
-  (instead of four threads and 1024 lines) keep the reader from dropping lines while it catches up.
-* While no reader follows the hourly files, the receiver stays with one file, so a backlog is in one file and
-  not in many that would be read at the same time.
-* An orderly stop or restart of a connected agent waits for a confirmation (at most 45 seconds). The reader is
-  stopped as soon as the checkpoint has settled, so the next start repeats only what was read in the few seconds
-  between the save of those positions and the stop of the reader. A reader that is paused during an outage is
-  ended without being continued.
+  for 25 seconds, or no connection), nothing more is fed: the events wait in their files, the agent holds at most the
+  last dose. When the manager answers again and the agent still holds the connection it had before, nothing was lost
+  on it and feeding goes on where it stopped, without any repetition. Only a connection that was replaced meanwhile
+  leads to a rewind.
+* Feeding is held back while the agent's send buffer fills up (40 % of it) and goes on when it has emptied (5 %), so a
+  backlog never overflows the buffer; without the agent's state file, while its connection holds more than 256 KB the
+  manager has not taken yet.
+* An orderly stop or restart of an agent the manager answers waits for the manager's confirmation of everything fed
+  (at most 45 seconds), so the next start feeds little or nothing again.
 
-The receiver does not depend on any of this: rsyslog is not ordered after the agent and keeps accepting events
-while the agent is paused, stopped or waiting for the manager.
+The receiver does not depend on any of this: rsyslog is not ordered after the agent and keeps accepting events and
+writing the hourly files while the agent is stopped or the manager does not answer.
 
-The appliance's own logs go the same way with one difference: they are rotated. A rotation is allowed only while
-the reader runs and a checkpoint was confirmed within the last two minutes to the agent processes that run now
-(a confirmation from before their start says nothing about what they are reading again), and after a restart a
-rotated file is recognised by its content and read from its beginning. The last seconds of an own log before a
-rotation can still be lost when the connection breaks at that very moment; event files are never rotated.
+The appliance's own logs (its system log, logins, audit records, firewall drops, the agent's log and the logs of the
+appliance's tools) are read by the agent itself, as on any host with the agent: after a restart the agent takes them
+up at its saved position, and what it held in memory when a connection broke or a process ended is lost. They are
+rotated only while the agent runs and the manager answers: a rotated log is read to its end only by the reader that
+has it open.
+
+## Agent versions
+
+The appliance works with any Wazuh 4 agent, whichever way it was installed (the medium, `esetlog agent-upgrade`, a
+package installed by hand, an older or a newer version than the appliance was tested with). Of the
+agent it needs only what every version does:
+
+* it reads the files of its `<localfile>` blocks, a new file from its start when it was empty when found, and sends
+  their lines to the manager over one connection, with a keepalive every `notify_time` seconds that the manager
+  answers;
+* its configuration is `ossec.conf` and `local_internal_options.conf`, written by the appliance for the version
+  installed (`agentconf.sh`: an older agent refuses to start with an element it does not know, so what it does not
+  know is left out; `esetlog agent-upgrade` writes it again for the new version).
+
+Everything else the guard reads it checks before it relies on it, for every process of the agent, against what the
+system itself shows: which process holds the feed file open and how far it has read it (`/proc`), which one holds
+the connection to a node, how many bytes wait in it and when data last came back on it (`ss`). Two statistics files
+Wazuh documents make the guard faster and see more: the agent's state file (`wazuh-agentd.state`: connection, last
+keepalive and answer, messages sent and buffered) and its reader's statistics (`wazuh-logcollector.state`: bytes and
+lines read per file, messages dropped). A statistics file that is missing, out of date or does not fit the system's
+view for half a minute is left aside for that process (said once, `esetlog status` and the daily self-check
+name it), and the guard goes by the system's view alone: it then counts a checkpoint as ready only once a full send
+buffer could have left (25 seconds) and the connection holds nothing unsent, and as confirmed once answers came back
+twice after that. It confirms later and feeds more again after a failure; it loses nothing. No view alone holds the
+events back: feeding pauses only while no view sees the manager answer.
+
+The agents before 4.2 name their processes and files `ossec-`; the agents 4.0 and 4.1 write no reader statistics, and
+4.0 no send buffer in its state file and knows neither the enrollment block nor the agent-upgrade module: it enrolls
+only through `agent-auth`, which the appliance runs for it (at the first boot, after `esetlog agent-upgrade`, and
+from the guard whenever such an agent has no key). The reader of every version before 4.12.0 drops a line after a
+full batch: the feed never gives it one, the appliance's own logs can when the agent catches up with one, which
+`esetlog status` notes.
+
+`tests/agent-contract/run.sh` runs the appliance's guard against real agents of every version this release names as
+tested (`ESETLOG_AGENT_TESTED`, from 4.0 to the newest), with a real manager whose archive tells what arrived: every
+event must arrive through a crash of the agent's processes, a restart outside its service, a manager frozen for a
+minute, a backlog of 5000 events at once, messages the agent drops, and another agent version installed under the
+running appliance. GitHub Actions runs it for these versions on every change of the guard, and every week for the
+newest agent and manager Wazuh has published, so a release that changes what the appliance relies on shows up
+before an appliance meets it.
+
+The installer medium carries the newest agent when it is built (the published ISOs) or a version chosen at the build
+(`WAZUH_AGENT_VERSION`, `installer/build.env`); Wazuh refuses an agent of a newer minor version than its manager (a
+4.14 manager takes every 4.14 agent), so an older manager needs an ISO built with its version or
+`esetlog agent-upgrade <version>` after the installation. From Wazuh 4.1 on,
+the appliance's agent takes no upgrades from the manager (`<agent-upgrade>` off: the manager cannot replace its code);
+an agent of 4.0 has no such setting.
 
 ## Several Wazuh nodes
 
 The agent's own failover is used as it is: one `<server>` block per node, one node at a time, the next node when
 the current one stops answering, no return by itself. While the agent runs nothing is added on top (no health
-check that moves it, no restart that forces a return): each of these would restart the agent and make it send
-again what the manager had not confirmed yet (previous section). The switch itself is, for the appliance, an
-outage of the current node: the outage guard holds the reader until a node answers again, and because the agent
-then has a new connection, to another node, it is restarted and reads again from the confirmed positions. What
-the first node received in its last seconds can therefore arrive a second time through the next node. Only a
-start of the agent is helped: the nodes that answer at that moment are written first, in the configured order,
-so that the agent does not spend a minute and a half on a node that is down. The restart the guard makes after a
-switch is the one exception to that order: the node the agent has just moved to is written first, so that the
-restart does not lead back to the node it has just left.
+check that moves it, no restart that forces a return): each of these would make the guard feed again what the
+manager had not confirmed yet ("Delivery to the manager"). The switch itself is, for the appliance, an outage of the
+current node: the delivery guard feeds nothing until a node answers again, and because the agent then has a new
+connection, to another node, the guard feeds again from the confirmed positions. What the first node received in its
+last seconds can therefore arrive a second time through the next node. Only a start of the agent is helped: the
+nodes that answer at that moment are written first, in the configured order, so that the agent does not spend a
+minute and a half on a node that is down.
 
 Two values keep the switch from taking a quarter of an hour. The agent connects with a plain blocking `connect()`,
 so an attempt at a node that is down lasts as long as the kernel repeats the SYN, about 130 seconds by default;
@@ -154,9 +195,9 @@ Enrollment has no address of its own (`<manager_address>` is not set) and follow
 passes the request to the master. That is why the enrollment password has to be on every listed node.
 
 A load balancer in front of the cluster is one address to the appliance, and nothing is added for it either. The
-outage guard works on the agent's connection, whatever is at its other end: a node the balancer replaces is a
-replaced connection (the agent is restarted and reads again from the confirmed positions), a node the balancer
-does not replace is an outage (the reader is held until an answer comes). Which of the two happens is the
+delivery guard works on the agent's connection, whatever is at its other end: a node the balancer replaces is a
+replaced connection (the guard feeds again from the confirmed positions), a node the balancer does not replace is an
+outage (nothing is fed until an answer comes). Which of the two happens is the
 balancer's decision: one that only tries the port keeps a hanging node in use, and the events wait on disk
 meanwhile. The measurements are in the same section of [wazuh/README.md](../wazuh/README.md).
 
@@ -169,8 +210,8 @@ worker pool of rsyslog 8.2504 in Debian 13 has known races, fixed upstream in 8.
 message limit is truncated and its remainder discarded (`DiscardTruncatedMsg`) instead of being processed as a
 message of its own.
 
-Nothing that arrives is kept back from the manager. The agent forwards a line of an event file only as one JSON
-object, so every message becomes one: a JSON event is written unchanged but for one added member, `collector_id` (a
+Nothing that arrives is kept back from the manager. The agent forwards a line of the feed only as one JSON object,
+so every message becomes one: a JSON event is written unchanged but for one added member, `collector_id` (a
 hash of the event as received, which lets the manager's rules tell a copy delivered twice; wazuh/README.md); an
 event that ESET shortened (and so left as damaged JSON) is written with the members that arrived complete, a mark
 and the rest of the text; a heartbeat, a CEF or LEEF message and anything else are written as received inside a
@@ -194,8 +235,8 @@ resolution (LLMNR, multicast DNS) is off in the resolver, whose queries at every
 Hourly files in UTC avoid daylight-saving collisions and make retention arithmetic trivial. Compression after one
 day, and only of a file the manager has confirmed completely, keeps 7 days of events in a few hundred megabytes;
 deletion is by age and additionally by size and disk usage, so the appliance does not fill up even if the volume is
-higher than planned. The one exception is the file the receiver writes while no reader follows the hourly files:
-it is never compressed or deleted, and a warning is logged when a limit cannot be held because of it.
+higher than planned (a file deleted before the manager confirmed it completely is logged as a warning). The feed is a
+copy of the last doses only: a feed file is removed once it is read to its end and a new one is open.
 
 ## Updates with a default-deny firewall
 
@@ -229,9 +270,9 @@ also a relay whose trust boundary is small. Installing ESET's agent widens it: t
 appliance, the products need outbound access, kernel modules and more memory. The appliance recommends them and shows
 their state, but leaves the decision to the operator (`esetlog edr-recommend off`). The outbound path is limited to
 the addresses of ESET's domains as they are resolved (a local resolver that fills a firewall set), so the rest of
-the default-deny egress stays. The event store must be excluded from scanning: an event file that held a script
-fragment from an alert could otherwise be quarantined before the Wazuh agent reads it. ESET's own logs live in
-`/var/log/eset/RemoteAdministrator/`: the size of the event store counts the hourly event files only.
+the default-deny egress stays. The event store must be excluded from scanning: an event file (or the feed) that held
+a script fragment from an alert could otherwise be quarantined before it is fed to the Wazuh agent. ESET's own logs
+live in `/var/log/eset/RemoteAdministrator/`: the size of the event store counts the hourly event files only.
 
 ## Rules without suppression
 

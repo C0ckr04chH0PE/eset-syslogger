@@ -1,5 +1,65 @@
 # Changelog
 
+## 1.1.0 (2026-12-11)
+
+* Delivery independent of the Wazuh agent's version (docs/DESIGN.md, "Why the appliance feeds the agent" and "Agent
+  versions"). The agent no longer reads the hourly event files: the delivery guard copies their events, in order,
+  into a feed file the agent reads (`/var/log/eset/feed/`), in doses of at most 250 events, the next once the agent
+  has read the last. It confirms what the manager has received as before (keepalive answers) and, whenever something
+  may have been lost (another connection, a crash or restart of the agent, a message the agent dropped, lines its
+  reader passed over), starts a new feed file and feeds again from the confirmed positions. Nothing is written to
+  the agent's own files any more (1.0 set the read positions of its reader at every start), no process of the agent
+  is paused or found by its name, no file of the agent is opened at its end. Any Wazuh 4 agent works,
+  whichever way it was installed or changed: the guard checks the two statistics files Wazuh documents
+  (`wazuh-agentd.state`, `wazuh-logcollector.state`) against the system's own view of the agent's processes
+  (`/proc`, `ss`) and leaves aside what does not fit, confirming then from the system's view alone; dropped messages
+  are counted from the reader's statistics, the agent's log is a second source. The doses are at most a quarter of a
+  batch of the reader (`logcollector.max_lines`, now 1000), so the agents before 4.12, which drop the line after a
+  full batch (a Wazuh bug, found by `tests/agent-contract` on every version from 4.0 to 4.11), lose no event either.
+  The guard looks every second while it feeds or waits for the manager's confirmation, every five seconds once
+  everything is confirmed (about 1.5 % of one CPU while nothing happens).
+* The agent's configuration is written for the version installed (an older agent refuses to start with an element
+  it does not know): by the first boot, by `esetlog agent-upgrade` (now any Wazuh 4 version, also older, as
+  4.14.11 or 4.14.11-1) and, when the running agent does not read the feed, by the guard, which then restarts it
+  (rule 100616). The files the appliance puts into the agent's directory belong to its group (`ossec` before 4.2),
+  the agent finds the enrollment password by the file's full path (an agent before 4.2 runs in `/` and missed it),
+  and an agent of 4.0, which knows no enrollment of its own, is enrolled through `agent-auth`.
+* The installer medium carries the newest Wazuh 4 agent of the repository when the ISO is built (the published ISOs),
+  or the version chosen with `WAZUH_AGENT_VERSION` in `installer/build.env`; apt verifies the package with the key
+  shipped in the appliance, and the build names the version in `BUILD-INFO`. The build-host workflow (`build.sh`)
+  takes the same setting; without a version the first boot installs the newest agent from the repository.
+* `DELIVERY_GUARD` (`auto`, the default, or `off`): off, the guard only feeds the agent, without holding back and
+  without feeding again (alert 100624, then rule 100599 every day); a shared setting of an HA pair (`esetlog
+  set-delivery-guard`).
+* The receiver always writes the hourly files: no file is pinned while the agent is stopped, the start of rsyslog
+  waits for nothing of the agent, and the agent's start waits for no node (the nodes that answer are still put
+  first). Removed: `esetlog-wait-agent`, the lookup table `freeze.json`.
+* Root takes nothing from the event store that the receiver could have placed there: the guard makes its feed
+  directory itself (removing whatever else it finds under that name), reads only regular files named
+  `eset-YYYYMMDD-HH.json`, never through a symbolic link and only as the file it listed, and writes only to the feed
+  file it made. The retention touches no other name either: in 1.0.x a file with a line end in its name, which the
+  receiver can create there, made the size limit try to delete a piece of that name again and again.
+* The appliance's own logs are read by the agent itself, as on any host with the agent; they are rotated while the
+  agent runs and the manager answers.
+* Self-check, doctor, status and banner: the feed (the agent not reading it, nothing fed for 10 minutes, the views
+  the guard goes by), rule 100625 (level 12) when the ESET events do not reach the agent; `esetlog-watchdog` has a
+  systemd watchdog (a look that hangs for two minutes restarts it).
+* Rules: a single failed login to the ESET console (100581) is level 7 and a computer connected for the first time
+  (100784) level 6, so neither is mailed; a run of failed logins still is (100582). ESET Cloud Office Security
+  (100633, 100634) looks at the scan result only: a sender named "Malware Analysis", a copy to malware@ or an
+  attachment named malware.pdf no longer raise a malware alert. The repeat rules (100800-100833) compare
+  `collector_id` only, so ESET's two spellings of the time field (`occured`, `occurred`) no longer matter. The rules
+  of the delivery guard follow its new messages (100612-100620, 100624, 100599); new are 100625 and 100626.
+* Tests: `tests/agent-contract/run.sh` runs the appliance's guard against real agents of every tested version (4.0.4
+  to 4.14.11) and a real manager, whose archive must hold every event after a crash of the agent, a restart outside
+  its service, a manager frozen for a minute, a backlog of 5000 events, dropped messages and another agent version
+  installed under the running appliance; GitHub Actions runs it for these versions and every week for the newest
+  agent and manager. `tests/agent-start/run.sh` checks the feed without an agent, `tests/rules/run.sh` the rules on
+  the managers 4.9.2, 4.14.9 and 4.14.11, `tests/receiver/run.sh` the receiver with rsyslogd.
+* docs/INTERNALS.md for whoever changes the code: the state files with who writes and reads them, services and
+  timers, the guard's look and checkpoint, the tests; `scripts/check-internals.py` (in `scripts/validate.sh`) fails
+  for a state file the code names and the page does not list.
+
 ## 1.0.1 (2026-12-10)
 
 * Agent start: when the read positions the manager confirmed cannot be written for the new reader, the start

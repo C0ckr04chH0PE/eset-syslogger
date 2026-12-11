@@ -296,7 +296,7 @@
     <description>ESET audit: $(domain) / $(action) $(target) by $(dstuser): $(result)</description>
     <group>audit,</group>
   </rule>
-  <rule id="100581" level="12">
+  <rule id="100581" level="7">
     <if_sid>100580</if_sid>
     <action>Login attempt</action>
     <field name="result">^Failure$|^Failed$|^Fail</field>
@@ -1046,18 +1046,20 @@
     <description>ESET Cloud Office Security: test message from the console (Syslogs, Send test log)</description>
     <group>ecos,eset_test,</group>
   </rule>
-  <!-- ESET does not document the member that carries the scan result: these rules take any member, except the
-       addresses and the subject, whose value is the result (Malware, also "Malware (detected by ESET LiveGuard
-       Advanced)", or Error) -->
+  <!-- ESET does not document the member that carries the scan result: these rules take any member whose whole value
+       is the result (Malware, also "Malware (detected by ESET LiveGuard Advanced)", or Error), except the members
+       whose text a sender or an administrator chooses (addresses and names, subject, object and file name, applied
+       rules): a sender named "Malware Analysis" or a copy to malware@ raises nothing -->
+
   <rule id="100633" level="12">
     <if_sid>100631</if_sid>
-    <regex type="pcre2">"(?!(?:Subject|From|To|Sender|MailboxOwner|FileName)")[A-Za-z]+":"(?i:malware)</regex>
+    <regex type="pcre2">"(?!(?:Subject|From|FromName|To|Cc|ReplyTo|Sender|MailboxOwner|FileName|Object|AppliedRules)")[A-Za-z]+":"(?i:malware)(?:"| [(])</regex>
     <description>ESET Cloud Office Security: MALWARE (from $(From) to $(To), subject $(Subject))</description>
     <group>ecos,ecos_scan,malware,eset_r100633,</group>
   </rule>
   <rule id="100634" level="12">
     <if_sid>100631</if_sid>
-    <regex type="pcre2">"(?!(?:Subject|From|To|Sender|MailboxOwner|FileName)")[A-Za-z]+":"Error"</regex>
+    <regex type="pcre2">"(?!(?:Subject|From|FromName|To|Cc|ReplyTo|Sender|MailboxOwner|FileName|Object|AppliedRules)")[A-Za-z]+":"Error"</regex>
     <description>ESET Cloud Office Security: scan ERROR (from $(From) to $(To), subject $(Subject))</description>
     <group>ecos,ecos_scan,eset_r100634,</group>
   </rule>
@@ -1102,7 +1104,7 @@
     <description>ESET HIPS of HIGH SEVERITY: $(application), $(operation) $(target) on $(ipv4), rule $(rule_name), action $(action)</description>
     <group>hips,eset_notification_equivalent,eset_r100783,</group>
   </rule>
-  <rule id="100784" level="12">
+  <rule id="100784" level="6">
     <if_sid>100580</if_sid>
     <field name="domain">^Computer$</field>
     <action type="pcre2">^Create$</action>
@@ -1122,9 +1124,11 @@
 
   <!-- 100800-100833: the same event a second time (sent again by the appliance after a failure, or by ESET after a
        broken connection). Each mailing rule for one event has a group of its own (eset_r<id>) and a repeat rule: a
-       copy with the same collector_id (the appliance's hash of the event as received) and time (occured; TimeStamp
-       for ECOS) as an alert of that rule in the last 15 minutes, from either node of a pair, is logged at level 3
-       and not mailed. A copy can only pass for an alert that says the same. The manager keeps alerts in memory only
+       copy with the same collector_id (the appliance's 64-bit hash of the event as received; no field of ESET is
+       compared, so a change of ESET's field names cannot break it) as an alert of that rule in the last 15 minutes,
+       from either node of a pair, is logged at level 3 and not mailed. A copy can only pass for an alert that says
+       the same; two different events would have to share the hash within 15 minutes in one rule, and even then the
+       second is still logged and stored, only not mailed. The manager keeps alerts in memory only
        (memory_size, 8192 of all agents by default): a copy that comes much later, through another node of a Wazuh
        cluster or after a restart of the manager is mailed again. No repeat rule for 100581: identical failed logins
        of one second are separate attempts, and 100582 has to count them.
@@ -1133,7 +1137,6 @@
     <if_sid>100503</if_sid>
     <if_matched_group>eset_r100503</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100503, not mailed: ESET PROTECT [$(severity)] $(event_type) on $(ipv4)</description>
     <options>no_email_alert</options>
@@ -1143,7 +1146,6 @@
     <if_sid>100504</if_sid>
     <if_matched_group>eset_r100504</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100504, not mailed: ESET detection: web shell $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
     <options>no_email_alert</options>
@@ -1153,7 +1155,6 @@
     <if_sid>100510</if_sid>
     <if_matched_group>eset_r100510</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100510, not mailed: ESET detection: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
     <options>no_email_alert</options>
@@ -1163,7 +1164,6 @@
     <if_sid>100511</if_sid>
     <if_matched_group>eset_r100511</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100511, not mailed: ESET detection NOT HANDLED: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri) (user $(username), process $(processname))</description>
     <options>no_email_alert</options>
@@ -1173,7 +1173,6 @@
     <if_sid>100512</if_sid>
     <if_matched_group>eset_r100512</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100512, not mailed: ESET detection $(threat_name) ($(threat_type)) on $(ipv4): endpoint restart required</description>
     <options>no_email_alert</options>
@@ -1183,7 +1182,6 @@
     <if_sid>100518</if_sid>
     <if_matched_group>eset_r100518</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100518, not mailed: ESET detection of RANSOMWARE: $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken), handled: $(threat_handled)</description>
     <options>no_email_alert</options>
@@ -1193,7 +1191,6 @@
     <if_sid>100519</if_sid>
     <if_matched_group>eset_r100519</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100519, not mailed: ESET detection NOT HANDLED: web shell $(threat_name) on $(ipv4), object $(object_uri)</description>
     <options>no_email_alert</options>
@@ -1203,7 +1200,6 @@
     <if_sid>100561</if_sid>
     <if_matched_group>eset_r100561</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100561, not mailed: ESET Inspect CRITICAL: $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
     <options>no_email_alert</options>
@@ -1213,7 +1209,6 @@
     <if_sid>100565</if_sid>
     <if_matched_group>eset_r100565</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100565, not mailed: ESET Inspect (very high): $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
     <options>no_email_alert</options>
@@ -1223,7 +1218,6 @@
     <if_sid>100571</if_sid>
     <if_matched_group>eset_r100571</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100571, not mailed: ESET NEW incident [$(severity)]: $(name), devices: $(device_count), indicators: $(indicator_count) - $(url)</description>
     <options>no_email_alert</options>
@@ -1233,7 +1227,6 @@
     <if_sid>100583</if_sid>
     <if_matched_group>eset_r100583</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100583, not mailed: ESET audit: console account change - $(action) $(target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1243,7 +1236,6 @@
     <if_sid>100588</if_sid>
     <if_matched_group>eset_r100588</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100588, not mailed: ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(detail) (no more ESET events to Wazuh)</description>
     <options>no_email_alert</options>
@@ -1253,7 +1245,6 @@
     <if_sid>100589</if_sid>
     <if_matched_group>eset_r100589</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100589, not mailed: ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(action) (no more ESET events to Wazuh)</description>
     <options>no_email_alert</options>
@@ -1263,7 +1254,6 @@
     <if_sid>100640</if_sid>
     <if_matched_group>eset_r100640</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100640, not mailed: ESET Live Terminal: REMOTE TERMINAL SESSION opened by $(dstuser), endpoint $(ipv4): $(detail)</description>
     <options>no_email_alert</options>
@@ -1273,7 +1263,6 @@
     <if_sid>100642</if_sid>
     <if_matched_group>eset_r100642</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100642, not mailed: ESET audit: REMOTE TERMINAL session - $(domain) / $(action) by $(dstuser): $(detail)</description>
     <options>no_email_alert</options>
@@ -1283,7 +1272,6 @@
     <if_sid>100643</if_sid>
     <if_matched_group>eset_r100643</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100643, not mailed: ESET Inspect audit: REMOTE TERMINAL session - $(action) by $(dstuser): $(detail)</description>
     <options>no_email_alert</options>
@@ -1293,7 +1281,6 @@
     <if_sid>100704</if_sid>
     <if_matched_group>eset_r100704</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100704, not mailed: ESET task created, type Delete ransomware remediation backup: $(detail) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1303,7 +1290,6 @@
     <if_sid>100708</if_sid>
     <if_matched_group>eset_r100708</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100708, not mailed: ESET task created, type Isolate computer from network: $(detail) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1313,7 +1299,6 @@
     <if_sid>100712</if_sid>
     <if_matched_group>eset_r100712</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100712, not mailed: ESET task created, type Restore ransomware remediation backup: $(detail) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1323,7 +1308,6 @@
     <if_sid>100721</if_sid>
     <if_matched_group>eset_r100721</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100721, not mailed: ESET task created, type Stop managing (uninstall ESET Management Agent): $(detail) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1333,7 +1317,6 @@
     <if_sid>100726</if_sid>
     <if_matched_group>eset_r100726</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100726, not mailed: ESET task created, type Run command: $(detail) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1343,7 +1326,6 @@
     <if_sid>100729</if_sid>
     <if_matched_group>eset_r100729</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100729, not mailed: ESET task created, type Anti-Theft actions: $(detail) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1353,7 +1335,6 @@
     <if_sid>100745</if_sid>
     <if_matched_group>eset_r100745</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100745, not mailed: ESET task run, type Delete ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1363,7 +1344,6 @@
     <if_sid>100749</if_sid>
     <if_matched_group>eset_r100749</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100749, not mailed: ESET task run, type Isolate computer from network: task $(task_name) on $(task_target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1373,7 +1353,6 @@
     <if_sid>100753</if_sid>
     <if_matched_group>eset_r100753</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100753, not mailed: ESET task run, type Restore ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1383,7 +1362,6 @@
     <if_sid>100762</if_sid>
     <if_matched_group>eset_r100762</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100762, not mailed: ESET task run, type Stop managing (uninstall ESET Management Agent): task $(task_name) on $(task_target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1393,7 +1371,6 @@
     <if_sid>100767</if_sid>
     <if_matched_group>eset_r100767</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100767, not mailed: ESET task run, type Run command: task $(task_name) on $(task_target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1403,7 +1380,6 @@
     <if_sid>100770</if_sid>
     <if_matched_group>eset_r100770</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100770, not mailed: ESET task run, type Anti-Theft actions: task $(task_name) on $(task_target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1413,7 +1389,6 @@
     <if_sid>100771</if_sid>
     <if_matched_group>eset_r100771</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100771, not mailed: ESET task run, type Live Terminal: task $(task_name) on $(task_target) by $(dstuser)</description>
     <options>no_email_alert</options>
@@ -1423,7 +1398,6 @@
     <if_sid>100782</if_sid>
     <if_matched_group>eset_r100782</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100782, not mailed: ESET detection in MEMORY (advanced memory scanner): $(threat_name) ($(threat_type)) on $(ipv4), action: $(action_taken)</description>
     <options>no_email_alert</options>
@@ -1433,7 +1407,6 @@
     <if_sid>100783</if_sid>
     <if_matched_group>eset_r100783</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100783, not mailed: ESET HIPS of HIGH SEVERITY: $(application), $(operation) $(target) on $(ipv4), rule $(rule_name), action $(action)</description>
     <options>no_email_alert</options>
@@ -1443,7 +1416,6 @@
     <if_sid>100784</if_sid>
     <if_matched_group>eset_r100784</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>occured</same_field>
     <global_frequency />
     <description>Repeat of 100784, not mailed: ESET: NEW COMPUTER connected for the first time: $(detail)</description>
     <options>no_email_alert</options>
@@ -1453,7 +1425,6 @@
     <if_sid>100633</if_sid>
     <if_matched_group>eset_r100633</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>TimeStamp</same_field>
     <global_frequency />
     <description>Repeat of 100633, not mailed: ESET Cloud Office Security: MALWARE (from $(From) to $(To), subject $(Subject))</description>
     <options>no_email_alert</options>
@@ -1463,7 +1434,6 @@
     <if_sid>100634</if_sid>
     <if_matched_group>eset_r100634</if_matched_group>
     <same_field>collector_id</same_field>
-    <same_field>TimeStamp</same_field>
     <global_frequency />
     <description>Repeat of 100634, not mailed: ESET Cloud Office Security: scan ERROR (from $(From) to $(To), subject $(Subject))</description>
     <options>no_email_alert</options>
@@ -1521,39 +1491,60 @@
     <description>eset-syslogger: ESET stopped sending (no heartbeat): check the ESET console, certificate and source addresses</description>
     <group>eset,availability,</group>
   </rule>
+  <!-- the daily reminder while the delivery guard is off; the moment it was set off is rule 100624 -->
+  <rule id="100599" level="10">
+    <if_sid>100597</if_sid>
+    <match>delivery guard OFF</match>
+    <description>eset-syslogger: the delivery guard is OFF (set by the administrator): the guard only feeds the Wazuh agent, events in flight when a connection breaks can be lost</description>
+    <group>availability,</group>
+  </rule>
+  <!-- the self-check finds that the ESET events do not reach the agent: the delivery guard is not running, the agent
+       does not hold the feed file open, or nothing has been fed for ten minutes although events wait -->
+  <rule id="100625" level="12">
+    <if_sid>100597</if_sid>
+    <match>are not fed to the agent|do not reach it|nothing fed to the Wazuh agent</match>
+    <description>eset-syslogger: the ESET events do not reach the Wazuh agent on the appliance (the message says why); they wait on the appliance within the retention</description>
+    <group>eset,availability,</group>
+  </rule>
 
-  <!-- delivery to the manager: the outage guard (esetlog-watchdog) and the hooks of the agent's unit
+  <!-- delivery to the manager: the delivery guard (esetlog-watchdog) and the hooks of the agent's unit
        (esetlog-agent), both from the appliance's system log -->
   <rule id="100611" level="3">
     <program_name>^esetlog-watchdog$</program_name>
-    <description>eset-syslogger outage guard (the message is in the full log)</description>
+    <description>eset-syslogger delivery guard (the message is in the full log)</description>
   </rule>
   <rule id="100612" level="12">
     <if_sid>100611</if_sid>
     <match>manager not answering</match>
-    <description>eset-syslogger: the Wazuh manager did not answer the appliance: event reading was paused, the events waited on the appliance</description>
+    <description>eset-syslogger: the Wazuh manager did not answer the appliance: event feeding was paused, the events waited on the appliance</description>
     <group>availability,</group>
   </rule>
   <rule id="100613" level="5">
     <if_sid>100611</if_sid>
-    <match>event reading continued where it stopped</match>
-    <description>eset-syslogger: event reading continued after a pause, nothing is repeated</description>
+    <match>continues where it stopped</match>
+    <description>eset-syslogger: event feeding continued after a pause, nothing is repeated</description>
   </rule>
   <rule id="100614" level="7">
     <if_sid>100611</if_sid>
-    <match>restarting the agent, it reads again</match>
-    <description>eset-syslogger: events are read again from the positions the manager had confirmed (some events arrive a second time)</description>
+    <match>fed again from the positions</match>
+    <description>eset-syslogger: the events are fed again from the positions the manager had confirmed, as something may have been lost on the way (the message says what; some events arrive a second time)</description>
     <group>availability,</group>
   </rule>
   <rule id="100615" level="4">
     <if_sid>100611</if_sid>
-    <match>event reading held back</match>
-    <description>eset-syslogger: event reading held back while the agent sends a backlog</description>
+    <match>feeding held back</match>
+    <description>eset-syslogger: event feeding held back while the agent sends a backlog</description>
   </rule>
-  <rule id="100616" level="5">
+  <rule id="100616" level="12">
     <if_sid>100611</if_sid>
-    <match>the receiver continues in</match>
-    <description>eset-syslogger: the event file written while no reader followed has passed 1 GB, a new one was started</description>
+    <match>does not read the feed</match>
+    <description>eset-syslogger: the Wazuh agent on the appliance does not read the event feed; the delivery guard restarts it (the message says why)</description>
+    <group>eset,availability,</group>
+  </rule>
+  <rule id="100626" level="5">
+    <if_sid>100611</if_sid>
+    <match>goes by the system's view</match>
+    <description>eset-syslogger: a statistics file of the installed Wazuh agent does not fit; the delivery guard confirms deliveries from the system's view of the agent (later, nothing is lost)</description>
   </rule>
   <rule id="100617" level="3">
     <program_name>^esetlog-agent$</program_name>
@@ -1561,18 +1552,24 @@
   </rule>
   <rule id="100618" level="5">
     <if_sid>100617</if_sid>
-    <match>are sent again</match>
-    <description>eset-syslogger: after the agent's start, what was read before and not confirmed is sent again (some events arrive a second time)</description>
+    <match>are fed again</match>
+    <description>eset-syslogger: after the agent's start, the events the manager had not confirmed are fed again (some events arrive a second time)</description>
   </rule>
   <rule id="100619" level="10">
     <if_sid>100617</if_sid>
     <match>ERROR</match>
-    <description>eset-syslogger: the confirmed read positions could not be set at the agent's start</description>
+    <description>eset-syslogger: an error at the start or stop of the Wazuh agent on the appliance (the message says what)</description>
   </rule>
-  <rule id="100620" level="6">
+  <rule id="100620" level="4">
     <if_sid>100617</if_sid>
-    <match>waiting for a Wazuh node</match>
-    <description>eset-syslogger: the agent's start waited for a Wazuh node to answer</description>
+    <match>not everything fed was confirmed</match>
+    <description>eset-syslogger: an orderly stop of the agent did not get the manager's confirmation in time; the next start feeds the rest again</description>
+  </rule>
+  <!-- the delivery guard was set off by the administrator -->
+  <rule id="100624" level="12">
+    <if_sid>100611</if_sid>
+    <match>delivery guard OFF</match>
+    <description>eset-syslogger: the delivery guard was set OFF: it only feeds the Wazuh agent, events in flight when a connection breaks can be lost</description>
     <group>availability,</group>
   </rule>
 
@@ -1591,7 +1588,7 @@
   <rule id="100623" level="9">
     <if_sid>100621, 100622, 700</if_sid>
     <match>message queue is full|Agent buffer is full|Socket busy, discarding|Unable to send message to|Partial write to server|Error creating encrypted message</match>
-    <description>eset-syslogger: the Wazuh agent on the appliance dropped a message; the outage guard has the files read again from the confirmed positions</description>
+    <description>eset-syslogger: the Wazuh agent on the appliance dropped a message; the delivery guard feeds the ESET events again from the confirmed positions (a line of the appliance's own logs, or an event with the guard off, is lost)</description>
     <group>availability,</group>
   </rule>
 

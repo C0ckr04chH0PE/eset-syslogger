@@ -1,11 +1,14 @@
 [Unit]
-Description=eset-syslogger: outage guard (pauses event reading while the Wazuh manager does not answer, keeps the read positions the manager has confirmed)
+Description=eset-syslogger: delivery guard (feeds the ESET events to the Wazuh agent, holds them back while the manager does not answer, feeds again what the manager has not confirmed)
 After=esetlog-precreate.service
 
 [Service]
 ExecStart=/usr/local/sbin/esetlog-watchdog --loop
 Restart=always
 RestartSec=5
+# the guard reports after every look (systemd-notify): one that hangs for two minutes gets it restarted
+WatchdogSec=120
+NotifyAccess=all
 
 [Install]
 WantedBy=multi-user.target

@@ -16,14 +16,14 @@ CERT_END=$(openssl x509 -in /etc/esetlog/tls/server.crt -noout -enddate 2>/dev/n
 # as "activating" instead of "inactive" (the timer replaces the banner within a minute)
 ust(){ s=$(systemctl is-active "$1" 2>/dev/null); if [ "$s" = inactive ] && [ -n "$(systemctl show "$1" -p Job --value 2>/dev/null)" ]; then s=activating; fi; printf '%s' "$s"; }
 RS=$(ust rsyslog); WZ=$(ust wazuh-agent); FW=$(ust nftables)
-WZS=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state 2>/dev/null)
+WZS=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state /var/ossec/var/run/ossec-agentd.state 2>/dev/null | head -n 1)
 # the Wazuh node the agent reports to right now (one of the nodes of WAZUH_MANAGER)
 if [ -f /usr/local/lib/esetlog/nodes.sh ]; then . /usr/local/lib/esetlog/nodes.sh; ACT=$(agent_active_node); [ -z "$ACT" ] || WZS="${WZS:-?} to $ACT"; fi
-# the outage guard notes the pause in UTC; the banner shows local time, like its other times
-if [ -f /run/esetlog/logcollector-paused ] && [ "$(cat /run/esetlog/pause-reason 2>/dev/null)" != buffer ]; then
-  P=$(cat /run/esetlog/logcollector-paused 2>/dev/null); PL=""
+# the delivery guard notes a pause in UTC; the banner shows local time, like its other times
+if [ -f /run/esetlog/feed-paused ] && [ "$(cat /run/esetlog/pause-reason 2>/dev/null)" = outage ]; then
+  P=$(cat /run/esetlog/feed-paused 2>/dev/null); PL=""
   [ -z "$P" ] || PL=$(date -d "$P" '+%F %H:%M' 2>/dev/null)
-  PL="${PL:-$P}"; WZS="${WZS:-?}, reading paused${PL:+ since $PL}"
+  PL="${PL:-$P}"; WZS="${WZS:-?}, feeding paused${PL:+ since $PL}"
 fi
 HB=$(tail -1 /var/log/esetlog/heartbeat.log 2>/dev/null | cut -c1-19)
 LASTEV=$(tail -1 /var/log/esetlog/eset-audit.log 2>/dev/null | cut -c1-19)
@@ -40,6 +40,15 @@ ADM="${ADMIN_USER:-admin}"
 NOTE=""
 [ -f /etc/esetlog/state/firstboot.failed ] && NOTE="FIRST BOOT FAILED at $(cut -c1-19 /etc/esetlog/state/firstboot.failed)
   see /var/log/esetlog/firstboot.log and: sudo esetlog doctor"
+# the delivery guard (guard.sh) off: what the agent has in flight when a connection breaks can be lost
+if [ -f /usr/local/lib/esetlog/guard.sh ]; then
+  . /usr/local/lib/esetlog/delivery.sh; . /usr/local/lib/esetlog/guard.sh
+  if [ "$(guard_mode)" = off ]; then
+    NOTE="${NOTE:+$NOTE
+}DELIVERY GUARD OFF (set by the administrator): events in
+  flight when a connection breaks can be lost; see: sudo esetlog status"
+  fi
+fi
 [ -n "${TEST_SOURCES:-}" ] && NOTE="${NOTE:+$NOTE
 }test sources still allowed on 6514: ${TEST_SOURCES}
   to remove them: sudo esetlog set-test-sources \"\""

@@ -1,61 +1,31 @@
 #!/bin/sh
-# esetlog-agent-prestop - ExecStop of wazuh-agent, before "wazuh-control stop": keeps small what the next start
-# reads again. A stop loses nothing: the next start reads from the confirmed positions (esetlog-agent-prestart).
-#   * from now until the next reader has taken over, the receiver keeps writing its current file (outage.sh)
-#   * a reader the outage guard paused (SIGSTOP) is ended without being continued: woken, its threads would read
-#     everything that accumulated during the pause and hand it to an agent process that is about to stop
-#   * a running reader of a connected agent, on an orderly stop or restart: wait up to STOP_WAIT s for the manager
-#     to confirm a checkpoint (delivery.sh). The reader is stopped once the checkpoint has settled, so nothing more
-#     is read, and ended once it is confirmed; the next start then repeats only what was read between the save of
-#     those positions and the stop of the reader, nothing if no event came in meanwhile. Without a confirmation in
-#     time the stop goes on, and the next start repeats what was read since the last one.
-#   * a restart the outage guard asked for, to read again, does not wait
+# esetlog-agent-prestop - ExecStop of wazuh-agent, before "wazuh-control stop": nothing more is fed, and an orderly stop
+# or restart of an agent the manager answers waits up to STOP_WAIT s for the manager to confirm what was fed, so the
+# next start feeds little or nothing again. A stop loses nothing: the next start feeds again from the positions the
+# manager has confirmed (esetlog-agent-prestart). The guard goes on confirming meanwhile.
+#   * a stop while something may have been lost (a rewind is due) or with the delivery guard off does not wait
 set -u
 . /usr/local/lib/esetlog/outage.sh
 . /usr/local/lib/esetlog/delivery.sh
+. /usr/local/lib/esetlog/guard.sh
 RUND=/run/esetlog
 STOP_WAIT=45                              # s: how long an orderly stop waits for the manager's confirmation
 say(){ logger -t esetlog-agent "$*"; }
 mkdir -p "$RUND"
-rm -f "$RUND/not-connected-since" "$RUND/reconnected-since"   # the next start gets the handshake grace again
-exec 9>"$RUND/guard.lock"; flock -w 20 9 || true                # no look of the outage guard in between
-lc=$(reader_pid)
-[ -n "$lc" ] || exit 0
-[ -n "$(pinned_file)" ] || pin_file "/var/log/eset/eset-$(date -u +%Y%m%d-%H).json"
-end_reader(){ kill -KILL "$lc" 2>/dev/null; i=0; while [ -d "/proc/$lc" ] && [ "$i" -lt 20 ]; do sleep 0.25; i=$((i+1)); done; }
-
-if [ "$(reader_state "$lc")" = "T" ]; then
-  since=$(cat "$ESETLOG_PAUSE_FLAG" 2>/dev/null)
-  end_reader
-  say "paused reader (since ${since:-?}) ended without being woken: nothing more is read, the next start reads from the confirmed positions"
-  rm -f "$ESETLOG_PAUSE_FLAG" "$ESETLOG_PAUSE_REASON"
-  exit 0
-fi
-[ ! -f "$ESETLOG_REWIND" ] || exit 0                            # the guard restarts the agent to read again: no wait
-[ ! -s "$ESETLOG_UNSURE" ] || exit 0                            # a dropped message: the next start reads again anyway
-apid=$(agentd_pid); agent_sockets; conn=${A_conn:-}
-agent_state_read || exit 0
-# nobody to confirm anything, or processes and a connection the guard does not follow
-agent_answering && [ -n "$conn" ] || exit 0
-[ "$(cat "$ESETLOG_CONN" 2>/dev/null)" = "$apid|$conn" ] && [ "$(cat "$ESETLOG_PROCS" 2>/dev/null)" = "$apid $lc" ] || exit 0
-
-# keep a candidate in progress only if no event was read since it was taken
-events_at(){ jq -c '[(.files // [])[] | select(.path | startswith("/var/log/eset/")) | {path, offset: (.offset | tonumber)}] | sort_by(.path)' "$1" 2>/dev/null; }
-if [ -s "$ESETLOG_CAND" ] && [ "$(events_at "$ESETLOG_CAND")" != "$(events_at "$ESETLOG_AGENT_FS")" ]; then checkpoint_drop; fi
-t0=$(date +%s); ok=0; stopped=0; of=""
+rm -f "$RUND/reconnected-since"
+agent_link
+echo "${L_pid:-0}" > "$ESETLOG_STOPPING"
+[ "$(guard_mode)" = on ] || exit 0
+[ ! -s "$ESETLOG_UNSURE" ] || exit 0
+all_confirmed && exit 0
+agent_state_read || true; guard_views_read
+answering || exit 0
+t0=$(date +%s)
 while [ $(( $(date +%s) - t0 )) -lt "$STOP_WAIT" ]; do
-  agent_state_read && agent_answering || break
-  agent_sockets; [ "$A_conn" = "$conn" ] || break               # connection lost meanwhile: the next start reads again
-  [ -z "$(agent_log_trouble)" ] || break
-  [ "$stopped" = 1 ] || flow_look ok
-  [ -n "$of" ] || of=$(checkpoint_candidate_time)
-  if checkpoint_step "$conn"; then ok=1; break; fi
-  if [ "$stopped" = 0 ] && checkpoint_settled; then
-    kill -STOP "$lc" 2>/dev/null; stopped=1; rm -f "$ESETLOG_FLOW"   # settled: nothing more is read
-  fi
+  all_confirmed && break
+  [ ! -s "$ESETLOG_UNSURE" ] || break
   sleep 2
 done
-[ "$stopped" = 0 ] || end_reader
-if [ "$ok" = 1 ]; then say "orderly stop: the manager has confirmed the read positions of $(delivered_time) (waited $(( $(date +%s) - t0 )) s); the next start continues from there"
-else say "orderly stop: no confirmation within $(( $(date +%s) - t0 )) s (candidate: ${of:-none}), the next start reads again from the positions confirmed before ($(delivered_time))"; fi
+if all_confirmed; then say "orderly stop: the manager has confirmed everything fed (waited $(( $(date +%s) - t0 )) s)"
+else say "orderly stop: not everything fed was confirmed within $(( $(date +%s) - t0 )) s, the next start feeds again from the positions confirmed at $(delivered_time)"; fi
 exit 0

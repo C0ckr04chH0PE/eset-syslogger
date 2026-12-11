@@ -1,10 +1,12 @@
 #!/bin/sh
 # esetlog-smoke - quick health check of the appliance: pass/fail lines (run with sudo, or esetlog doctor)
+# shellcheck disable=SC2154  # the S_, L_ and FR_ names come from delivery.sh
 rc=0; ok(){ echo "OK   $*"; }; fail(){ echo "FAIL $*"; rc=1; }
 . /etc/esetlog/config 2>/dev/null || true
 . /usr/local/lib/esetlog/nodes.sh
 . /usr/local/lib/esetlog/outage.sh
 . /usr/local/lib/esetlog/delivery.sh
+. /usr/local/lib/esetlog/guard.sh
 . /usr/local/lib/esetlog/ha.sh
 . /usr/local/lib/esetlog/edr.sh
 [ -f /etc/esetlog/state/firstboot.failed ] && fail "first boot FAILED at $(cat /etc/esetlog/state/firstboot.failed): see /var/log/esetlog/firstboot.log"
@@ -14,28 +16,31 @@ done
 [ "$(stat -c %U /var/log/esetlog 2>/dev/null)" = root ] && ok "/var/log/esetlog owned by root (receiver only appends)" || fail "/var/log/esetlog not owned by root"
 grep -q "^http" /etc/apt/mirrors/debian.list 2>/dev/null && ok "apt mirror list rendered ($(cat /etc/apt/mirrors/debian.list))" || fail "apt mirror list missing"
 if [ -f /run/esetlog/reboot-due ]; then
-  if [ "${AUTO_REBOOT:-yes}" = yes ]; then echo "note a restart is due since $(cat /run/esetlog/reboot-due) (updated packages): the next update window makes it, unless event reading is paused then"
+  if [ "${AUTO_REBOOT:-yes}" = yes ]; then echo "note a restart is due since $(cat /run/esetlog/reboot-due) (updated packages): the next update window makes it, unless event feeding is paused then"
   else echo "note a restart is due since $(cat /run/esetlog/reboot-due) (updated packages, AUTO_REBOOT=no): sudo systemctl reboot at a time of your choice"; fi
 fi
 [ -e /etc/apt/sources.list.d/wazuh.list ] && fail "Wazuh repository left enabled (blocked outside agent-upgrade)" || ok "Wazuh repository not enabled between upgrades"
 ss -tln | grep -q ':6514 ' && ok "listening on 6514" || fail "not listening on 6514"
 rsuser=$(ps -o user= -C rsyslogd 2>/dev/null | head -n 1); [ "$rsuser" = "esetlog" ] && ok "rsyslog runs as the unprivileged user esetlog" || fail "rsyslog runs as ${rsuser:-?} (expected esetlog)"
-if [ "$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state 2>/dev/null)" = connected ]; then
-  ok "Wazuh agent connected"
-  # the manager confirms what the agent has read about every half minute (delivery.sh)
-  da=$(delivered_age)
-  if [ -z "$da" ]; then echo "note the manager has not confirmed any read position yet (the first confirmation follows within a minute of the connection)"
-  elif [ "$da" -le 300 ]; then ok "the manager has confirmed everything read up to $(delivered_time) ($da s ago)"
-  else fail "the manager has not confirmed a read position for $da s (journalctl -t esetlog-watchdog, esetlog wazuh-log)"; fi
+agent_link; agent_state_read || true
+if [ "$S_status" = connected ] || [ -n "$L_conn" ]; then
+  ok "Wazuh agent connected${L_conn:+ (to ${L_conn##*-})}"
+  # the manager confirms what the guard has fed about every ten seconds (delivery.sh), while the guard is on
+  da=$(delivered_age); uc=$(unconfirmed)
+  if [ "$(guard_mode)" = off ]; then :
+  elif [ "${uc%% *}" = 0 ]; then ok "the manager has confirmed every event fed (last confirmation: $(delivered_time | sed 's/^$/none needed yet/'))"
+  elif [ -z "$da" ]; then echo "note the manager has confirmed nothing yet (the first confirmation follows within a minute of the connection)"
+  elif [ "$da" -le 300 ]; then ok "the manager has confirmed what was fed up to $(delivered_time) ($da s ago)"
+  else fail "the manager has confirmed nothing for $da s although ${uc%% *} bytes wait for its confirmation (journalctl -t esetlog-watchdog, esetlog wazuh-log)"; fi
 else
   fail "Wazuh agent not connected"
   pn=$(pause_note); [ -z "$pn" ] || echo "     note: $pn"
   # agent errors of the last 15 minutes (it goes round its node list in less). A refusal by a node that answered
   # (name taken, group missing, wrong password) is the cause, whatever a node that is down logged after it
   since=$(date -u -d '15 minutes ago' '+%Y/%m/%d %H:%M:%S' 2>/dev/null)     # the agent logs in UTC (its unit sets TZ)
-  errs=$(grep -E 'ERROR|WARNING' /var/ossec/logs/ossec.log 2>/dev/null | grep -iE 'enroll|group|password|authd|1515|1514|connect|duplicate|add agent')
+  errs=$(grep -E 'ERROR|WARNING' /var/ossec/logs/ossec.log 2>/dev/null | grep -iE 'enroll|group|password|authd|1515|1514|connect|duplicate|add agent|version')
   recent=$(printf '%s\n' "$errs" | awk -v s="$since" 'substr($0, 1, 19) >= s' | tail -n 60)
-  err=$(printf '%s\n' "$recent" | grep -iE 'duplicate|invalid group|password' | tail -n 1 | cut -c1-160)
+  err=$(printf '%s\n' "$recent" | grep -iE 'duplicate|invalid group|password|version' | tail -n 1 | cut -c1-160)
   if [ -n "$err" ]; then echo "     refused by the manager: $err"
   else
     err=$(printf '%s\n' "${recent:-$errs}" | tail -n 1 | cut -c1-160)
@@ -45,9 +50,16 @@ else
     *"Invalid group"*) echo "     hint: create the agent group on the manager (wazuh/README.md); the agent retries on its own" ;;
     *uplicate*) echo "     hint: the manager still holds an agent of this name that is not disconnected long enough to be replaced: remove that entry on the manager (manage_agents -r <id>) or choose another name with esetlog set-agent-name <name>; the agent then enrolls on its own" ;;
     *assword*) echo "     hint: enrollment password mismatch with the manager's authd.pass; set it again with: esetlog set-enroll-password" ;;
+    *ersion*) echo "     hint: the manager refuses an agent newer than itself (this one: $(agent_version)): install the manager's version with esetlog agent-upgrade <version>, or upgrade the manager" ;;
     *"Unable to connect"*|*"Connection refused"*|*imeout*) echo "     hint: manager not reachable on 1514/1515 tcp from the LAN interface (address, routing, manager firewall)" ;;
   esac
 fi
+# the delivery guard (guard.sh): off is the administrator's choice, a warning
+if [ "$(guard_mode)" = off ]; then
+  echo "note WARNING delivery guard OFF (set by the administrator): the guard only feeds the agent, events the agent holds when a connection breaks or a process ends are lost"
+else ok "delivery guard on; it goes by $(guard_views_note)"; fi
+echo "note $(guard_version_note)"
+nt=$(guard_agent_note); [ -z "$nt" ] || echo "note $nt"
 # the agent reports to one node at a time and moves down the list when it stops answering: a node that is down is
 # only a note while another one answers
 nn=$(nodes_count "${WAZUH_MANAGER:-}"); act=$(agent_active_node); up=0
@@ -72,14 +84,14 @@ openssl x509 -in /etc/esetlog/tls/server.crt -noout -checkend 2592000 >/dev/null
 # a completed handshake with a verified chain: "Verify return code: 0" alone is printed after a failed one too
 timeout 10 openssl s_client -connect 127.0.0.1:6514 -CAfile /etc/esetlog/tls/ca.pem -verify_return_error </dev/null 2>&1 | grep -q '^New, TLS' && ok "local TLS handshake" || fail "local TLS handshake"
 cur="/var/log/eset/eset-$(date -u +%Y%m%d-%H).json"; [ -f "$cur" ] && ok "current hour file exists" || fail "current hour file missing"
-jq -e --arg p "$cur" '(.files // [])[] | select(.path==$p)' /var/ossec/queue/logcollector/file_status.json >/dev/null 2>&1 && ok "Wazuh agent tails the current file" || fail "Wazuh agent does not tail the current file"
-lc=$(pgrep -f -x /var/ossec/bin/wazuh-logcollector | head -n 1)
-if [ -n "$lc" ]; then
-  case "$(awk '{print $3}' "/proc/$lc/stat" 2>/dev/null)" in
-    T) echo "note Wazuh logcollector is paused by the outage guard: $(pause_note)" ;;
-    *) ok "Wazuh logcollector running (pid $lc)" ;;
-  esac
-else fail "Wazuh logcollector process not found"; fi
+# the feed: the agent's reader holds the feed file open, and what waits to be fed
+ff=$(feed_current)
+if feed_reader; then ok "the Wazuh agent reads the feed file $ff (process $FR_pid)"
+else fail "the Wazuh agent does not hold the feed file ${ff:-(none yet)} open: the ESET events do not reach it (journalctl -t esetlog-watchdog)"; fi
+u=$(unfed)
+if [ "${u%% *}" = 0 ]; then ok "every event received is fed to the agent"
+elif [ -f "$ESETLOG_PAUSE_FLAG" ]; then echo "note ${u%% *} bytes wait to be fed: $(pause_note)"
+else echo "note ${u%% *} bytes in ${u##* } event file(s) wait to be fed (a few seconds' worth while events come in)"; fi
 nft list set inet filter eset_src | grep -q elements && ok "firewall set eset_src populated" || fail "firewall set eset_src empty"
 passwd -S root 2>/dev/null | grep -qE ' L ' && ok "root account locked" || fail "root account is not locked"
 adm="${ADMIN_USER:-admin}"; id "$adm" >/dev/null 2>&1 && id -nG "$adm" | grep -qw sudo && ok "administrator account $adm with sudo" || fail "administrator account $adm missing or without sudo"

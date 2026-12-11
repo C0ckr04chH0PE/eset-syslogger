@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# tests/rules/run.sh - the rules of wazuh/ on a real Wazuh manager: which rule and level prepared events get
+# Runs inside a container of the official manager image, as root (it installs the rules file there and restarts the
+# manager's daemons). GitHub Actions runs it for several manager versions; by hand:
+#   docker run -d --name wm -v "$PWD:/src:ro" wazuh/wazuh-manager:4.14.9
+#   docker exec wm bash /src/tests/rules/run.sh; docker rm -f wm
+# Each case sends JSON lines through wazuh-logtest, at the location of the appliance's event files, as the
+# appliance writes them (with collector_id and eset_collector), and checks the rule and level of the last line.
+set -uo pipefail
+SRC="$(cd "$(dirname "$0")/../.." && pwd)"
+LT=/var/ossec/bin/wazuh-logtest
+LOC=/var/log/eset/eset-20260101-00.json
+[ -x "$LT" ] || { echo "run it inside a Wazuh manager container"; exit 2; }
+fails=0; cases=0
+
+install -m 0660 -o root -g wazuh "$SRC/wazuh/eset-syslogger-rules.xml" /var/ossec/etc/rules/eset-syslogger-rules.xml
+/var/ossec/bin/wazuh-control restart > /tmp/rules-restart.log 2>&1 || /var/ossec/bin/wazuh-control start >> /tmp/rules-restart.log 2>&1
+# analysisd takes up logtest some seconds after its start, and the socket of the process before may still be there:
+# wait until an event goes through and gets one of these rules (wazuh-logtest prints its result on stderr; grep reads
+# all of it: with pipefail, grep -q would leave wazuh-logtest a closed pipe)
+probe(){ printf '%s\n' '{"event_type":"Probe_Event","severity":"Information"}' | timeout 20 "$LT" -l "$LOC" 2>&1 |
+  grep "id: '100[5-8][0-9][0-9]'" >/dev/null; }
+for _ in $(seq 1 90); do probe && break; sleep 2; done
+probe || { echo "the manager does not answer through wazuh-logtest with these rules"; tail -n 20 /var/ossec/logs/ossec.log; exit 2; }
+echo "manager $(/var/ossec/bin/wazuh-control info -v 2>/dev/null || true), rules $(grep -c '<rule id=' /var/ossec/etc/rules/eset-syslogger-rules.xml)"
+
+check(){ # check <what> <rule> <level> <line>...: the last line must get that rule and level (read at CHECK_LOC,
+  # by default the location of the event files)
+  local what=$1 want=$2 lvl=$3 out id lv
+  shift 3
+  cases=$((cases + 1))
+  out=$(printf '%s\n' "$@" | "$LT" -l "${CHECK_LOC:-$LOC}" 2>&1)
+  id=$(printf '%s\n' "$out" | sed -n "s/^[[:space:]]*id: '\([0-9]*\)'.*/\1/p" | tail -n 1)
+  lv=$(printf '%s\n' "$out" | sed -n "s/^[[:space:]]*level: '\([0-9]*\)'.*/\1/p" | tail -n 1)
+  if [ "$id" = "$want" ] && [ "$lv" = "$lvl" ]; then echo "  ok   $what: rule $id, level $lv"
+  else echo "  FAIL $what: rule ${id:-none} level ${lv:-none}, expected $want level $lvl"; fails=$((fails + 1)); fi
+}
+add(){ # add <json> <collector_id>: the members the appliance adds to an event
+  printf '%s' "$1" | sed 's/}[[:space:]]*$//' | tr -d '\n'
+  printf ',"collector_id":"%s","eset_collector":"eset-syslogger"}' "$2"
+}
+ecos(){ # ecos <extra members>: a scan result of ESET Cloud Office Security
+  add "{\"From\":\"sender@example.com\",\"To\":\"user@example.com\",\"Subject\":\"invoice\",\"MailboxOwner\":\"User\",\"Sender\":\"sender@example.com\",\"TimeStamp\":\"2026-01-01T12:00:00.000Z\",\"LogType\":\"scanResultLog\",$1}" "$2"
+}
+S="$SRC/tests/samples"
+
+echo "== ESET PROTECT and ECOS test messages, heartbeat"
+check "ESET PROTECT test message" 100508 3 "$(add "$(cat "$S/test.json")" 101)"
+check "ECOS test message" 100632 3 "$(add "$(cat "$S/ecos-test.json")" 102)"
+check "heartbeat" 100602 3 '{"srcip":"192.0.2.5","collector_event":"heartbeat","received":"2026-01-01T12:00:00Z","message":"<190>1 2026-01-01T12:00:00Z - ERAServer 1 - - HEARTBEAT","eset_collector":"eset-syslogger"}'
+
+echo "== ECOS scan results: the result value raises the alert, a sender's text does not"
+check "malware" 100633 12 "$(ecos '"ScanResult":"Malware"' 201)"
+check "malware found by ESET LiveGuard Advanced" 100633 12 "$(ecos '"ScanResult":"Malware (detected by ESET LiveGuard Advanced)"' 202)"
+check "scan error" 100634 12 "$(ecos '"ScanResult":"Error"' 203)"
+check "clean mail from a sender named Malware Analysis Team" 100631 3 "$(ecos '"FromName":"Malware Analysis Team","ScanResult":"Clean"' 204)"
+check "clean mail with a copy to malware@" 100631 3 "$(ecos '"Cc":"malware@example.com","ScanResult":"Clean"' 205)"
+check "clean mail with an attachment named malware.pdf" 100631 3 "$(ecos '"Object":"malware.pdf","ScanResult":"Clean"' 206)"
+
+echo "== console audit: levels that do not mail a single event"
+fail_login=$(sed 's/"result":"[^"]*"/"result":"Failed"/' "$S/audit.json")
+check "one failed console login (not mailed)" 100581 7 "$(add "$fail_login" 301)"
+new_pc='{"event_type":"Audit_Event","ipv4":"192.0.2.10","hostname":"ESET-CONSOLE","occured":"01-Jan-2026 12:00:00","severity":"Information","domain":"Computer","action":"Create","target":"PC-NEW","detail":"Creating found computer PC-NEW","user":"Administrator","result":"Success"}'
+check "a new computer (not mailed)" 100784 6 "$(add "$new_pc" 302)"
+check "five failed logins of one account in a row (mailed)" 100582 12 "$(add "$fail_login" 311)" "$(add "$fail_login" 312)" "$(add "$fail_login" 313)" "$(add "$fail_login" 314)" "$(add "$fail_login" 315)"
+
+echo "== copies of one event: the repeat rules compare collector_id only"
+# the sample is a test file (a potentially unwanted application, not mailed): made a trojan, a mailed detection
+threat=$(sed -e 's/"threat_type":"test file"/"threat_type":"trojan"/' -e 's/"threat_name":"Eicar"/"threat_name":"Win32\/Agent.TEST"/' "$S/threat.json")
+first=$(printf '%s\n' "$(add "$threat" 401)" | "$LT" -l "$LOC" 2>&1 | sed -n "s/^[[:space:]]*id: '\([0-9]*\)'.*/\1/p" | tail -n 1)
+echo "  (the malware sample alone: rule ${first:-none})"
+check "a copy with the same collector_id is a repeat, not mailed" "$(grep -B1 -A2 "<if_sid>$first</if_sid>" "$SRC/wazuh/eset-syslogger-rules.xml" | grep -m1 -o 'rule id="1008[0-9]*"' | grep -o '[0-9]*')" 3 "$(add "$threat" 402)" "$(add "$threat" 402)"
+respelled=$(printf '%s' "$threat" | sed 's/"occured"/"occurred"/')
+check "the same with ESET's other spelling (occurred)" "$(grep -B1 -A2 "<if_sid>$first</if_sid>" "$SRC/wazuh/eset-syslogger-rules.xml" | grep -m1 -o 'rule id="1008[0-9]*"' | grep -o '[0-9]*')" 3 "$(add "$respelled" 403)" "$(add "$respelled" 403)"
+check "a different event (another collector_id) is mailed again" "$first" 12 "$(add "$threat" 404)" "$(add "$threat" 405)"
+
+echo "== the appliance's own warnings (its system log, as rsyslog writes it)"
+syslog(){ printf '2026-12-11T01:00:00.000000+00:00 eset-syslogger %s: %s' "$1" "$2"; }
+CHECK_LOC=/var/log/syslog check "the delivery guard set off (mailed once)" 100624 12 "$(syslog esetlog-watchdog "WARNING: delivery guard OFF: set off by the administrator. The guard only feeds the agent from now on, it neither holds the events back nor feeds again")"
+CHECK_LOC=/var/log/syslog check "the daily reminder while the guard is off (not mailed)" 100599 10 "$(syslog esetlog-selfcheck "WARNING: delivery guard OFF (set by the administrator): the guard only feeds the agent")"
+CHECK_LOC=/var/log/syslog check "the ESET events do not reach the agent (self-check, mailed)" 100625 12 "$(syslog esetlog-selfcheck "WARNING: the Wazuh agent has not opened the feed file /var/log/eset/feed/eset-20261211T120000-000007.json for more than 10 minutes: the ESET events do not reach it")"
+CHECK_LOC=/var/log/syslog check "the delivery guard not running (self-check, mailed)" 100625 12 "$(syslog esetlog-selfcheck "WARNING: delivery guard (esetlog-watchdog) not active, the ESET events are not fed to the agent: restarting it")"
+CHECK_LOC=/var/log/syslog check "the manager does not answer: feeding paused (mailed)" 100612 12 "$(syslog esetlog-watchdog "manager not answering (agent status: disconnected, last answer 31 s ago): feeding paused, the events wait in /var/log/eset")"
+CHECK_LOC=/var/log/syslog check "fed again after a failure" 100614 7 "$(syslog esetlog-watchdog "the agent's connection to the manager was replaced (10.0.0.5:40000-10.0.0.9:1514 before, 10.0.0.5:40002-10.0.0.9:1514 now): the events are fed again from the positions the manager has confirmed (2026-12-11T00:59:50Z; 4096 bytes in 1 event file(s); some events arrive a second time)")"
+CHECK_LOC=/var/log/syslog check "the agent does not read the feed (mailed)" 100616 12 "$(syslog esetlog-watchdog "ERROR: the feed file /var/log/eset/feed/eset-20261211T120000-000007.json has not been opened by the agent's reader in 65 s: the Wazuh agent does not read the feed; restarting it")"
+CHECK_LOC=/var/log/syslog check "after the agent's start the unconfirmed events are fed again" 100618 5 "$(syslog esetlog-agent "agent start: 2048 bytes in 1 event file(s) the manager has not confirmed (2026-12-11T00:59:50Z) are fed again")"
+CHECK_LOC=/var/log/syslog check "another self-check warning" 100597 7 "$(syslog esetlog-selfcheck "WARNING: event store at 3900 MB of the 4096 MB cap")"
+
+echo
+if [ "$fails" = 0 ]; then echo "rules: $cases cases, all passed"; else echo "rules: $cases cases, $fails FAILED"; fi
+[ "$fails" = 0 ]

@@ -1,0 +1,188 @@
+# Internals
+
+For whoever changes the appliance's code: where it keeps its state, who writes and who reads each file, which
+services run when, and the states of the delivery guard and the HA pair. The reasons are in [DESIGN.md](DESIGN.md),
+the administration in [OPERATIONS.md](OPERATIONS.md). `scripts/check-internals.py` (part of `scripts/validate.sh`
+and of CI) fails when the code names a state file under `/run/esetlog`, `/var/lib/esetlog` or `/etc/esetlog/state`
+that this page does not list: a new file needs its row here.
+
+## Code
+
+| Path | What |
+| --- | --- |
+| `rootfs/usr/local/sbin/esetlog` | the administrator's tool (`esetlog help`); also applies the settings the other HA node sends |
+| `rootfs/usr/local/sbin/esetlog-watchdog` | the delivery guard: a look every second (every 5 s after a quiet look: everything fed read and confirmed, nothing to feed or held back), feeds the next dose, holds back while the manager does not answer, feeds again after a failure, moves the checkpoint, repairs an agent that does not read the feed |
+| `rootfs/usr/local/sbin/esetlog-agent-prestart`, `-prestop` | `ExecStartPre` and `ExecStop` of `wazuh-agent`: the order of the nodes, a new feed file fed from the confirmed positions; no more doses and a wait for a confirmation before a stop |
+| `rootfs/usr/local/lib/esetlog/delivery.sh` | the feed (doses, feed files), the checkpoint of confirmed positions, the views of the agent (its statistics files, `/proc`, `ss`) |
+| `rootfs/usr/local/lib/esetlog/guard.sh` | the delivery guard's setting (`DELIVERY_GUARD`), the views it trusts for each agent process, the agent version notes |
+| `rootfs/usr/local/lib/esetlog/outage.sh` | feeding held back (the flag the tools respect), the size of the event store |
+| `rootfs/usr/local/lib/esetlog/nodes.sh` | the Wazuh nodes: checks, order, the `<server>` blocks |
+| `rootfs/usr/local/lib/esetlog/agentconf.sh` | writes `ossec.conf` (from `rootfs/etc/esetlog/ossec.conf.tpl`) and `local_internal_options.conf` for the agent version installed |
+| `rootfs/usr/local/lib/esetlog/ha.sh`, `sbin/esetlog-ha` | the HA pair: shared settings, roles, the channel to the other node, the update order |
+| `rootfs/usr/local/lib/esetlog/edr.sh`, `sbin/esetlog-edr` | ESET's products on the appliance |
+| `rootfs/etc/rsyslog.conf` | the receiver |
+| `rootfs/usr/local/sbin/esetlog-*` (others) | one job each: `-precreate`, `-cleanup`, `-selfcheck`, `-smoke` (doctor), `-banner`, `-update`, `-upgrade`, `-tasks`, `-firstboot`, `-render`, `-trim`, `-fwlog`, `-rotate-ok` |
+
+## Services and timers
+
+| Unit | Runs | When, ordering |
+| --- | --- | --- |
+| `rsyslog` | the receiver, as the user `esetlog` | `ExecStartPre` `esetlog-precreate`; not ordered after the agent |
+| `wazuh-agent` | the agent (the package's own `ExecStart`), `TZ=UTC` | after `esetlog-precreate`; hooks `esetlog-agent-prestart` and `-prestop`; `Restart=on-failure` after 10 s |
+| `esetlog-watchdog` | the delivery guard, `--loop` | after `esetlog-precreate`, always restarted; `WatchdogSec=120` (a look that hangs restarts it) |
+| `esetlog-precreate` (+ timer) | the event store and its rights, empty hourly files for this and the next hour | at boot before the agent and the receiver, hourly at :45 |
+| `esetlog-cleanup` (+ timer) | retention of the event files | every 15 minutes |
+| `esetlog-rotate` (+ timer) | rotation of the logs the agent reads | hourly, `ExecCondition` `esetlog-rotate-ok` |
+| `esetlog-selfcheck` (+ timer) | warnings to `selfcheck.log`, repairs | 5 minutes after boot, then every 10 minutes |
+| `esetlog-banner` (+ timer) | the console's login screen and the SSH message | at boot, every minute |
+| `esetlog-update` (+ timer) | the update window | daily at `UPDATE_HOUR` |
+| `esetlog-upgrade-verify` (+ timer) | after an upgrade: keeps it, or rolls it back | every minute while an upgrade waits for its check |
+| `esetlog-fwlog` | copies kernel drops into `firewall.log` and `kernel.log` | always |
+| `esetlog-dns` | the local resolver while ESET's products use it | on demand |
+| `keepalived`, `esetlog-ha`, `esetlog-peer-sshd`, `esetlog-ha-pair` | the HA pair | HA nodes only |
+| `esetlog-trim`, `esetlog-firstboot-console` | after the installation | once |
+
+## State files
+
+`/run` is lost at every boot, `/var/lib` and `/etc` are kept. "Guard" is `esetlog-watchdog`, "start" and "stop" the
+agent unit's hooks.
+
+### Holding back
+
+| File | Written by | Read by | Meaning |
+| --- | --- | --- | --- |
+| `/run/esetlog/feed-paused` | guard; removed by start | guard, rotate-ok, update, selfcheck, banner, status | feeding is held back; holds the time |
+| `/run/esetlog/pause-reason` | guard; removed by start | guard, banner, status | `outage` (the manager does not answer) or `buffer` (the agent's send buffer fills up) |
+| `/run/esetlog/reconnected-since` | guard; removed by start and stop | guard | the manager answers again, feeding goes on once it has for 8 s |
+| `/run/esetlog/agent-started` | start | guard | the agent's last start through its service: 30 s for its handshake before a silent manager counts as an outage |
+| `/run/esetlog/guard.lock` | guard, start (`flock`) | | one of them at a time |
+| `/run/esetlog/said-incident`, `/run/esetlog/said-repair` | guard | guard | when that was last said or done (an incident with the guard off, a repair of the agent) |
+| `/run/esetlog-inject/inject.sock` | rsyslog (its runtime directory) | `esetlog-tasks` | the receiver's local socket for the appliance's own objects (task runs) |
+
+### The feed and the checkpoint (`delivery.sh`)
+
+| File | Written by | Read by | Meaning |
+| --- | --- | --- | --- |
+| `/var/log/eset/feed/eset-<time>-<n>.json` | guard, start | the Wazuh agent | the feed file the doses go to (one at a time; created empty, written once the reader holds it open) |
+| `/var/lib/esetlog/feed.seq` | guard, start | guard, start | the last number a feed file got: no name is used twice |
+| `/run/esetlog/feed-current` | guard, start | guard, status, doctor, selfcheck | `<feed file> <epoch created>` |
+| `/run/esetlog/feed-reader` | guard | guard, status, doctor, rotate-ok | `<pid> <fd> <epoch>`: the agent's process holding the feed file open |
+| `/run/esetlog/feed-dose` | guard, start | guard, status, selfcheck | `<bytes> <lines> <epoch>` of the feed file after the last dose |
+| `/run/esetlog/feed-read` | guard | guard | `<bytes> <epoch>`: the reader seen at that position since |
+| `/run/esetlog/feed-read-prev` | guard | guard | `<bytes> <epoch>`: the reader's position at the last look (what it has worked through since) |
+| `/run/esetlog/feed-base` | guard, start | guard | `/run/esetlog/fed` when the current feed file was made |
+| `/run/esetlog/feed-journal` | guard, start | guard | `<feed bytes> <feed lines> <offset> <inode> <event file>` after each dose into the current feed file: what a candidate takes for what the reader has read through |
+| `/run/esetlog/fed` | guard, start | guard, stop, cleanup (guard off), status | `<offset> <inode> <event file>`: fed since the last rewind |
+| `/var/lib/esetlog/delivered.json`, `delivered.json.prev` | guard | guard, start, stop, cleanup, selfcheck, status, doctor | the positions in the event files the manager has confirmed, with each file's inode; the confirmation before |
+| `/run/esetlog/checkpoint-candidate` | guard | guard | `/run/esetlog/fed` as it was when the candidate was taken |
+| `/run/esetlog/checkpoint-candidate.state` | guard | guard | its step: connection, times, counters, the view it goes by (`doc` or `sys`) |
+| `/run/esetlog/flowing-since` | guard; removed by start | guard | start of the current open way to the manager |
+| `/run/esetlog/agent-connection` | guard; removed by start | guard | `<agentd pid>|<connection>` the guard follows |
+| `/run/esetlog/agent-processes` | guard; removed by a new feed file | guard | `<agentd pid> <reader pid>` the doses since the rewind went to |
+| `/run/esetlog/delivery-uncertain` | guard; removed by a rewind and by start | guard, stop | something may have been lost: a rewind is due (holds what) |
+| `/run/esetlog/rewind-at` | guard, start | guard, selfcheck | the last rewind (at most one in 30 s) |
+| `/run/esetlog/agent-stopping` | stop; removed by start | guard, selfcheck | `<agentd pid>`: an orderly stop of that process, no dose meanwhile |
+| `/run/esetlog/agent-log-position` | start, guard | guard | how far the agent's own log has been examined |
+| `/run/esetlog/reader-drops` | guard; removed by start | guard | `<reader pid> <drops>`: the drops of the feed the reader's statistics counted |
+
+### The views of the agent (`guard.sh`)
+
+| File | Written by | Read by | Meaning |
+| --- | --- | --- | --- |
+| `/run/esetlog/agent-views` | guard; removed by start | guard, stop, selfcheck, status, doctor | per process of wazuh-agentd and of the reader: looks in a row their statistics file did not fit, and whether it is left aside |
+| `/run/esetlog/agent-clock` | guard | guard | `<agentd pid> <s>`: the zone offset of the times in the agent's state file |
+
+The setting `DELIVERY_GUARD` (`auto` or `off`) is read from `/etc/esetlog/config` at every look; nothing else of it is
+kept.
+
+### The agent's own files the guard reads
+
+| File | Meaning |
+| --- | --- |
+| `/var/ossec/var/run/wazuh-agentd.state` (`ossec-agentd.state` before 4.2) | Wazuh's statistics file: status, last keepalive and answer, messages sent and buffered (every 2 s: `agent.state_interval`) |
+| `/var/ossec/var/run/wazuh-logcollector.state` (from 4.2) | Wazuh's statistics file: bytes and lines read per file, messages dropped per target (every 2 s: `logcollector.state_interval`) |
+| `/var/ossec/logs/ossec.log` | the lines of dropped messages (`ESETLOG_DROP_RE`), a second source |
+| `/proc/<pid>/fd`, `/proc/<pid>/fdinfo` | which process holds the feed file open, and how far it has read it |
+| `ss -tnpi`, `ss -xanp` | the agent's connection to a node (its process, the bytes not yet acknowledged, when data last came back) and the local socket it takes the reader's messages from |
+
+### Self-check, banner, update, upgrade
+
+| File | Written by | Read by | Meaning |
+| --- | --- | --- | --- |
+| `/run/esetlog/selfcheck/<key>` | selfcheck | selfcheck | when a warning was last written (one file per condition) |
+| `/var/lib/esetlog/heartbeat-seen`, `/var/lib/esetlog/events-seen` | selfcheck | selfcheck | ESET has sent a heartbeat, an event, at least once |
+| `/run/esetlog/motd` | banner | the SSH login message | the status for SSH logins |
+| `/run/esetlog-banner.redraw`, `/run/esetlog-banner.key`, `/run/esetlog-banner.shown` | banner | banner | when and what the console's login screen last showed |
+| `/run/esetlog/reboot-due` | update | update, banner, doctor | a restart is due (updated packages) |
+| `/run/esetlog/update.lock` | update | update | one update window at a time |
+| `/var/lib/esetlog/upgrade/staged.pgp`, `/var/lib/esetlog/upgrade/staged.version` | `esetlog upgrade` | update | a signed upgrade package waiting for the update window |
+| `/var/lib/esetlog/upgrade/rollback` | upgrade | upgrade | the files of the version before, for a rollback |
+| `/var/lib/esetlog/upgrade/verify`, `/var/lib/esetlog/upgrade/check`, `/var/lib/esetlog/upgrade/restore-failed` | upgrade | upgrade-verify, status | the upgrade waits for its check; the check; a rollback that failed |
+| `/var/lib/esetlog/upgrade/work` | upgrade | upgrade | the unpacked package |
+| `/etc/esetlog/state/firstboot.done`, `/etc/esetlog/state/firstboot.failed` | firstboot | firstboot, status, banner, doctor | the first boot finished, or failed (with the time) |
+| `/etc/esetlog/state/trim-pending` | firstboot | trim | packages left to remove after the installation |
+| `/var/lib/esetlog/edr/mok-pending` | edr, firstboot | edr, selfcheck | ESET's kernel module waits for its signing key to be confirmed (holds the one-time password) |
+| `/var/lib/esetlog/edr/mok` | edr | edr | the key that signs ESET's kernel module (`MOK.der`, `MOK.priv`, `hash`) |
+| `/var/lib/esetlog/edr/packages`, `/var/lib/esetlog/edr/history` | edr | edr | the Debian packages installed for ESET's products (removed with them); what was installed when |
+| `/var/lib/esetlog/edr/work` | edr | edr | an installer while it is checked and run |
+| `/var/lib/esetlog-tasks/learned`, `/var/lib/esetlog-tasks/taught` | `esetlog-tasks` (as the receiver) | `esetlog-tasks`, `esetlog task-types` | the types of client tasks, learned and set by hand |
+| `/var/lib/esetlog-tasks/unknown`, `/var/lib/esetlog-tasks/pending`, `/var/lib/esetlog-tasks/unsent` | `esetlog-tasks` | `esetlog-tasks`, `esetlog task-types` | runs written without a type; runs waiting for their creation entry when the helper stopped; objects the socket did not take |
+
+### HA pair (`ha.sh`, `esetlog-ha`)
+
+| File | Meaning |
+| --- | --- |
+| `/etc/esetlog/ha/` | `peer.env`, the channel's keys (`peer_ed25519`), `known_hosts`, the channel's own sshd (`ssh_host_ed25519_key`, `sshd_config`) |
+| `/var/lib/esetlog/ha/paired`, `/var/lib/esetlog/ha/keys-exchanged` | the pairing is done |
+| `/var/lib/esetlog/ha/settings.version`, `/var/lib/esetlog/ha/identity.version` | which node's settings and certificate are newer |
+| `/var/lib/esetlog/ha/identity-ok`, `/var/lib/esetlog/ha/identity-placeholder` | the pair's certificate is in place, or a placeholder waits for node A's |
+| `/var/lib/esetlog/ha/fresh` | this node was installed anew (the other node's settings count) |
+| `/var/lib/esetlog/ha/hold` | held as standby (`esetlog ha hold on`) |
+| `/var/lib/esetlog/ha/yield-until` | gives the active role away until this time (both nodes were active) |
+| `/var/lib/esetlog/ha/update.state`, `/var/lib/esetlog/ha/update-verify` | the update order of the pair: `running`, `rebooting`, `done-ok`, `skipped` or `failed` (date, time, note); a node checking itself after its update restart |
+| `/var/lib/esetlog/ha/eth0-dns` | the WAN resolvers to set once the interface is up |
+| `/var/lib/esetlog/ha/inbox`, `/var/lib/esetlog/ha/outbox` | requests of the other node and their answers |
+| `/run/esetlog/ha/role`, `/run/esetlog/ha/role-since`, `/run/esetlog/ha/role-prev` | the role (`MASTER`, `BACKUP`, `FAULT`) keepalived gave, since when, before |
+| `/run/esetlog/ha/check-reason` | why this node is not eligible (empty: it is) |
+| `/run/esetlog/ha/state.json`, `/run/esetlog/ha/peer.json` | this node's published state, the other node's last one |
+| `/run/esetlog/ha/agent-down-since` | the agent has had no manager since |
+| `/run/esetlog/ha/takeover-planned`, `/run/esetlog/ha/switchover-out` | a planned switchover in progress |
+| `/run/esetlog/ha/update-requested`, `/run/esetlog/ha/settings.applied` | the other node asked for the update window; settings it sent were applied |
+| `/run/esetlog/ha/pair-status`, `/run/esetlog/ha/pair-www` | the pairing's progress |
+| `/run/esetlog-peer-sshd.pid` | the channel's sshd |
+
+## The guard's look
+
+| Step | What |
+| --- | --- |
+| feed file | the current one is there (else a new one; when doses were in it, a rewind) |
+| views | the agent's processes, its connection, its statistics files checked against them (`guard_views`) |
+| failures | another agent process, another connection, a message dropped, lines passed over, the send buffer full, the feed file not as left: a rewind is due (with the guard on) |
+| holding back | the manager not answering in any view: no dose; answering again on the same connection: on; the send buffer at 40 %: no dose until 5 % |
+| checkpoint | a step (below) |
+| dose | the next one, once the reader has read the last one (its statistics, or its position for 2 s); a new feed file past 32 MiB |
+| repair | a feed file the running agent has not opened for a minute, a dose unread for two: the agent's configuration written again if it lacks the feed, the agent restarted (at most every 15 minutes) |
+
+## The checkpoint
+
+Every look of the guard moves one checkpoint a step (details in DESIGN.md, "Delivery to the manager"):
+
+| Step | Reached when (with the agent's state file) | Reached when (the system's view alone) |
+| --- | --- | --- |
+| candidate | the reader has read everything fed, after 6 s of an open way (answered, the reader holding the feed file, the agent's local socket empty) | the same |
+| settled | the way stayed open 4 s more: those lines are in the send buffer, its count is noted | the same, nothing counted |
+| ready | the buffer was seen empty since, or that many messages and more were sent | 25 s later, with nothing unacknowledged in the connection |
+| confirmed | a keepalive went out after "ready" and a later one was answered more than 5 s after it, on the same connection | data came back from the node later than 5 s after "ready", twice at least 2 s apart, on the same connection |
+
+A replaced connection, a failure (above) or a manager that does not answer drops the candidate (`checkpoint_drop`).
+
+## Tests
+
+| Test | Where it runs | What |
+| --- | --- | --- |
+| `scripts/validate.sh` | CI (`checks`), the build | syntax, shellcheck, the rules' references, firewall, rsyslog and unit files, pins, this page |
+| `tests/agent-start/run.sh` | CI (`checks`), a throwaway container | the start hook and the feed without an agent: doses, feeding again, the checkpoint by either view, the views, the agent configuration for older versions |
+| `tests/receiver/run.sh` | CI (`checks`) | rsyslogd with the appliance's configuration: what lands in the event files |
+| `tests/rules/run.sh` | CI (`rules`, several manager versions) | the Wazuh rules on a real manager: rule and level of prepared events |
+| `tests/agent-contract/run.sh` | CI (`agent-contract`, every tested agent version, and weekly the newest) | the appliance's delivery through real agents: every event arrives through a crash, a restart outside the service, a frozen manager, a backlog, dropped messages and another agent version installed |
+| `tests/vm-smoke.sh`, `esetlog doctor` | an installed appliance | the whole appliance |

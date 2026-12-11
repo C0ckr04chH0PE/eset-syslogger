@@ -10,7 +10,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 in_container(){ [[ -f /.dockerenv ]] || grep -qE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; }
 
 echo "== shell syntax"
-SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
+SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
 for f in "${SH_FILES[@]}"; do
   [[ -f "$f" ]] || { fail "not a file: $f (a pattern of the list matched nothing: is the source tree complete?)"; continue; }
   if head -1 "$f" | grep -q bash; then bash -n "$f" && ok "bash $f" || fail "$f"; else dash -n "$f" && ok "sh   $f" || fail "$f"; fi
@@ -120,9 +120,7 @@ if command -v rsyslogd >/dev/null; then
   cp "$T/tls/server.crt" "$T/tls/ca.pem"
   sed -e "s|/etc/esetlog/tls/|$T/tls/|g" -e "s|/var/log/eset/|$T/eset/|g" -e "s|/var/log/esetlog/|$T/esetlog/|g" -e "s|/var/spool/rsyslog|$T/spool|" \
       -e 's|fileGroup="esetlog"|fileGroup="root"|g; s|dirGroup="esetlog"|dirGroup="root"|g; s|fileOwner="esetlog"|fileOwner="root"|g; s|dirOwner="esetlog"|dirOwner="root"|g' \
-      -e "s|/etc/esetlog/rsyslog-tenant.conf|$T/tenant.conf|" -e "s|/run/esetlog/freeze.json|$T/freeze.json|" -e '/imuxsock\|imklog/d' rootfs/etc/rsyslog.conf > "$T/rsyslog.conf"
-  # the lookup table of the outage guard as esetlog-precreate creates it (no file pinned)
-  printf '{ "version": 1, "nomatch": "", "type": "string", "table": [ { "index": "file", "value": "" } ] }\n' > "$T/freeze.json"
+      -e "s|/etc/esetlog/rsyslog-tenant.conf|$T/tenant.conf|" -e '/imuxsock\|imklog/d' rootfs/etc/rsyslog.conf > "$T/rsyslog.conf"
   # the tenant filter include as rendered by esetlog-render with a pinned tenant: it must parse inside the ruleset
   printf 'if $.envten != "00000000-0000-4000-8000-000000000001" and $.ten != "00000000-0000-4000-8000-000000000001" then {\n  action(type="omfile" file="%s/esetlog/eset-rejected.log" template="eset_rejected" fileOwner="root" fileGroup="root" fileCreateMode="0640")\n  stop\n}\n' "$T" > "$T/tenant.conf"
   if rsyslogd -N1 -f "$T/rsyslog.conf" >"$T/rs.out" 2>&1 && ! grep -qiE 'error|not known|unknown|invalid' "$T/rs.out"; then ok "rsyslogd -N1"; else fail "rsyslogd -N1"; cat "$T/rs.out"; fi
@@ -174,6 +172,9 @@ grep -q 'event_store_mb' rootfs/usr/local/sbin/esetlog-cleanup && ! grep -q 'du 
 echo "== Wazuh rules and pipeline"
 if command -v python3 >/dev/null; then python3 scripts/check-rules.py || rc=1; else echo "SKIP Wazuh rules (python3 not installed)"; fi
 
+echo "== maintainer documentation (docs/INTERNALS.md)"
+if command -v python3 >/dev/null; then python3 scripts/check-internals.py || rc=1; else echo "SKIP state files (python3 not installed)"; fi
+
 echo "== pinned versions and keys"
 # the pinned inputs of an ISO build (a value from the environment would win: checked as the file has them)
 pins=$(env -i PATH="$PATH" bash -c '. installer/build.env; printf "%s|%s|%s|%s" "$DEBIAN_IMAGE_URL" "$DEBIAN_IMAGE_SHA512" "$DEBIAN_SNAPSHOT" "$BUILD_IMAGE"')
@@ -184,9 +185,12 @@ IFS='|' read -r p_url p_sha p_snap p_img <<<"$pins"
 [[ "$p_img" =~ @sha256:[0-9a-f]{64}$ ]] && ok "build.env: build container by digest" || fail "build.env: BUILD_IMAGE is not pinned by digest ($p_img)"
 # shellcheck source=rootfs/usr/local/lib/esetlog/wazuh.env
 . rootfs/usr/local/lib/esetlog/wazuh.env
-[[ "$WAZUH_DEB_URL" == *"/wazuh-agent_${WAZUH_VERSION}_amd64.deb" ]] && ok "wazuh.env: package URL matches WAZUH_VERSION $WAZUH_VERSION" || fail "wazuh.env: WAZUH_DEB_URL does not match WAZUH_VERSION"
-[[ "$WAZUH_DEB_SHA256" =~ ^[0-9a-f]{64}$ && "$WAZUH_GPG_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]] && ok "wazuh.env: checksum and fingerprint format" || fail "wazuh.env: checksum or fingerprint malformed"
-grep -q '^WAZUH_VERSION=' config.env.example && fail "config.env.example sets WAZUH_VERSION (it has no effect: pinned in wazuh.env)" || ok "config.env.example: no WAZUH_VERSION"
+# the agent package is chosen by the build (installer/build.env, WAZUH_AGENT_VERSION): nothing pinned in the tree
+[[ -z "$WAZUH_VERSION" && -z "$WAZUH_DEB_SHA256" ]] && ok "wazuh.env: no agent pinned in the tree (the build fills it in)" || fail "wazuh.env: WAZUH_VERSION and WAZUH_DEB_SHA256 must be empty in the tree (installer/build-iso.sh fills them in)"
+[[ "$WAZUH_GPG_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]] && ok "wazuh.env: fingerprint format" || fail "wazuh.env: fingerprint malformed"
+# shellcheck source=installer/build.env
+( . installer/build.env; [[ "$WAZUH_AGENT_VERSION" == latest || "$WAZUH_AGENT_VERSION" =~ ^4\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] ) && ok "build.env: WAZUH_AGENT_VERSION is latest or a Wazuh 4 version" || fail "build.env: WAZUH_AGENT_VERSION"
+grep -q '^WAZUH_VERSION=' config.env.example && fail "config.env.example sets WAZUH_VERSION (it has no effect: the build chooses the agent, installer/build.env)" || ok "config.env.example: no WAZUH_VERSION"
 KEY=rootfs/usr/local/lib/esetlog/wazuh.gpg
 if [[ -s "$KEY" ]]; then
   if command -v gpg >/dev/null; then

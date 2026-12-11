@@ -38,8 +38,9 @@ of version control and out of reach: the seed contains the TLS private key, the 
 administrator password hash. Move `pki/ca/ca.key` offline.
 
 The appliance configuration is `config.env` without the build-only values and the administrator password;
-`CERT_DAYS` and `CERT_IP_SAN` stay in it. The Wazuh agent version is pinned in
-`rootfs/usr/local/lib/esetlog/wazuh.env`; a `WAZUH_VERSION` in `config.env` has no effect. `config.env.example`
+`CERT_DAYS` and `CERT_IP_SAN` stay in it. The first boot installs the Wazuh agent from Wazuh's repository: the
+version `WAZUH_AGENT_VERSION` names (in the environment of `build.sh`, for example 4.12.0 for a manager 4.12), or
+the newest Wazuh 4 agent without it; a `WAZUH_VERSION` in `config.env` has no effect. `config.env.example`
 ships without SSH (`SSH_ALLOWED_FROM` empty).
 
 `./build.sh --seed-only` rebuilds only the server certificate (under the existing root CA in `pki/ca/`) and the
@@ -73,8 +74,8 @@ VM and its seed copy again).
 4. Detach and delete the seed ISO.
 
 Expected state: `rsyslog`, `wazuh-agent`, `nftables` active; listener on 6514; agent `connected`; current hour file
-present and tailed by the agent (`esetlog doctor`: "Wazuh agent tails the current file"). Until the manager (with
-several nodes: any of them) answers on 1514/tcp the agent shows "activating" and the events wait on disk.
+present, and the agent reads the feed (`esetlog doctor`: "the Wazuh agent reads the feed file"). Until the manager
+(with several nodes: any of them) answers, nothing is fed and the events wait on disk.
 
 ## 5. Verify from both sides
 

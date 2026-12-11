@@ -5,8 +5,11 @@ network are blurred; the captions say what goes into each field. Every step open
 
 What you need:
 
-* a Wazuh manager 4.14.9 or newer, installed as the
-  [Wazuh documentation](https://documentation.wazuh.com/current/installation-guide/) describes;
+* a Wazuh manager installed as the [Wazuh documentation](https://documentation.wazuh.com/current/installation-guide/)
+  describes, of the minor version of the agent the installer ISO carries or a newer one (its release notes name it;
+  a 4.14.9 manager takes a 4.14.11 agent, a 4.13 manager does not); for an older manager, run
+  `sudo esetlog agent-upgrade <the manager's version>` on the appliance after the installation, or build an ISO with
+  that agent ([INSTALLER.md](INSTALLER.md));
 * a VM with two network interfaces (WAN or DMZ towards ESET, LAN towards Wazuh): 1 vCPU, 1 GB of memory and a
   15 GB disk, or 2 vCPU, 4 GB and 20 GB with ESET's products on the appliance ([EDR.md](EDR.md));
 * the installer ISO from the [releases page](https://github.com/C0ckr04chH0PE/eset-syslogger/releases/latest),

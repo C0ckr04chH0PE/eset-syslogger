@@ -79,7 +79,9 @@ for f in ${OUTPUT_FORMATS:-vhdx qcow2}; do case "$f" in vhdx|qcow2|vmdk|raw) ;; 
 if [[ -n "${SSH_ALLOWED_FROM:-}" && -z "${SSH_ADMIN_PUBKEY:-}" ]]; then echo "note: SSH_ALLOWED_FROM set without SSH_ADMIN_PUBKEY: the administrator logs in with the account password until a key is added (ssh-copy-id, then esetlog ssh-keys-only)"; fi
 [[ -z "${SSH_ADMIN_PUBKEY:-}" ]] || [[ "$SSH_ADMIN_PUBKEY" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh.com)\ [A-Za-z0-9+/=]+ ]] || warn "SSH_ADMIN_PUBKEY does not look like an OpenSSH public key"
 [[ -n "${WAZUH_MANAGER_CA:-}" && ! -f "${WAZUH_MANAGER_CA}" ]] && warn "WAZUH_MANAGER_CA file not found: $WAZUH_MANAGER_CA"
-[[ -n "${WAZUH_VERSION:-}" ]] && echo "note: WAZUH_VERSION in config.env has no effect: the agent version is pinned in rootfs/usr/local/lib/esetlog/wazuh.env"
+[[ -n "${WAZUH_VERSION:-}" ]] && echo "note: WAZUH_VERSION in config.env has no effect: WAZUH_AGENT_VERSION chooses the agent (latest, or a version such as 4.12.0)"
+WAZUH_AGENT_VERSION="${WAZUH_AGENT_VERSION:-latest}"
+[[ "$WAZUH_AGENT_VERSION" == latest || "$WAZUH_AGENT_VERSION" =~ ^4\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || warn "WAZUH_AGENT_VERSION: latest, or a Wazuh 4 version such as 4.12.0"
 ADMIN_USER="${ADMIN_USER:-admin}"
 if [[ ! "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then warn "invalid ADMIN_USER (lower-case letters, digits, hyphen, underscore)"; else
   case "$ADMIN_USER" in root|esetlog|wazuh|ossec|debian|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|nobody|_apt|sshd|messagebus|systemd-network|systemd-resolve|systemd-timesync|tss|polkitd|_chrony|yes|no|on|off|true|false|null|adm|tty|disk|kmem|dialout|fax|voice|cdrom|floppy|tape|sudo|audio|dip|operator|src|shadow|utmp|video|sasl|plugdev|staff|users|nogroup|systemd-journal|crontab|input|sgx|kvm|render|netdev|_ssh|sugroup) warn "ADMIN_USER $ADMIN_USER is the name of a system account or group, or a YAML keyword" ;; esac; fi
@@ -129,7 +131,9 @@ mkdir -p "$STAGE/etc/esetlog/tls" "$STAGE/etc/esetlog/state"
 mkdir -p "$STAGE/etc/systemd/system-generators"; ln -sfn /dev/null "$STAGE/etc/systemd/system-generators/systemd-ssh-generator"
 # the appliance configuration: config.env without the build-only and secret values (CERT_DAYS and CERT_IP_SAN stay:
 # "esetlog cert-renew" uses them)
-grep -E '^[A-Z_]+=' config.env | grep -vE '^(ADMIN_PASSWORD|CA_DAYS|DISK_SIZE|DEBIAN_IMAGE_URL|DEBIAN_IMAGE_SHA512|OUTPUT_FORMATS|WAZUH_MANAGER_CA|WAZUH_VERSION|SSH_ADMIN_USER)=' > "$STAGE/etc/esetlog/config"
+grep -E '^[A-Z_]+=' config.env | grep -vE '^(ADMIN_PASSWORD|CA_DAYS|DISK_SIZE|DEBIAN_IMAGE_URL|DEBIAN_IMAGE_SHA512|OUTPUT_FORMATS|WAZUH_MANAGER_CA|WAZUH_VERSION|WAZUH_AGENT_VERSION|SSH_ADMIN_USER)=' > "$STAGE/etc/esetlog/config"
+# the agent the first boot installs from Wazuh's repository: the version chosen, or (empty) the newest Wazuh 4 agent
+case "$WAZUH_AGENT_VERSION" in latest) echo 'WAZUH_VERSION=""' ;; *-*) echo "WAZUH_VERSION=\"$WAZUH_AGENT_VERSION\"" ;; *) echo "WAZUH_VERSION=\"$WAZUH_AGENT_VERSION-1\"" ;; esac >> "$STAGE/etc/esetlog/config"
 grep -q '^ADMIN_USER=' "$STAGE/etc/esetlog/config" || echo "ADMIN_USER=\"$ADMIN_USER\"" >> "$STAGE/etc/esetlog/config"
 if [[ -n "${SSH_ALLOWED_FROM:-}" && -z "${SSH_ADMIN_PUBKEY:-}" ]]; then echo "SSH_PASSWORD_LOGIN='yes'" >> "$STAGE/etc/esetlog/config"; else echo "SSH_PASSWORD_LOGIN='no'" >> "$STAGE/etc/esetlog/config"; fi
 grep -q '^EVENTS_MAX_MB=' "$STAGE/etc/esetlog/config" || echo 'EVENTS_MAX_MB="4096"' >> "$STAGE/etc/esetlog/config"

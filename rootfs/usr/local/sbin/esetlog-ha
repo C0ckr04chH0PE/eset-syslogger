@@ -201,7 +201,11 @@ setup(){ # setup [--firstboot]
 }
 
 # --- health check and role changes (keepalived) ---------------------------------------------------------------
-agent_status(){ awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state 2>/dev/null; }
+agent_status(){ # connected when the agent's state file or its connection to a node (as ss shows it) says so; the
+  # state file's word otherwise (its name began with ossec- before Wazuh 4.2)
+  _as=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state /var/ossec/var/run/ossec-agentd.state 2>/dev/null | head -n 1)
+  if [ "$_as" = connected ] || ss -Htn state established '( dport = :1514 )' 2>/dev/null | grep -q .; then echo connected; else echo "${_as:-disconnected}"; fi
+}
 check(){
   _why=""
   if [ -f "$VAR/hold" ]; then _why="held as standby (esetlog ha hold off)"

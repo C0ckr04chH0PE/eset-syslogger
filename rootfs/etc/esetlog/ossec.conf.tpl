@@ -23,31 +23,36 @@
       <agent_name>@@WAZUH_AGENT_NAME@@</agent_name>
       <groups>@@WAZUH_AGENT_GROUP@@</groups>
       <ssl_cipher>HIGH:!ADH:!EXP:!MD5:!RC4:!3DES:!CAMELLIA:@STRENGTH</ssl_cipher>
-      <authorization_pass_path>etc/authd.pass</authorization_pass_path>
+      <!-- the full path: an agent before 4.2 runs in / and would look for etc/authd.pass there -->
+      <authorization_pass_path>/var/ossec/etc/authd.pass</authorization_pass_path>
       @@WAZUH_MANAGER_CA_LINE@@
     </enrollment>
   </client>
 
-  <!-- anti-flooding buffer, bounded for a 1 GB appliance. A file is read at 250 lines/s at most
-       (local_internal_options.conf), below this send rate; when the buffer fills up all the same (several files
-       with a backlog at once) the outage guard pauses the reader, since what it cannot hold would be dropped -->
+  <!-- anti-flooding buffer, bounded for a 1 GB appliance. The delivery guard feeds the ESET events only while the
+       buffer holds fewer than 8000 messages, and holds them back while the manager does not answer -->
   <client_buffer>
     <disabled>no</disabled>
     <queue_size>20000</queue_size>
     <events_per_second>1000</events_per_second>
   </client_buffer>
 
-  <!-- every file is taken up at its saved position (only-future-events "no"; esetlog-agent-prestart sets the
-       positions to what the manager has confirmed) while no more than max-size of it is unread: 2GB is the largest
-       value the agent accepts, and the outage guard starts a new event file before one grows that far -->
-
-  <!-- ESET PROTECT events: one JSON object per line, hourly files (UTC) pre-created by esetlog-precreate -->
+  <!-- ESET PROTECT events, one JSON object per line, fed by the delivery guard (esetlog-watchdog): it copies them from
+       the hourly event files (/var/log/eset/eset-YYYYMMDD-HH.json, which the agent does not read) into a feed file in
+       doses (in /var/log/eset/feed, root's alone: the location the Wazuh rules match stays /var/log/eset/). A feed file
+       is made empty and written only once the reader holds it open, and no name is used twice, so whatever the agent
+       version, the reader reads each from its start; the guard feeds again what the manager has not confirmed whenever
+       something may have been lost -->
   <localfile>
     <log_format>json</log_format>
-    <location>/var/log/eset/eset-*.json</location>
-    <only-future-events max-size="2GB">no</only-future-events>
+    <location>/var/log/eset/feed/eset-*.json</location>
+    <only-future-events>no</only-future-events>
     <label key="eset_collector">@@WAZUH_AGENT_NAME@@</label>
   </localfile>
+
+  <!-- the appliance's own logs are read by the agent itself, as on any host: taken up at the saved position after a
+       restart (only-future-events "no") while no more than max-size of a file is unread (2GB, the largest value the
+       agent accepts) -->
 
   <!-- the appliance's own logs, from its installation on: system log (every service, through the journal), logins
        and sudo, kernel messages, firewall drops, package changes, the agent's log, messages the tenant filter
@@ -90,7 +95,7 @@
   <!-- legacy rootcheck off (signature lists from 2010, CPU on a 1 vCPU appliance; FIM and SCA cover the role) -->
   <rootcheck><disabled>yes</disabled></rootcheck>
 
-  <!-- SCA: CIS Debian 13 policy shipped with the 4.14 agent -->
+  <!-- SCA: the CIS policies the agent ships for its system (Debian 13 from agent 4.14 on) -->
   <sca>
     <enabled>yes</enabled>
     <scan_on_start>yes</scan_on_start>

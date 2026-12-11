@@ -173,7 +173,7 @@ Details:
   and the process in the detail. Audit entries now also carry the computer's `hostname`, `ipv4`, `os_name` and
   `group_name`.
 * ESET PROTECT's own notifications: rules 100780-100784 stand for those of its default ones that the syslog export
-  can stand for; the others stay ESET's mail, and 100785 shows each notification that fired, without a mail
+  can stand for (all mailed but the new computer, 100784); the others stay ESET's mail, and 100785 shows each notification that fired, without a mail
   (wazuh/README.md, "ESET's notifications in Wazuh").
 * ESET does not buffer: events generated while the appliance is unreachable are lost. Keep restarts short (the
   update window reboots in well under a minute) and monitor the heartbeat (rule 100598). After the receiver

@@ -3,9 +3,9 @@
 # Renders the mirror lists, allows the resolved mirrors in the firewall for 2 h (esetlog-open-mirrors, also pins them
 # in /etc/hosts) and runs apt-get update and dist-upgrade; every apt warning is a failure, so a blocked mirror never
 # passes as "no new packages" (wazuh-agent is held with apt-mark hold). Restarts when the kernel, libc, OpenSSL,
-# rsyslog, nftables or systemd changed (AUTO_REBOOT=yes), except during an outage pause (reading paused while the
-# manager is unreachable, or the receiver's output still pinned while reading resumes); a restart that waits stays
-# in /run/esetlog/reboot-due for the next window, and esetlog doctor and the banner show it.
+# rsyslog, nftables or systemd changed (AUTO_REBOOT=yes), except while the delivery guard holds the events back
+# because the manager does not answer (outage.sh); a restart that waits stays in /run/esetlog/reboot-due for the next
+# window, and esetlog doctor and the banner show it.
 # A staged appliance upgrade (esetlog upgrade <package>) goes in first, also when the OS update fails, and always
 # restarts (also with AUTO_REBOOT=no); esetlog-upgrade checks the appliance afterwards and rolls back if unhealthy.
 # HA pair: the standby node updates first, so one node always holds the shared address. The active node hands the
@@ -67,7 +67,7 @@ apply_upgrade(){ # the staged upgrade of the appliance; a restart is due after i
 reboot_or_defer(){ # reboot_or_defer [ha]: the restart a window owes, or why it waits
   [ -f "$DUE" ] || return 0
   if outage_in_progress && [ -z "$UPGRADED" ]; then
-    log "reboot deferred: an outage pause is in progress (the agent has no manager, or reading is still catching up); it is retried in the next window"
+    log "reboot deferred: the delivery guard holds the events back while the manager does not answer; it is retried in the next window"
   elif [ "${AUTO_REBOOT:-yes}" = "yes" ] || [ -n "$UPGRADED" ]; then
     [ "${1:-}" = ha ] && { touch "$ESETLOG_HA_VAR/update-verify"; ha_upd_set rebooting; }
     if [ -n "$UPGRADED" ]; then log "rebooting: the appliance was upgraded to version $UPGRADED"

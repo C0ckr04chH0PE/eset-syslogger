@@ -10,3 +10,4 @@ work/
 *.vmdk
 *.raw
 node_modules/
+__pycache__/

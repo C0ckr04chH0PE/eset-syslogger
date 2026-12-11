@@ -2,13 +2,16 @@
 # esetlog-selfcheck - periodic self-check (timer, every 10 minutes): writes WARNING lines with a fixed tag to
 # /var/log/esetlog/selfcheck.log (forwarded to the Wazuh manager, rules 100597-100598), each condition at most once
 # per REPEAT_MIN minutes, and repairs what it can. Checks: ESET heartbeat (HEARTBEAT_MAX_MIN, once heartbeats were
-# seen), certificate expiry (30 days), receiver, outage guard and agent processes (restarted), long reading pause
-# (PAUSE_WARN_MIN), read positions not confirmed although the agent is connected (CONFIRM_WARN_MIN), event store
-# near its cap, test sources, tenant pinning, the HA pair (services restarted), ESET's products on the appliance.
+# seen), certificate expiry (30 days), receiver and delivery guard (restarted), the agent and its reader (the feed
+# not taken up), feeding paused long (PAUSE_WARN_MIN) or stalled, nothing confirmed although the agent is connected
+# (CONFIRM_WARN_MIN), the delivery guard off or on the system's view alone (daily), event store near its cap, test
+# sources, tenant pinning, the HA pair (services restarted), ESET's products on the appliance.
+# shellcheck disable=SC2154  # D_at and L_conn come from delivery.sh
 set -u
 . /etc/esetlog/config 2>/dev/null || true
 . /usr/local/lib/esetlog/outage.sh
 . /usr/local/lib/esetlog/delivery.sh
+. /usr/local/lib/esetlog/guard.sh
 . /usr/local/lib/esetlog/ha.sh
 . /usr/local/lib/esetlog/edr.sh
 LOG=/var/log/esetlog/selfcheck.log; ST=/run/esetlog/selfcheck; META=/var/log/esetlog; LOGD=/var/log/eset
@@ -25,18 +28,18 @@ warn(){ # warn <key> <message> [minutes]: report at most once per REPEAT_MIN (or
 clear(){ rm -f "$ST/$1"; }
 newest(){ stat -c %Y "$@" 2>/dev/null | sort -n | tail -n 1; }   # newest modification time of the files that exist
 
-# receiver and agent processes (restarts are not waited for: the agent's start waits for the manager)
+# receiver, delivery guard and agent (restarts are not waited for)
 case "$(systemctl is-active rsyslog 2>/dev/null)" in
   active|activating|reloading) clear rsyslog ;;
   # a receiver stopped by systemd's start limit stays down until the counter is reset
   *) warn rsyslog "receiver (rsyslog) not active: restarting it"; systemctl reset-failed rsyslog 2>/dev/null; systemctl restart --no-block rsyslog ;;
 esac
 case "$(systemctl is-active esetlog-watchdog 2>/dev/null)" in
-  active|activating) clear guard ;;
-  *) warn guard "outage guard (esetlog-watchdog) not active: restarting it"; systemctl restart --no-block esetlog-watchdog ;;
+  active|activating) clear watchdog ;;
+  *) warn watchdog "delivery guard (esetlog-watchdog) not active, the ESET events are not fed to the agent: restarting it"; systemctl reset-failed esetlog-watchdog 2>/dev/null; systemctl restart --no-block esetlog-watchdog ;;
 esac
-# the agent: a restart in progress is not a finding. Its stop waits up to 45 s for the manager's confirmation and its
-# start for a node that answers, so a transition gets a minute to settle before it is reported
+# the agent: a restart in progress is not a finding. Its stop waits up to 45 s for the manager's confirmation, so a
+# transition gets a minute to settle before it is reported
 st=$(systemctl is-active wazuh-agent 2>/dev/null); n=0
 while { [ "$st" = deactivating ] || [ "$st" = activating ]; } && [ "$n" -lt 12 ]; do
   sleep 5; n=$(( n + 1 )); st=$(systemctl is-active wazuh-agent 2>/dev/null)
@@ -44,11 +47,13 @@ done
 case "$st" in
   active)
     clear agent
-    if ! pgrep -f -x /var/ossec/bin/wazuh-logcollector >/dev/null || ! pgrep -x wazuh-agentd >/dev/null; then
-      warn agentproc "Wazuh agent process missing (logcollector or agentd): restarting the agent"; systemctl restart --no-block wazuh-agent
-    else clear agentproc; fi ;;
-  activating) warn agent "Wazuh agent waiting for the manager before starting (events wait in $LOGD within the retention)" ;;
-  *) warn agent "Wazuh agent service not active" ;;
+    # its reader holds the feed file open (the guard repairs that itself; said here when it lasts)
+    if feed_reader; then clear agentreader
+    elif [ -n "$(find "$ESETLOG_FEED_CUR" -mmin +10 2>/dev/null)" ]; then
+      warn agentreader "the Wazuh agent has not opened the feed file $(feed_current) for more than 10 minutes: the ESET events do not reach it ($(guard_version_note); journalctl -t esetlog-watchdog)"
+    fi ;;
+  activating) warn agent "Wazuh agent starting for more than a minute" ;;
+  *) warn agent "Wazuh agent service not active: the ESET events wait in $LOGD within the retention" ;;
 esac
 
 # ESET heartbeat: only after the first heartbeat ever (a fresh appliance has none); the rotated file counts too.
@@ -69,15 +74,27 @@ if ! openssl x509 -in /etc/esetlog/tls/server.crt -noout -checkend 2592000 >/dev
   warn cert "server certificate expires within 30 days ($(openssl x509 -in /etc/esetlog/tls/server.crt -noout -enddate 2>/dev/null | cut -d= -f2)): esetlog cert-renew, then paste the chain into the ESET console"
 else clear cert; fi
 
-# outage guard: a long pause, and confirmations that do not come although the agent is connected and reading
-if [ -f "$ESETLOG_PAUSE_FLAG" ] && [ -n "$(find "$ESETLOG_PAUSE_FLAG" -mmin "+$PAUSE_WARN_MIN" 2>/dev/null)" ]; then
-  warn paused "event reading paused since $(cat "$ESETLOG_PAUSE_FLAG") (the agent has no manager, esetlog doctor tells why); events accumulate in $LOGD within the retention"
+# delivery: a long pause, feeding that stalls while the manager answers, confirmations that do not come
+if outage_in_progress && [ -n "$(find "$ESETLOG_PAUSE_FLAG" -mmin "+$PAUSE_WARN_MIN" 2>/dev/null)" ]; then
+  warn paused "event feeding paused since $(cat "$ESETLOG_PAUSE_FLAG") (the agent has no manager that answers, esetlog doctor tells why); the events wait in $LOGD within the retention"
 else clear paused; fi
-last=$(newest "$ESETLOG_DELIVERED" "$ESETLOG_PROCS")        # last confirmation, or start of the agent's processes
-if [ "$(awk -F"'" '/^status=/{print $2}' "$ESETLOG_AGENT_STATE" 2>/dev/null)" = connected ] && [ ! -f "$ESETLOG_PAUSE_FLAG" ] &&
+feed_dose; u=$(unfed)
+if [ "${u%% *}" -gt 0 ] && [ ! -f "$ESETLOG_PAUSE_FLAG" ] && [ ! -s "$ESETLOG_STOPPING" ] && [ $(( $(date +%s) - D_at )) -gt 600 ] &&
+   [ "$(systemctl is-active wazuh-agent 2>/dev/null)" = active ]; then
+  warn feedstall "nothing fed to the Wazuh agent for $(( ($(date +%s) - D_at) / 60 )) minutes although ${u%% *} bytes wait in ${u##* } event file(s) and feeding is not held back (journalctl -t esetlog-watchdog)"
+else clear feedstall; fi
+agent_link; last=$(newest "$ESETLOG_DELIVERED" "$ESETLOG_REWIND"); uc=$(unconfirmed)
+if [ "$(guard_mode)" = on ] && [ -n "$L_conn" ] && [ ! -f "$ESETLOG_PAUSE_FLAG" ] && [ "${uc%% *}" -gt 0 ] &&
    [ -n "$last" ] && [ $(( $(date +%s) - last )) -gt $(( CONFIRM_WARN_MIN * 60 )) ]; then
-  warn confirm "the Wazuh manager has not confirmed a read position for more than $CONFIRM_WARN_MIN minutes although the agent is connected (last: $(delivered_time | sed 's/^$/none/')); after a restart of the agent everything read since then is sent again (journalctl -t esetlog-watchdog)"
+  warn confirm "the Wazuh manager has confirmed nothing for more than $CONFIRM_WARN_MIN minutes although the agent is connected (last: $(delivered_time | sed 's/^$/none/')); after a failure everything fed since then is fed again (journalctl -t esetlog-watchdog)"
 else clear confirm; fi
+# the delivery guard (guard.sh): off, or on the system's view of the agent alone; once a day
+if [ "$(guard_mode)" = off ]; then
+  warn guard-off "delivery guard OFF (set by the administrator): the guard only feeds the agent, events the agent holds when a connection breaks, a process ends or a queue overflows are lost (esetlog status; esetlog set-delivery-guard auto)" 1440
+else clear guard-off; fi
+vn=$(guard_views_note)
+case "$vn" in "the agent's state file, the reader's statistics and the system's view") clear views ;;
+  *) warn views "deliveries are confirmed by $vn ($(guard_version_note))" 1440 ;; esac
 
 # event store
 used=$(event_store_mb); cap="${EVENTS_MAX_MB:-4096}"

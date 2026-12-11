@@ -36,14 +36,16 @@ About 1.5 GB of downloads (Debian live packages and the cloud image), 10-20 minu
 
 Without live-build on the host the script runs itself in a privileged `debian:trixie` container and runs
 `scripts/validate.sh` there first; a finding stops the build. It verifies the Debian cloud image against
-`SHA512SUMS` (and against `DEBIAN_IMAGE_SHA512` when set) and the Wazuh agent package against the checksum pinned
-in `rootfs/usr/local/lib/esetlog/wazuh.env`, packs `rootfs/` into the appliance payload (and stops when the copy
-does not match a second listing of the directory: a folder shared into a container can list a directory
-incompletely while its files change, so leave the source tree alone while a build runs), writes
+`SHA512SUMS` (and against `DEBIAN_IMAGE_SHA512` when set), takes the Wazuh agent package from Wazuh's repository
+with apt, which verifies the repository with the key shipped in the appliance (the newest Wazuh 4 agent, or the
+version `WAZUH_AGENT_VERSION` names: `WAZUH_AGENT_VERSION=4.12.0 ./installer/build-iso.sh` for a manager 4.12),
+writes its version and checksum into the payload for the first boot, packs `rootfs/` into the appliance payload
+(and stops when the copy does not match a second listing of the directory: a folder shared into a container can
+list a directory incompletely while its files change, so leave the source tree alone while a build runs), writes
 `appliance/SHA256SUMS` and `appliance/BUILD-INFO` (version, source date, base image and its SHA-512, package
-snapshot, build container, agent version; the pins are in `installer/build.env`, RELEASING.md) on the medium (checked by the wizard before anything is written to disk) and builds a BIOS+UEFI hybrid
-ISO with signed shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the ISO together with
-its `.sha256` file.
+snapshot, build container, the agent version taken; the pins are in `installer/build.env`, RELEASING.md) on the
+medium (checked by the wizard before anything is written to disk) and builds a BIOS+UEFI hybrid ISO with signed
+shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the ISO together with its `.sha256` file.
 
 ## What the wizard asks
 
@@ -237,7 +239,7 @@ drive of its own, the installer ejects it before the reboot; remove the drive or
 
 * The live system runs no network service, takes no address on any interface (`nonetworking`, DHCP clients
   masked) and loads a firewall that drops everything but loopback; the installation is fully offline.
-* Media integrity is verified (SHA-256 of the appliance image, payload, pinned Wazuh agent package and build
+* Media integrity is verified (SHA-256 of the appliance image, payload, the Wazuh agent package and build
   information) before the disk is touched; an existing appliance on the target disk is probed read-only, without
   a journal replay.
 * The first boot of the installed appliance: cloud-init masks the image's SSH server first; its package stage (base

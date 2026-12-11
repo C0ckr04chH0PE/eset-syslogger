@@ -1,6 +1,8 @@
-# Checks of every push and pull request, in Debian 13 like the appliance: the offline validation (scripts/validate.sh,
-# with the Wazuh rules of scripts/check-rules.py) and the read positions the start hook of the agent gives a new
-# reader (tests/agent-start/run.sh). No secrets; the token can only read.
+# Checks of every push and pull request. In Debian 13 like the appliance: the offline validation (scripts/validate.sh,
+# with the Wazuh rules of scripts/check-rules.py and the state files of scripts/check-internals.py), the start hook and
+# the feed of the delivery guard without an agent (tests/agent-start/run.sh), and the receiver with real rsyslogd
+# (tests/receiver/run.sh). On real Wazuh managers, the oldest and the newest the rules are
+# tested with: which rule and level prepared events get (tests/rules/run.sh). No secrets; the token can only read.
 name: checks
 
 on:
@@ -23,7 +25,7 @@ jobs:
           apt-get update -q
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends git ca-certificates \
             dash nftables rsyslog rsyslog-openssl systemd openssl shellcheck gnupg keepalived openssh-server \
-            iproute2 python3 jq procps
+            iproute2 python3 jq procps perl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -31,3 +33,27 @@ jobs:
         run: bash scripts/validate.sh
       - name: tests/agent-start/run.sh
         run: bash tests/agent-start/run.sh
+      - name: tests/receiver/run.sh
+        run: bash tests/receiver/run.sh
+
+  rules:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # image tags with their digests (Docker Hub, the multi-platform index)
+        manager:
+          - 4.9.2@sha256:b906ebfc77d78446e9b676e1a0b3cd78e2bf3ac2341688f1726b09c29e0aa826
+          - 4.14.9@sha256:9d07740f780024600101d759ddab9a4413bdcb3412ccb81dccc143b3cdc702a2
+          - 4.14.11@sha256:5294323d7623bc9e20a80f89332a9c8553e21e99fb31a69a91377fa2dec013d2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/rules/run.sh
+        env:
+          IMAGE: wazuh/wazuh-manager:${{ matrix.manager }}
+        run: |
+          docker run -d --name wm -v "$GITHUB_WORKSPACE:/src:ro" "$IMAGE"
+          for _ in $(seq 1 90); do docker exec wm test -S /var/ossec/queue/sockets/logtest && break; sleep 2; done
+          docker exec wm bash /src/tests/rules/run.sh

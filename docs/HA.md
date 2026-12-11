@@ -124,7 +124,7 @@ go as requests into the other node's inbox, where its daemon (`esetlog-ha`, root
 
 | Kept in step | How |
 |---|---|
-| shared settings: ESET services and sources, tenants, test sources, Wazuh nodes and group, enrollment password, retention, event cap, disk high-water mark, mirrors, update hour, automatic restart, shared address, client task types set by hand | an `esetlog set-...` on either node goes to the other node, and so does a change by hand in `/etc/esetlog/config`; the node that changed last wins, and a node that was unreachable gets the change when it answers again |
+| shared settings: ESET services and sources, tenants, test sources, Wazuh nodes and group, enrollment password, retention, event cap, disk high-water mark, mirrors, update hour, automatic restart, shared address, the delivery guard's setting (`DELIVERY_GUARD`), client task types set by hand | an `esetlog set-...` on either node goes to the other node, and so does a change by hand in `/etc/esetlog/config`; the node that changed last wins, and a node that was unreachable gets the change when it answers again |
 | the server certificate (with its key and the root CA) | node A's at the pairing; afterwards the certificate that changed last on a node (`esetlog cert-renew` on the node that holds the CA key, a restored backup) goes to the other node: the time of its file decides, and a certificate taken over keeps the sender's time |
 | client task types learned from the console | the active node (only it gets the audit log) sends them every ten minutes |
 | DNS resolvers, time servers, time zone | `esetlog set-dns`, `set-ntp`, `set-timezone` on either node (both nodes reach them through the same WAN segment) |

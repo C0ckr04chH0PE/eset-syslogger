@@ -10,8 +10,9 @@
 # Runs scripts/validate.sh first. Needs a Debian/Ubuntu host with live-build, or Docker: the script then runs itself
 # in a privileged debian:trixie container (live-build needs chroot and mounts).
 # The inputs are pinned in installer/build.env (a dated Debian image with its SHA-512, a snapshot.debian.org time
-# for the build tools and the live system, the container by digest), and SOURCE_DATE_EPOCH (default: the snapshot
-# time) dates every file the build writes; out/eset-syslogger-installer-<version>.packages lists the live system.
+# for the build tools and the live system, the container by digest, the Wazuh agent: the newest one or a version of
+# your choice), and SOURCE_DATE_EPOCH (default: the snapshot time) dates every file the build writes;
+# out/eset-syslogger-installer-<version>.packages lists the live system, BUILD-INFO on the medium the agent taken.
 # The ISO holds a minimal live system with the wizard (no network services, firewall drops everything), the
 # unmodified Debian cloud image as the appliance disk and the payload (rootfs/): everything the installation needs,
 # so the installer never touches the network.
@@ -33,13 +34,14 @@ VERSION="${ESETLOG_VERSION:-$(cat VERSION)}"
 # shellcheck source=installer/build.env
 . installer/build.env
 [[ "$DEBIAN_SNAPSHOT" == none || "$DEBIAN_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "invalid DEBIAN_SNAPSHOT: $DEBIAN_SNAPSHOT (YYYYMMDDTHHMMSSZ or none)"; exit 1; }
+[[ "$WAZUH_AGENT_VERSION" == latest || "$WAZUH_AGENT_VERSION" =~ ^4\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "invalid WAZUH_AGENT_VERSION: $WAZUH_AGENT_VERSION (latest, or a Wazuh 4 version such as 4.12.0)"; exit 1; }
 # one date for every timestamp the build writes (files of the archives and of the medium, BUILD-INFO): the snapshot's
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
   if [[ "$DEBIAN_SNAPSHOT" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]]; then
     SOURCE_DATE_EPOCH=$(date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}" +%s)
   else SOURCE_DATE_EPOCH=$(date -u +%s); fi
 fi
-export DEBIAN_IMAGE_URL DEBIAN_IMAGE_SHA512 DEBIAN_SNAPSHOT BUILD_IMAGE SOURCE_DATE_EPOCH
+export DEBIAN_IMAGE_URL DEBIAN_IMAGE_SHA512 DEBIAN_SNAPSHOT BUILD_IMAGE SOURCE_DATE_EPOCH WAZUH_AGENT_VERSION
 IMG_URL="$DEBIAN_IMAGE_URL"
 IMG="$(basename "$IMG_URL")"
 if ! command -v lb >/dev/null; then
@@ -49,7 +51,7 @@ if ! command -v lb >/dev/null; then
   host_pwd="$(pwd -W 2>/dev/null || pwd)"                     # Windows path for Docker Desktop, else as is
   extra=()
   if [[ -n "$ANSWERS" ]]; then a="$ANSWERS"; command -v cygpath >/dev/null && a="$(cygpath -w "$ANSWERS")"; extra=(--mount "type=bind,src=$a,dst=/answers.env,readonly"); fi
-  exec docker run --rm --privileged -v "$host_pwd:/work" -w /work -e DEBIAN_IMAGE_URL -e DEBIAN_IMAGE_SHA512 -e DEBIAN_SNAPSHOT -e BUILD_IMAGE -e SOURCE_DATE_EPOCH -e ESETLOG_VERSION -e UPDATE_MIN_FROM -e UPDATE_ONLY -e ESETLOG_TEST_BUILD ${extra[@]+"${extra[@]}"} "$BUILD_IMAGE" bash -c '
+  exec docker run --rm --privileged -v "$host_pwd:/work" -w /work -e DEBIAN_IMAGE_URL -e DEBIAN_IMAGE_SHA512 -e DEBIAN_SNAPSHOT -e BUILD_IMAGE -e SOURCE_DATE_EPOCH -e WAZUH_AGENT_VERSION -e ESETLOG_VERSION -e UPDATE_MIN_FROM -e UPDATE_ONLY -e ESETLOG_TEST_BUILD ${extra[@]+"${extra[@]}"} "$BUILD_IMAGE" bash -c '
     set -e
     export DEBIAN_FRONTEND=noninteractive
     # the build tools from the pinned snapshot (its Release files are past their Valid-Until date by design)
@@ -83,12 +85,22 @@ if [[ -n "${DEBIAN_IMAGE_SHA512:-}" ]]; then   # optional pin of the exact image
   echo "$DEBIAN_IMAGE_SHA512  cache/$IMG" | sha512sum -c - >/dev/null || { echo "cache/$IMG does not match DEBIAN_IMAGE_SHA512"; exit 1; }
 fi
 IMG_SHA512="$(sha512sum "cache/$IMG" | cut -d' ' -f1)"
-# the pinned Wazuh agent package goes on the medium, so the first boot installs it without any download
-# shellcheck source=rootfs/usr/local/lib/esetlog/wazuh.env
-. rootfs/usr/local/lib/esetlog/wazuh.env
-DEB="cache/$(basename "$WAZUH_DEB_URL")"
-if [[ ! -f "$DEB" ]]; then curl -fL --retry 3 -o "$DEB" "$WAZUH_DEB_URL"; fi
-echo "$WAZUH_DEB_SHA256  $DEB" | sha256sum -c - >/dev/null || { echo "CHECKSUM MISMATCH of $DEB (pinned in rootfs/usr/local/lib/esetlog/wazuh.env)"; exit 1; }
+# the Wazuh agent goes on the medium, so the first boot installs it without any download: the newest Wazuh 4 agent
+# (WAZUH_AGENT_VERSION=latest) or the version asked for, from Wazuh's repository, whose index apt verifies with the
+# key the appliance ships (rootfs/usr/local/lib/esetlog/wazuh.gpg) and the package against the index
+WA="$PWD/work/wazuh-apt"; rm -rf "$WA"; mkdir -p "$WA/lists/partial" "$WA/get"
+echo "deb [signed-by=$PWD/rootfs/usr/local/lib/esetlog/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" > "$WA/sources.list"
+WAPT=(-o "Dir::Etc::SourceList=$WA/sources.list" -o Dir::Etc::SourceParts=- -o "Dir::State::Lists=$WA/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
+apt-get "${WAPT[@]}" -q -o APT::Update::Error-Mode=any update >/dev/null || { echo "Wazuh's repository could not be read or verified"; exit 1; }
+avail=$(apt-cache "${WAPT[@]}" madison wazuh-agent | awk -F'|' '{gsub(/ /, "", $2); print $2}' | grep -E '^4\.[0-9]+\.[0-9]+-[0-9]+$' | sort -V)
+if [[ "$WAZUH_AGENT_VERSION" == latest ]]; then WAZUH_VERSION=$(tail -n 1 <<< "$avail")
+else WAZUH_VERSION=$WAZUH_AGENT_VERSION; [[ "$WAZUH_VERSION" == *-* ]] || WAZUH_VERSION="$WAZUH_VERSION-1"; fi
+grep -qxF "$WAZUH_VERSION" <<< "$avail" || { echo "Wazuh agent ${WAZUH_VERSION:-?} is not in Wazuh's repository (newest there: $(tail -n 1 <<< "$avail"))"; exit 1; }
+( cd "$WA/get" && apt-get "${WAPT[@]}" -q download "wazuh-agent=$WAZUH_VERSION" >/dev/null 2>&1 ) || { echo "the Wazuh agent $WAZUH_VERSION could not be downloaded"; exit 1; }
+DEB="cache/wazuh-agent_${WAZUH_VERSION}_amd64.deb"
+mv -f "$WA/get/wazuh-agent_${WAZUH_VERSION}_amd64.deb" "$DEB" || { echo "the Wazuh agent package is not where apt put it"; exit 1; }
+WAZUH_DEB_SHA256=$(sha256sum "$DEB" | cut -d' ' -f1); rm -rf "$WA"
+echo "Wazuh agent $WAZUH_VERSION ($( [[ "$WAZUH_AGENT_VERSION" == latest ]] && echo "the newest in Wazuh's repository" || echo "as asked for"); sha256 $WAZUH_DEB_SHA256)"
 fi
 
 echo "== [2/5] appliance payload (rootfs/)"
@@ -99,6 +111,11 @@ cp -a rootfs/. "$STAGE/"
 diff <(cd rootfs && find . | LC_ALL=C sort) <(cd "$STAGE" && find . | LC_ALL=C sort) >/dev/null \
   || { echo "appliance payload incomplete: the copy of rootfs/ does not match a second listing of it (did files change during the build?); build again"; exit 1; }
 mkdir -p "$STAGE/usr/local/lib/esetlog"; cp VERSION "$STAGE/usr/local/lib/esetlog/VERSION"
+# the agent package on the medium, for the first boot (an upgrade package alone carries none)
+if [[ -z "$UPDATE_ONLY" ]]; then
+  sed -i -e "s|^WAZUH_VERSION=.*|WAZUH_VERSION=\"$WAZUH_VERSION\"|" -e "s|^WAZUH_DEB_SHA256=.*|WAZUH_DEB_SHA256=\"$WAZUH_DEB_SHA256\"|" "$STAGE/usr/local/lib/esetlog/wazuh.env"
+  grep -qx "WAZUH_VERSION=\"$WAZUH_VERSION\"" "$STAGE/usr/local/lib/esetlog/wazuh.env" || { echo "the agent version could not be written into the payload"; exit 1; }
+fi
 # the image's systemd-ssh-generator (SSH over AF_VSOCK from the hypervisor) warns at every daemon reload of the first
 # boot until esetlog-firstboot masks it: masked here from the start
 mkdir -p "$STAGE/etc/systemd/system-generators"; ln -sfn /dev/null "$STAGE/etc/systemd/system-generators/systemd-ssh-generator"
@@ -260,6 +277,8 @@ cp "$REPO/work/iso/rootfs.tar" config/includes.binary/appliance/rootfs.tar
 cp "$REPO/VERSION" config/includes.binary/appliance/VERSION
 echo "$WAZUH_VERSION" > config/includes.binary/appliance/WAZUH_VERSION
 cp "$REPO/$DEB" config/includes.binary/appliance/wazuh-agent.deb
+# the agent taken, not how it was chosen: a build with WAZUH_AGENT_VERSION set to the version a release names gives
+# that release's medium bit for bit
 cat > config/includes.binary/appliance/BUILD-INFO <<INFO
 eset-syslogger installer $VERSION
 source date:   $(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
@@ -267,7 +286,7 @@ base image:    $IMG
 image sha512:  $IMG_SHA512
 packages:      $( [[ "$DEBIAN_SNAPSHOT" == none ]] && echo "deb.debian.org at build time" || echo "snapshot.debian.org $DEBIAN_SNAPSHOT")
 container:     $BUILD_IMAGE
-wazuh agent:   $WAZUH_VERSION
+wazuh agent:   $WAZUH_VERSION (sha256 $WAZUH_DEB_SHA256)
 INFO
 ( cd config/includes.binary/appliance && sha256sum appliance.qcow2 rootfs.tar VERSION WAZUH_VERSION wazuh-agent.deb BUILD-INFO > SHA256SUMS )
 [[ -n "$ANSWERS" ]] && cp "$ANSWERS" config/includes.binary/answers.env
@@ -283,7 +302,7 @@ OUT="out/eset-syslogger-installer-$VERSION${ANSWERS:+-unattended}.iso"; mv "$LB/
 # the packages of the live system and their versions, for comparing two builds
 [[ ! -f "$LB/live-image-amd64.packages" ]] || cp "$LB/live-image-amd64.packages" "${OUT%.iso}.packages"
 rm -rf --one-file-system "$LB"
-echo "== [5/5] done: $OUT ($(du -h "$OUT" | cut -f1))"
+echo "== [5/5] done: $OUT ($(du -h "$OUT" | cut -f1)), Wazuh agent $WAZUH_VERSION"
 ( cd out && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" )
 cat "out/$(basename "$OUT").sha256"
 ( cd out && sha256sum "eset-syslogger-update-$VERSION.tar.xz" > "eset-syslogger-update-$VERSION.tar.xz.sha256" )

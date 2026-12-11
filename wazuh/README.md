@@ -1,7 +1,12 @@
 # Wazuh manager integration
 
-Files for the **production Wazuh manager** that receives the appliance's events. The appliance runs the Wazuh
-agent 4.14.9-1; the manager must run 4.14.9 or newer, never a version older than the agent.
+Files for the **production Wazuh manager** that receives the appliance's events. The appliance runs the Wazuh agent
+its installer medium carried: the newest Wazuh 4 agent when the ISO was built, or the version chosen at the build
+([docs/INSTALLER.md](../docs/INSTALLER.md)); any Wazuh 4 agent works, and `esetlog agent-upgrade <version>`
+changes it. The manager must run the agent's minor version or a newer one: Wazuh refuses an agent of a newer minor
+version (a 4.13 manager refuses a 4.14 agent, a 4.14.9 manager takes a 4.14.11 agent). For an older manager, build
+the ISO with its version or install an older agent with `esetlog agent-upgrade`. The rules are tested on the
+managers 4.9.2, 4.14.9 and 4.14.11 (`tests/rules/run.sh`, run by CI on each of them).
 
 ## 1. Rules: `eset-syslogger-rules.xml` (IDs 100500-100833)
 
@@ -17,7 +22,7 @@ message in JSON becomes a field of the alert (`data.*`), so no decoder of its ow
 out by the decoder). The stock ESET rules 42001-42009 require a BSD syslog header with program name `ERAServer`
 and do not match these events. The rules for
 the appliance itself match the firewall's kernel lines on top of the stock rule 4100, the messages of the update
-window, the retention, the self-check, the outage guard and the agent's start and stop by program name, the tenant
+window, the retention, the self-check, the delivery guard and the agent's start and stop by program name, the tenant
 filter by the location `/var/log/esetlog/eset-rejected.log` and the agent's own log by the location
 `/var/ossec/logs/ossec.log`. The rest of the appliance's system logs (logins, sudo, services, kernel, packages)
 is covered by the manager's stock rules. If the IDs collide with your local rules, renumber `id`, `if_sid` and
@@ -59,7 +64,7 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100571 | 12 | NEW incident with ESET severity Warning or higher |
 | 100572 | 10 | new incident with ESET severity Information |
 | 100580 | 3 | console audit event |
-| 100581 | 12 | failed console login |
+| 100581 | 7 | failed console login (not mailed: a run of them is, 100582) |
 | 100582 | 12 | 5 or more failed logins of the same account within 5 minutes |
 | 100583 | 12 | console account created, deleted or modified |
 | 100584 | 5 | console audit event with ESET severity Warning, Error, Critical or Fatal |
@@ -81,6 +86,8 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100596 | 8 | message from another ESET tenant rejected by the tenant filter |
 | 100597 | 7 | self-check warning (the message names the condition) |
 | 100598 | 12 | no ESET heartbeat for 30 minutes (self-check): ESET stopped sending |
+| 100599 | 10 | the delivery guard is off (self-check, once a day): events in flight when a connection breaks can be lost |
+| 100625 | 12 | the ESET events do not reach the Wazuh agent on the appliance (self-check: the delivery guard not running, the agent not reading the feed, nothing fed for 10 minutes) |
 | 100601 | 3 | a line the appliance wrote itself into the event files (parent of 100602-100604) |
 | 100602 | 3 | ESET heartbeat (every 1 to 3 minutes; without the full log) |
 | 100603 | 6 | event that ESET shortened before its event type (an event shortened after its type keeps the rule of its type and carries `collector_truncated: yes`) |
@@ -96,20 +103,22 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100781 | 12 | 100 or more firewall events within a minute (ESET's "network attack") |
 | 100782 | 12 | detection by the advanced memory scanner |
 | 100783 | 12 | HIPS event of severity Critical or Fatal |
-| 100784 | 12 | a computer connected for the first time (`Creating found computer`) |
+| 100784 | 6 | a computer connected for the first time (`Creating found computer`); not mailed, a rollout connects many |
 | 100785 | 10 | an ESET notification fired in the console (audit `Notification` / `Start`, with the notification's name); never mailed (`no_email_alert`): ESET mails it already |
-| 100611 | 3 | message of the appliance's outage guard (parent of 100612-100616) |
-| 100612 | 12 | the manager did not answer the appliance: event reading paused, the events wait on the appliance |
-| 100613 | 5 | event reading continued after a pause, nothing repeated |
-| 100614 | 7 | events are read again from the positions the manager had confirmed (some arrive a second time) |
-| 100615 | 4 | event reading held back while the agent sends a backlog |
-| 100616 | 5 | the event file written while no reader followed has passed 1 GB, a new one was started |
+| 100611 | 3 | message of the appliance's delivery guard (parent of 100612-100616, 100624 and 100626) |
+| 100612 | 12 | the manager did not answer the appliance: event feeding paused, the events wait on the appliance |
+| 100613 | 5 | event feeding continued after a pause, nothing repeated |
+| 100614 | 7 | the events are fed again from the positions the manager had confirmed, as something may have been lost (some arrive a second time) |
+| 100615 | 4 | event feeding held back while the agent sends a backlog |
+| 100616 | 12 | the Wazuh agent on the appliance does not read the event feed; the guard restarts it |
+| 100626 | 5 | a statistics file of the installed agent does not fit: the guard confirms from the system's view (later, nothing lost) |
 | 100617 | 3 | start or stop of the Wazuh agent on the appliance (parent of 100618-100620) |
-| 100618 | 5 | after the agent's start, what was read and not confirmed is sent again |
-| 100619 | 10 | the confirmed read positions could not be set at the agent's start |
-| 100620 | 6 | the agent's start waited for a Wazuh node to answer |
+| 100618 | 5 | after the agent's start, the events the manager had not confirmed are fed again |
+| 100619 | 10 | an error at the start or stop of the agent on the appliance |
+| 100620 | 4 | an orderly stop of the agent did not get the manager's confirmation in time; the next start feeds the rest again |
 | 100621 / 100622 | 5 / 7 | warning / error in the log of the Wazuh agent on the appliance |
-| 100623 | 9 | the Wazuh agent on the appliance dropped a message (the outage guard has the files read again) |
+| 100623 | 9 | the Wazuh agent on the appliance dropped a message (the delivery guard feeds the ESET events again; a line of the appliance's own logs, or an event with the guard off, is lost) |
+| 100624 | 12 | the delivery guard was set off by the administrator: it only feeds the agent, events in flight when a connection breaks can be lost |
 | 100650 | 3 | event of an HA pair of appliances (tag `esetlog-ha`; parent of 100651-100658) |
 | 100651 | 12 | HA pair: the standby node took over the shared address without a plan |
 | 100652 | 12 | HA pair: both or neither node holds the shared address |
@@ -129,8 +138,8 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100630 | 3 | ESET Cloud Office Security: every message in JSON (member `LogType`; parent of 100631-100637) |
 | 100631 | 3 | ECOS scan result (`scanResultLog`) |
 | 100632 | 3 | the test message of the ECOS console (Syslogs, Send test log) |
-| 100633 | 12 | ECOS scan result Malware, also "Malware (detected by ESET LiveGuard Advanced)" (any member except addresses and subject; ESET does not document the member) |
-| 100634 | 12 | ECOS scan result Error |
+| 100633 | 12 | ECOS scan result Malware, also "Malware (detected by ESET LiveGuard Advanced)": a member whose whole value is the result, not one whose text a sender or an administrator chooses (addresses and names, subject, object and file name, applied rules); ESET does not document the member |
+| 100634 | 12 | ECOS scan result Error (the same members as 100633) |
 | 100636 | 3 | ECOS audit message (`auditLog`): action, section, user, address, status |
 | 100637 | 6 | ECOS audit message of an operation that did not succeed |
 
@@ -216,8 +225,8 @@ console, ESET does not document the entry), and rule 100785 shows it in Wazuh at
 | a computer scan found an infected file it could not clean | 100511 (12) |
 | detection in memory (advanced memory scanner) | 100782 (12) |
 | HIPS alarm of high severity | 100783 (12) |
-| new computer connected for the first time | 100784 (12) |
-| user login attempt | 100580 (3), failed: 100581 (12) |
+| new computer connected for the first time | 100784 (6) |
+| user login attempt | 100580 (3), failed: 100581 (7), 5 failed within 5 minutes: 100582 (12) |
 | suspicious, potentially unwanted or potentially unsafe application detected | 100516 (6), not handled 100517 (9) |
 | subscription about to expire (30 days), overused, over 90% of its limit | ESET only; when it fires 100785 (10, no mail) |
 | outdated ESET software or modules, computers not connecting (14 days; 5% for 2 days), computers reporting problems | ESET only; when it fires 100785 (10, no mail) |
@@ -237,14 +246,15 @@ number of mails). The levels are set so that a mail means something needs a pers
 | 4 or more malware detections on one endpoint within 30 minutes, the same malware on 3 or more endpoints within an hour | 100514, 100513 |
 | ESET Inspect detection rated Critical or Fatal by ESET, or scored 90-100; 5 or more on one endpoint within 10 minutes | 100561, 100565, 100564 |
 | new incident (ESET severity Warning or higher) | 100571 |
-| a failed login to the ESET console and a run of them, a change of a console account | 100581, 100582, 100583 |
+| a run of failed logins to the ESET console (5 within 5 minutes), a change of a console account | 100582, 100583 |
 | the syslog export switched off or deleted | 100588, 100589 |
 | a Live Terminal session opened on an endpoint, and the run of the task "Live Terminal" that opens it (two mails a session opened from the console) | 100640, 100642, 100643, 100771 |
 | client tasks created or run that isolate an endpoint, stop managing it, delete or restore ransomware remediation backups, or run anti-theft actions | 100704, 100708, 100712, 100721, 100729, 100745, 100749, 100753, 100762, 100770 |
 | a run of a "Run command" task | 100767 |
-| the equivalents of ESET's default notifications (malware outbreak, network attack, detection in memory, HIPS of high severity, a new computer) | 100780-100784 |
+| the equivalents of ESET's default notifications (malware outbreak, network attack, detection in memory, HIPS of high severity) | 100780-100783 |
 | ECOS: malware, a scan error | 100633, 100634 |
 | ESET stopped sending (no heartbeat for 30 minutes), the Wazuh manager does not answer the appliance | 100598, 100612 |
+| the delivery guard set off; the ESET events do not reach the agent (it does not read the feed, the guard is not running) | 100624; 100616, 100625 |
 | HA pair: a takeover without a plan, both or neither node holding the shared address, a stopped update of the pair | 100651, 100652, 100653, 100659, 100660 |
 | an upgrade of the appliance rolled back because the new version was not healthy | 100683 |
 | an event type the rules do not know, or a CEF/LEEF message, rated Critical or Fatal by ESET | 100503, 100608 |
@@ -272,13 +282,14 @@ After a failure an event can reach the manager twice: the appliance sends again 
 confirmed, and ESET repeats some events after a broken connection (section 3, section 6). The appliance adds
 `collector_id` to every JSON event, a 64-bit hash of the event as received, equal for both copies whichever node
 of a pair they came through. Each mailing rule for a single event (level 12 and up, not the correlations) has a
-group of its own (`eset_r<id>`) and a repeat rule: a copy with the same `collector_id` and time (`occured`,
-`TimeStamp` for ESET Cloud Office Security) as an alert of that rule in the last 15 minutes is logged at level 3,
-"Repeat of <rule>, not mailed: <the description of that rule>", and not mailed. It is still an alert; in the index
-it is a document of its own (section 6).
+group of its own (`eset_r<id>`) and a repeat rule: a copy with the same `collector_id` as an alert of that rule
+in the last 15 minutes is logged at level 3, "Repeat of <rule>, not mailed: <the description of that rule>",
+and not mailed. No field of ESET is compared, so a change in ESET's field names (`occured` or `occurred`, for
+example) cannot break it. It is still an alert; in the index it is a document of its own (section 6).
 
 * A repeat rule compares with alerts of its own rule only. The hash of rsyslog (djb2) is not a cryptographic one;
-  an event made to collide with another can only pass for a copy of an alert that says the same.
+  an event made to collide with another can only pass for a copy of an alert that says the same, within 15
+  minutes, and it is still logged and stored: only its mail is left out.
 * The manager keeps alerts in memory only (`memory_size` in `<global>`, 8192 alerts of all agents by default) and
   on each node of a cluster separately. A copy that comes later than that, through another node of a Wazuh
   cluster, or after a restart of the manager is mailed again. With the keepalive every 2 seconds the appliance
@@ -304,31 +315,32 @@ Test without the appliance (rule 100600 requires the location of an event file):
 * Create the group named in `WAZUH_AGENT_GROUP` before the first boot: `/var/ossec/bin/agent_groups -a -g eset-syslogger -q`.
   No `agent.conf` is required: the appliance keeps its configuration locally and refuses remote configuration
   (`agent.remote_conf=0`, `logcollector.remote_commands=0`).
-* The appliance enrolls through 1515/tcp with the name `WAZUH_AGENT_NAME` and ships events through 1514/tcp. Its
-  agent starts only once the manager answers on 1514/tcp; until then the events wait on the appliance.
+* The appliance enrolls through 1515/tcp with the name `WAZUH_AGENT_NAME` and ships events through 1514/tcp. While
+  the manager does not answer, the events wait on the appliance.
 * An enrollment password is **required**: the appliance does not enroll into a manager that accepts agents
   without one. On the manager set `<use_password>yes</use_password>` in the `<auth>` section of `ossec.conf`,
   put the password into `/var/ossec/etc/authd.pass` (mode 0640, owner root:wazuh) and restart the manager. Give
   the same value to the wizard (or `WAZUH_ENROLL_PASSWORD`); the appliance keeps it only in its own
   `/var/ossec/etc/authd.pass`.
+* The ESET events reach the manager from a feed file of the appliance (location
+  `/var/log/eset/feed/eset-<time>-<n>.json`): the appliance's delivery guard feeds them to its agent in doses, from
+  hourly files the agent does not read ([docs/DESIGN.md](../docs/DESIGN.md), "Why the appliance feeds the agent").
+  The rules match the location `/var/log/eset/` and so both.
 * Manager outage: the appliance's receiver keeps accepting events. As soon as the manager stops answering the
-  agent's keepalives, the appliance pauses the agent's file reader and keeps writing one file, also across hour
-  boundaries (the Wazuh logcollector would open a file it first sees later at its end, also with
-  `only-future-events` set to `no`). Events wait on disk within the retention of 7 to 14 days and are delivered
-  when the manager is back.
-* Delivery at least once: the appliance records the read positions the manager has confirmed by answering the
-  agent's keepalives, and reads again from there after anything that may have lost events on the way (a lost
-  connection, a switch to another node, a restart of the agent, a crash of the appliance). The manager then
-  receives the events of the last 10 to 25 seconds before it a second time, identical to the first copy; after an
-  orderly restart of the agent only those of the last seconds. Rules 100612-100618 report what the appliance did
-  (see [docs/OPERATIONS.md](../docs/OPERATIONS.md), "Delivery to the manager"). Because the manager can restart
-  an agent's processes itself (an active response `restart-wazuh`, a changed group configuration), the appliance
-  notices such a restart and repeats it through its own service, which puts the reader on the confirmed
-  positions.
+  agent's keepalives, the appliance feeds the agent nothing more; the events wait on disk within the retention of 7
+  to 14 days and are delivered when the manager is back.
+* Delivery at least once: the appliance records what the manager has confirmed by answering the agent's
+  keepalives, and feeds again from there after anything that may have lost events on the way (a lost connection, a
+  switch to another node, a crash or restart of the agent, a message the agent dropped, a crash of the appliance).
+  The manager then receives the events of the last 10 to 25 seconds before it a second time, identical to the first
+  copy; after an orderly restart of the agent none or those of the last seconds. Rules 100612-100618 report what the
+  appliance did (see [docs/OPERATIONS.md](../docs/OPERATIONS.md), "Delivery to the manager"). When the manager
+  restarts the agent's processes itself (an active response `restart-wazuh`), the appliance notices the new
+  processes and feeds again from the confirmed positions.
 * The appliance sends a keepalive every 2 seconds (the Wazuh default is 10) and expects the answer within seconds:
   the answers confirm what has arrived, so the shorter interval leaves less to send again after a failure. A
-  manager that answers late is treated as not answering for that time: event reading pauses and continues, nothing
-  is lost or repeated by that.
+  manager that answers late is treated as not answering for that time: feeding pauses and goes on, nothing is lost
+  or repeated by that.
 * To verify the manager's identity during enrollment, set `WAZUH_MANAGER_CA` to the manager's CA certificate (PEM)
   in the build-host workflow, or paste it on the appliance with `esetlog set-manager-ca`. Without it, enrollment
   trusts whoever answers at the manager's address on 1515/tcp.
@@ -336,7 +348,9 @@ Test without the appliance (rule 100600 requires the location of an event file):
   password or of the agent key reaches the manager.
 * Upgrading the agent: upgrade the manager first, then on the appliance `esetlog agent-upgrade <version>` (the
   repository is enabled and opened in the firewall only for that command; apt verifies it with the repository key
-  shipped in the appliance).
+  shipped in the appliance; the agent's configuration is written for the new version). From Wazuh 4.1 on, the
+  appliance's agent takes no upgrades from the manager: an upgrade task for it ends with an error in the Wazuh
+  dashboard (an agent of 4.0 has no such setting).
 * Firewall on the manager: allow 1514/tcp and 1515/tcp from the appliance's LAN address.
 * Re-deploying the appliance under the same agent name: remove the old entry first (`manage_agents -r <id>`);
   `authd` rejects a duplicate name until the old agent has been disconnected for more than an hour.
@@ -377,11 +391,10 @@ What the cluster needs:
 * with a load balancer in front of the cluster, give the appliance the balancer's address alone (what the balancer
   then decides is measured at the end of this section).
 
-A switch to another node loses no events. As soon as the current node stops answering, the appliance pauses the
-agent's file reader and the events wait on disk (the outage handling of section 2). Once the agent is connected to
-the next node, the appliance restarts it, and it reads again from the positions the old node had confirmed: what
-the old node received in its last 10 to 25 seconds arrives a second time through the new node, and nothing is left
-out. That restart keeps the node the agent has just moved to (the appliance writes it first for this one start).
+A switch to another node loses no events. As soon as the current node stops answering, the appliance feeds the agent
+nothing more and the events wait on disk (the outage handling of section 2). Once the agent is connected to the next
+node, the appliance feeds again from the positions the old node had confirmed: what the old node received in about
+its last half minute arrives a second time through the new node, and nothing is left out.
 `esetlog doctor` reports each node (a node that does not answer is a note while the agent is connected to another
 one, a failure when no node answers).
 
@@ -393,45 +406,45 @@ answer at all lasts as long as the operating system keeps trying to connect: abo
 connection and then stays silent lasts a minute, the time the agent waits for an answer (`agent.recv_timeout`, an
 internal option of the agent that the appliance leaves at its default). A node that falls silent without closing
 its connections is given up by the agent after about a minute without an answer to its keepalives (`notify_time`
-10 and `time-reconnect` 60 in the agent configuration). Measured with a two-node cluster of Wazuh 4.14.9 under a
-steady stream of ten events per second:
+2 and `time-reconnect` 60 in the agent configuration). Measured with version 1.1.0 of the appliance and a two-node
+cluster of Wazuh 4.14.9 under a steady stream of ten events per second:
 
-| The node the agent reports to | Reader paused after | Agent connected to the next node after | Events flow again after | Events lost | Events that arrived twice |
+| The node the agent reports to | Feeding held back after | Agent connected to the next node after | Events flow again after | Events lost | Events that arrived twice |
 |---|---|---|---|---|---|
-| stays up with its Wazuh services stopped (connections are refused at once) | 2 seconds | 30 seconds | 45 seconds | none | 199 |
-| is shut down: its connections end, then nothing answers | 2 seconds | 1.5 minutes | 1 minute 50 seconds | none | 185 |
-| vanishes without closing its connections (power loss, network cut) | 8 seconds | 2 minutes 40 seconds | 3 minutes | none | 198 |
-| accepts connections and answers nothing (its Wazuh service hangs) | 12 seconds | 5.5 minutes | 5 minutes 40 seconds | none | 311 |
+| stays up with its Wazuh services stopped (connections are refused at once) | 3 seconds | 33 seconds | 41 seconds | none | 288 |
+| is shut down: its connections end, then nothing answers | 2 seconds | 1.5 minutes | 1 minute 38 seconds | none | 233 |
+| vanishes without closing its connections (power loss, network cut) | 7 seconds | 2 minutes 48 seconds | 2 minutes 57 seconds | none | 236 |
+| accepts connections and answers nothing (its Wazuh service hangs) | 8 seconds | 5.5 minutes | 5 minutes 40 seconds | none | 318 |
 
-"Events flow again" includes the restart of the agent, about a quarter of a minute after it has reached the next
-node. With the defaults of Wazuh and Linux the second case takes about a quarter of an hour.
+Events flow again eight or nine seconds after the agent has reached the next node: the appliance feeds again from
+what the old node had confirmed once the new node has answered for eight seconds. With the defaults of Wazuh and
+Linux the second case takes about a quarter of an hour.
 
-The events that arrived twice are those of the 20 to 30 seconds before the reader was paused (measured with a
-keepalive every 10 seconds; with 2 seconds about a quarter as many: a node that lost its power repeated 12 seconds
-instead of 48): the old node had received them (a node that hangs works through them when it answers again) but had
-not confirmed them yet, so the appliance sent them again through the next node. The manager then holds two identical
-copies. What was read in the seconds between a silent failure and the pause went into a connection that led nowhere;
-it arrived once, through the next node. See "Delivery to the manager" in [docs/SECURITY.md](../docs/SECURITY.md); it
-is the same with a single manager.
+The events that arrived twice are those of the 23 to 32 seconds before the failure: the old node had received them
+(a node that hangs works through them when it answers again) but had not confirmed them yet, so the appliance sent
+them again through the next node. The manager then holds two identical copies. What was fed in the seconds between
+a silent failure and the moment the appliance held the feed back went into a connection that led nowhere; it arrived
+once, through the next node. See "Delivery to the manager" in [docs/SECURITY.md](../docs/SECURITY.md); it is the
+same with a single manager.
 
 While no node answers, the agent keeps going round the list (about a minute and a half for a node that is down,
 five and a half minutes for one that accepts connections without answering) and connects to the first node that
 answers when its turn comes; the events wait on disk meanwhile. Measured under the same stream with both nodes
-out for three minutes: when they hung, the reader was paused 14 seconds after the failure, the agent was connected
-again as soon as the nodes answered and events flowed 17 seconds later (none lost, 248 arrived twice); when the
-network to them was cut, the reader was paused after 11 seconds, the agent was connected 9 seconds after the
-network was back and events flowed 25 seconds after it was back (none lost, 208 arrived twice).
+hanging for three minutes: the feed was held back 8 seconds after the failure, the agent was connected again as soon
+as the nodes answered and events flowed 8 seconds later (none lost, 300 arrived twice).
 
-With three nodes the agent goes on through its list in the same way. Measured with a three-node cluster under the
-same stream for twelve minutes: the first node vanished without closing its connections (the agent was connected
-to the second node 2 minutes 50 seconds later), then the Wazuh services of the second node were stopped (third
-node after 31 seconds), then those of the third (next node of the list after 30 seconds). None of the 7200 events
-was lost; 1158 arrived twice (201, 600 and 357 at the three switches).
+With three nodes the agent goes on through its list in the same way. Measured with version 1.0 of the appliance
+(which paused the agent's reader where 1.1.0 holds the feed back; the agent's own switching is the same) and a
+three-node cluster under the same stream for twelve minutes: the first node vanished without closing its connections
+(the agent was connected to the second node 2 minutes 50 seconds later), then the Wazuh services of the second node
+were stopped (third node after 31 seconds), then those of the third (next node of the list after 30 seconds). None
+of the 7200 events was lost; 1158 arrived twice (201, 600 and 357 at the three switches).
 
 With a load balancer in front of the cluster the appliance knows one address: the balancer decides which node is
-reached and when a failed node is left, and the agent's own switching has nothing to choose from. Measured under
-the same stream with nginx (TCP `stream`, the node chosen by the client address, no health check besides the
-connection attempt itself) in front of the three-node cluster, the appliance given the balancer's address alone:
+reached and when a failed node is left, and the agent's own switching has nothing to choose from. Measured with
+version 1.0 of the appliance under the same stream with nginx (TCP `stream`, the node chosen by the client address,
+no health check besides the connection attempt itself) in front of the three-node cluster, the appliance given the
+balancer's address alone:
 
 | What failed | Reader paused after | Events flow again | Events lost | Events that arrived twice |
 |---|---|---|---|---|

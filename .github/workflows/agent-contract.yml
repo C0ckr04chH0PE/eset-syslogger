@@ -1,0 +1,89 @@
+# The delivery of the ESET events through real Wazuh agents (tests/agent-contract/run.sh): every agent version this
+# release names as tested (ESETLOG_AGENT_TESTED in rootfs/usr/local/lib/esetlog/guard.sh) against the newest manager
+# the tests know, when the guard or its tests change; and every week the newest agent and manager Wazuh has published,
+# so a Wazuh release that changes what the appliance relies on shows up here before an appliance meets it. No secrets;
+# the token can only read.
+name: agent-contract
+
+on:
+  push:
+    paths:
+      - 'rootfs/usr/local/lib/esetlog/**'
+      - 'rootfs/usr/local/sbin/esetlog-watchdog'
+      - 'rootfs/usr/local/sbin/esetlog-agent-*'
+      - 'rootfs/etc/esetlog/ossec.conf.tpl'
+      - 'tests/agent-contract/**'
+      - '.github/workflows/agent-contract.yml'
+  pull_request:
+    paths:
+      - 'rootfs/usr/local/lib/esetlog/**'
+      - 'rootfs/usr/local/sbin/esetlog-watchdog'
+      - 'rootfs/usr/local/sbin/esetlog-agent-*'
+      - 'rootfs/etc/esetlog/ossec.conf.tpl'
+      - 'tests/agent-contract/**'
+      - '.github/workflows/agent-contract.yml'
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # the manager (never older than the newest agent tested) and the agents' container (the build's, installer/build.env)
+  MANAGER_IMAGE: wazuh/wazuh-manager:4.14.11@sha256:5294323d7623bc9e20a80f89332a9c8553e21e99fb31a69a91377fa2dec013d2
+  AGENT_IMAGE: debian:trixie@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+
+jobs:
+  versions:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    outputs:
+      tested: ${{ steps.list.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        run: |
+          list=$(sed -n 's/^ESETLOG_AGENT_TESTED="\(.*\)"$/\1/p' rootfs/usr/local/lib/esetlog/guard.sh)
+          printf 'tested=%s\n' "$(printf '%s\n' $list | jq -R . | jq -s -c .)" >> "$GITHUB_OUTPUT"
+
+  tested:
+    needs: versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: ${{ fromJSON(needs.versions.outputs.tested) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/agent-contract/run.sh
+        env:
+          AGENT: ${{ matrix.agent }}
+        run: bash tests/agent-contract/run.sh "$AGENT"
+
+  newest:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the newest Wazuh agent and manager
+        run: |
+          # version numbers only: the agent itself is installed by apt from the signed repository
+          agent=$(curl -fsS https://packages.wazuh.com/4.x/apt/dists/stable/main/binary-amd64/Packages |
+            awk '/^Package: wazuh-agent$/ {a = 1} a && /^Version: / {print $2; a = 0}' | sort -V | tail -n 1)
+          tags=$(curl -fsS 'https://hub.docker.com/v2/repositories/wazuh/wazuh-manager/tags?page_size=100&ordering=last_updated' | jq -r '.results[].name')
+          manager=$(printf '%s\n' "$tags" | grep -E '^4\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          [ -n "$agent" ] && [ -n "$manager" ] || { echo "no versions found"; exit 1; }
+          echo "newest agent $agent, newest manager $manager"
+          echo "AGENT=$agent" >> "$GITHUB_ENV"
+          echo "MANAGER_IMAGE=wazuh/wazuh-manager:$manager" >> "$GITHUB_ENV"
+      - name: tests/agent-contract/run.sh
+        run: bash tests/agent-contract/run.sh "$AGENT"

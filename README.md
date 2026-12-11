@@ -8,13 +8,15 @@ disk for 7 to 14 days, so they wait there while the manager is down and are deli
 ## How it works
 
 ESET sends to port 6514 (TLS, RFC 5425). The receiver is rsyslog, running as an unprivileged user, and it writes
-every message as one JSON line into an hourly file under `/var/log/eset`. The Wazuh agent reads those files and
-sends them to one manager or to the nodes of a cluster (up to five). The `wazuh/` directory has the rules for the
-manager.
+every message as one JSON line into an hourly file under `/var/log/eset`. The appliance feeds those events to the
+Wazuh agent in doses, and the agent sends them to one manager or to the nodes of a cluster (up to five). The
+`wazuh/` directory has the rules for the manager.
 
 The Wazuh agent gets no acknowledgement for single events. The appliance works out what the manager has received
 from the manager's answers to the agent's keepalives, and after anything that may have lost events (a lost
-connection, a restart, a power loss) it sends again from that point. Delivery is therefore at least once: an event
+connection, a crash or restart of the agent, a dropped message, a power loss) it feeds again from that point. It
+relies on nothing of a particular agent version: any Wazuh 4 agent works, whichever way it was installed
+([docs/DESIGN.md](docs/DESIGN.md#agent-versions)). Delivery is therefore at least once: an event
 can arrive twice, and none is lost between the appliance and the manager as long as the assumptions in
 [docs/DESIGN.md](docs/DESIGN.md#delivery-to-the-manager) hold (among them, the manager answers a keepalive within five
 seconds). A confirmation means that the manager has received an event, not that the indexer has stored it. On the
@@ -39,8 +41,8 @@ Step by step with screenshots: [one Wazuh manager, one appliance](docs/INSTALL-S
    administrator account, SSH (off by default) and the passphrase of the appliance's CA. The installation runs
    offline; the first start takes a few minutes and restarts the machine once.
    [docs/INSTALLER.md](docs/INSTALLER.md) has the details and the answers file for unattended installs.
-4. On the Wazuh manager (4.14.9 or newer): turn on the enrollment password, create the agent group and install the
-   rules from `wazuh/`. The appliance's agent enrolls by itself once the manager answers.
+4. On the Wazuh manager (the agent's version or newer): turn on the enrollment password, create the agent group
+   and install the rules from `wazuh/`. The appliance's agent enrolls by itself once the manager answers.
    [wazuh/README.md](wazuh/README.md) explains it, also for a cluster.
 5. In the ESET consoles, point the syslog export at the appliance: port 6514, JSON, the root CA that
    `esetlog show-ca` prints (ESET Cloud Office Security: the chain that `esetlog show-chain` prints).
@@ -118,8 +120,13 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 * An ESET PROTECT tenant with the Syslog Forwarder integration, ESET Cloud Office Security with its syslog export,
   or both, and a fixed public IPv4 address that their data centers can reach on 6514/tcp (directly or through a
   port forward).
-* A Wazuh manager 4.14.9 or newer that the appliance reaches on 1514 and 1515/tcp. The appliance runs the Wazuh agent
-  4.14.9-1, and Wazuh does not support a manager older than its agents.
+* A Wazuh manager 4.x that the appliance reaches on 1514 and 1515/tcp, of the appliance agent's minor version or a
+  newer one: Wazuh refuses an agent of a newer minor version than the manager (a 4.14 manager takes every 4.14 agent,
+  a 4.13 manager no 4.14 agent). The published ISO carries the newest Wazuh 4 agent of its
+  day (the release notes name it); for an older manager, build the ISO with its version (`WAZUH_AGENT_VERSION`,
+  [docs/INSTALLER.md](docs/INSTALLER.md)) or install an older agent with `esetlog agent-upgrade`. Any Wazuh 4 agent
+  works; this release was tested with the agents 4.0.4 to 4.14.11 and the rules with the managers 4.9.2 to
+  4.14.11 ([docs/OPERATIONS.md](docs/OPERATIONS.md), "Delivery guard").
 * A hypervisor for x86-64 machines. Tested on Hyper-V (generation 2 and 1) and on QEMU/KVM as used by Proxmox VE and
   libvirt; see [deploy/README.md](deploy/README.md).
 
@@ -133,11 +140,12 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | [docs/ESET.md](docs/ESET.md) | settings in ESET PROTECT and ESET Cloud Office Security, source addresses, what arrives |
 | [wazuh/README.md](wazuh/README.md) | the manager side: rules, enrollment, clusters, event fields, one document per event |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | day to day: the `esetlog` tool, retention, updates and upgrades, troubleshooting |
+| [docs/INTERNALS.md](docs/INTERNALS.md) | for changing the code: state files, services, the delivery guard, the tests |
 | [docs/HA.md](docs/HA.md) | the HA pair |
 | [docs/EDR.md](docs/EDR.md) | ESET's own products on the appliance |
 | [docs/SECURITY.md](docs/SECURITY.md) | threat model, hardening, CIS, residual risks |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | the build-host workflow with a cloud-init seed |
-| [docs/DESIGN.md](docs/DESIGN.md) | design decisions, delivery to the manager |
+| [docs/DESIGN.md](docs/DESIGN.md) | design decisions, delivery to the manager, agent versions |
 
 ## Repository layout
 
@@ -148,7 +156,7 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | `wazuh/` | manager rules, the optional indexer pipeline and their guide |
 | `deploy/` | Hyper-V and Proxmox helpers, notes for other hypervisors |
 | `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`) |
-| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the read positions of the agent's start (`tests/agent-start/`) |
+| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery through real agents of every tested version (`tests/agent-contract/`) |
 | `.github/workflows/` | the checks GitHub Actions runs on every push: `scripts/validate.sh` with the Wazuh rules, `tests/agent-start/` |
 | `docs/` | the documentation listed above |
 

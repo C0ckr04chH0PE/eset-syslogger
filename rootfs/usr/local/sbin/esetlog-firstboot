@@ -72,10 +72,11 @@ chmod 0640 /etc/esetlog/tls/server.key /etc/esetlog/tls/server.crt /etc/esetlog/
 if [ -d /etc/esetlog/pki ]; then chown -R root:root /etc/esetlog/pki; chmod 0700 /etc/esetlog/pki; chmod 0600 /etc/esetlog/pki/ca.key.enc /etc/esetlog/pki/serial 2>/dev/null || true; fi
 chmod 0644 /etc/esetlog/version
 chmod 0644 /etc/systemd/system/esetlog-* /etc/systemd/system/keepalived.service.d/esetlog.conf /etc/sysctl.d/90-hardening.conf /etc/rsyslog.conf /etc/logrotate.d/esetlog /etc/logrotate.d/rsyslog /etc/esetlog/logrotate-agent.conf
-# /var/log/eset belongs to the receiver (it creates the hourly files); /var/log/esetlog is root's with the receiver's
-# group (the receiver appends to the files made for it but cannot create or remove any), so no root process ever
-# writes into a directory the receiver controls. /var/lib/esetlog: self-check markers, read positions the manager
-# has confirmed.
+# /var/log/eset: the receiver creates the hourly event files there; esetlog-precreate (below) makes it root's with
+# the receiver's group and the sticky bit, so the receiver cannot rename or replace what it did not make (the delivery
+# guard's feed directory, root's alone). /var/log/esetlog is root's with the receiver's group (the receiver appends to
+# the files made for it but cannot create or remove any). /var/lib/esetlog is root's alone: the positions the manager
+# has confirmed, the self-check markers.
 mkdir -p /var/log/eset /var/log/esetlog /var/spool/rsyslog /var/lib/esetlog
 chown root:root /var/lib/esetlog; chmod 0755 /var/lib/esetlog
 chown -h esetlog:esetlog /var/log/eset; chmod 0750 /var/log/eset
@@ -101,8 +102,13 @@ log "nftables firewall first (also renders the apt mirror lists and the receiver
 nft -f /etc/nftables.conf
 systemctl enable nftables
 DEB=/var/cache/esetlog/wazuh-agent.deb
-# a run after a late failure keeps the agent an earlier run installed in the pinned version
-AGENT=install; [ "$(dpkg-query -W -f '${db:Status-Status} ${Version}' wazuh-agent 2>/dev/null)" = "installed ${WAZUH_VERSION:?}" ] && AGENT=keep
+# the agent: the package on the installer medium (WAZUH_VERSION names it), or from Wazuh's repository the version
+# WAZUH_VERSION names, the newest Wazuh 4 agent when it names none (build-host workflow). A run after a late failure
+# keeps the agent an earlier run installed.
+WAZUH_VERSION="${WAZUH_VERSION:-}"
+INST=$(dpkg-query -W -f '${db:Status-Status} ${Version}' wazuh-agent 2>/dev/null || true)
+AGENT=install
+case "$INST" in "installed "*) if [ -z "$WAZUH_VERSION" ] || [ "$INST" = "installed $WAZUH_VERSION" ]; then AGENT=keep; fi ;; esac
 NEED_REPO=0; if [ "$AGENT" = install ] && [ ! -f "$DEB" ]; then NEED_REPO=1; fi
 # shellcheck disable=SC2086
 if [ "$NEED_REPO" = 1 ]; then /usr/local/sbin/esetlog-open-mirrors 2 ${APT_MIRRORS:-deb.debian.org security.debian.org} packages.wazuh.com
@@ -119,17 +125,17 @@ case "$VENDOR" in
   *VMware*) $APT install open-vm-tools; systemctl enable --now open-vm-tools 2>/dev/null || true ;;
 esac
 
-log "Wazuh agent ${WAZUH_VERSION} (server nodes: $WAZUH_MANAGER)"
+log "Wazuh agent ${WAZUH_VERSION:-(the newest Wazuh 4 agent of the repository)} (server nodes: $WAZUH_MANAGER)"
 install -d -m 0755 /usr/share/keyrings
 # the package's own configuration step gets the first node only; the appliance writes the whole list below
 # shellcheck disable=SC2086
 set -- $WAZUH_MANAGER; NODE1="${1:?WAZUH_MANAGER is empty}"
 if [ "$AGENT" = keep ]; then
-  log "already installed in this version (first boot run again): not installed again"
+  log "already installed (first boot run again): not installed again"
 elif [ "$NEED_REPO" = 0 ]; then
-  # the package shipped on the installer medium: verified against the checksum pinned in wazuh.env
-  echo "${WAZUH_DEB_SHA256:?}  $DEB" | sha256sum -c - >/dev/null || { log "ERROR: $DEB does not match the pinned checksum"; exit 1; }
-  log "installing the pinned package from the installer medium (no download)"
+  # the package shipped on the installer medium: verified against the checksum the build wrote into wazuh.env
+  echo "${WAZUH_DEB_SHA256:?}  $DEB" | sha256sum -c - >/dev/null || { log "ERROR: $DEB does not match the checksum of the build (wazuh.env)"; exit 1; }
+  log "installing the package from the installer medium (no download)"
   WAZUH_MANAGER="$NODE1" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" \
     WAZUH_REGISTRATION_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}" $APT install "$DEB"
 else
@@ -140,19 +146,29 @@ else
   echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" > /etc/apt/sources.list.d/wazuh.list
   apt-get -q -o APT::Update::Error-Mode=any update
   WAZUH_MANAGER="$NODE1" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" \
-    WAZUH_REGISTRATION_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}" $APT install "wazuh-agent=$WAZUH_VERSION"
+    WAZUH_REGISTRATION_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}" $APT install "wazuh-agent${WAZUH_VERSION:+=$WAZUH_VERSION}"
   rm -f /etc/apt/sources.list.d/wazuh.list                        # opened again only by esetlog agent-upgrade
 fi
 rm -f "$DEB"; rmdir /var/cache/esetlog 2>/dev/null || true
 apt-mark hold wazuh-agent >/dev/null
-if [ -s /etc/esetlog/wazuh-manager-ca.pem ]; then
-  install -m 0640 -o root -g wazuh /etc/esetlog/wazuh-manager-ca.pem /var/ossec/etc/manager-ca.pem
+# the version installed, kept in the configuration (esetlog agent-upgrade changes it)
+INST=$(dpkg-query -W -f '${Version}' wazuh-agent 2>/dev/null || true)
+if [ -n "$INST" ] && [ "$INST" != "$WAZUH_VERSION" ]; then
+  if grep -q '^WAZUH_VERSION=' /etc/esetlog/config; then sed -i "s/^WAZUH_VERSION=.*/WAZUH_VERSION=\"$INST\"/" /etc/esetlog/config
+  else echo "WAZUH_VERSION=\"$INST\"" >> /etc/esetlog/config; fi
+  WAZUH_VERSION=$INST
 fi
-# ossec.conf from its template and local_internal_options.conf (agentconf.sh, also used by an upgrade)
+log "Wazuh agent $WAZUH_VERSION installed"
+if [ -s /etc/esetlog/wazuh-manager-ca.pem ]; then
+  install -m 0640 -o root -g "$(agent_group)" /etc/esetlog/wazuh-manager-ca.pem /var/ossec/etc/manager-ca.pem
+fi
+# ossec.conf from its template and local_internal_options.conf, for the installed agent version (agentconf.sh, also
+# used by an upgrade of the appliance or of the agent)
 agent_conf_write || { log "ERROR: the Wazuh agent configuration could not be written (/var/ossec/etc/ossec.conf)"; exit 1; }
 if [ -n "${WAZUH_ENROLL_PASSWORD:-}" ]; then
-  printf '%s\n' "$WAZUH_ENROLL_PASSWORD" > /var/ossec/etc/authd.pass
-  chown root:wazuh /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
+  # without a line end: every agent version reads it as the password
+  printf '%s' "$WAZUH_ENROLL_PASSWORD" > /var/ossec/etc/authd.pass
+  chown "root:$(agent_group)" /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
 elif [ -s /var/ossec/etc/authd.pass ]; then
   log "enrollment password kept from the earlier run (authd.pass; the configuration no longer holds it)"
 elif [ "${HA_MODE:-}" = b ]; then
@@ -160,6 +176,8 @@ elif [ "${HA_MODE:-}" = b ]; then
 else
   log "ERROR: WAZUH_ENROLL_PASSWORD is empty: enrollment requires the manager's authd password (esetlog set-enroll-password)"
 fi
+# an agent before Wazuh 4.1 enrolls only through agent-auth (agentconf.sh); the delivery guard tries again later
+agent_enroll_old || log "WARNING: the Wazuh agent $(agent_version) could not enroll with agent-auth yet (no node answered on 1515/tcp, or the password): the delivery guard tries again"
 grep -v '^WAZUH_ENROLL_PASSWORD=' /etc/esetlog/config > /etc/esetlog/config.new; printf "WAZUH_ENROLL_PASSWORD=''\n" >> /etc/esetlog/config.new
 cat /etc/esetlog/config.new > /etc/esetlog/config; rm -f /etc/esetlog/config.new          # the password does not stay
 rm -f /etc/esetlog/wazuh-manager-ca.pem
