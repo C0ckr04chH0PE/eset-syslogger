@@ -1,0 +1,414 @@
+#!/usr/bin/env bash
+# tests/ha/run.sh - characterization of the HA pair's tool (esetlog-ha): its commands on node A, node B and a single
+# appliance, and changes of shared settings made with esetlog on a node of the pair (they go to the other node at
+# once), each run from the same state in a throwaway container, with stand-ins for keepalived, systemd, the
+# network, the other node (the channel: ssh) and the pauses (sleep: the daemon ends after one round). The transcript
+# (exit code, output, what changed in the files of the pair, which stand-ins were called and how) must equal
+# tests/ha/golden.txt: a change in the tool's behaviour shows up here. An intended change writes the file anew:
+# GOLDEN=write bash tests/ha/run.sh (review the difference before committing it). The pairing itself (TLS with the
+# key of the pairing password) and keepalived's own decisions are tested on two machines (docs/RELEASING.md).
+#   docker run --rm -v "$PWD:/src:ro" debian:trixie bash -c 'apt-get update -qq && apt-get install -y -qq jq \
+#     openssl procps >/dev/null && bash /src/tests/ha/run.sh'
+set -uo pipefail
+SRC="$(cd "$(dirname "$0")/../.." && pwd)"
+[ "$(id -u)" = 0 ] || { echo "run as root, in a throwaway container"; exit 2; }
+[ -f /.dockerenv ] || [ "${CI:-}" = true ] || { echo "refused: this test installs the appliance's files; run it in a throwaway container"; exit 2; }
+for c in jq openssl setpriv runuser getent pgrep tar; do command -v "$c" >/dev/null || { echo "missing: $c"; exit 2; }; done
+STUB=/tmp/ha-stubs; SIM=/tmp/ha-sim; CALLS=/tmp/ha-calls.log; BASE=/tmp/ha-base; WAS=/tmp/ha-was; OUT=/tmp/ha-transcript.txt
+GOLD="$SRC/tests/ha/golden.txt"
+E=/etc/esetlog/ha; V=/var/lib/esetlog/ha; R=/run/esetlog/ha
+# what a command may change: compared before and after each command
+WATCH="etc/esetlog var/lib/esetlog/ha run/esetlog/ha etc/keepalived etc/ssh/esetlog-peer.authorized_keys var/lib/esetlog-tasks
+etc/systemd/network var/log/esetlog/ha.log home/sysadmin/.ssh"
+SLEEP=/usr/bin/sleep   # the test's own pauses: sleep itself is a stand-in for the tool
+
+# --- the appliance: its files, accounts and the files every node keeps --------------------------------------------------
+cp -a "$SRC/rootfs/." /
+getent group esetlog >/dev/null || groupadd -r esetlog
+getent passwd esetlog >/dev/null || useradd -r -g esetlog -d /var/lib/esetlog-tasks -s /usr/sbin/nologin esetlog
+getent group wazuh >/dev/null || groupadd -r wazuh
+getent passwd sysadmin >/dev/null || useradd -m -s /bin/bash sysadmin
+# the channel's account, as esetlog-ha setup makes it
+getent passwd esetlog-peer >/dev/null || useradd -r -U -d "$V" -M -s /bin/sh esetlog-peer
+mkdir -p /var/log/eset /var/log/esetlog /var/lib/esetlog /var/lib/esetlog-tasks /run/esetlog /etc/esetlog/tls /var/ossec/etc \
+  /var/ossec/var/run /home/sysadmin/.ssh /etc/systemd/network /etc/ssh
+echo "0.0.0-test" > /etc/esetlog/version
+printf 'enroll-password' > /var/ossec/etc/authd.pass
+printf "status='connected'\nlast_keepalive='2026-12-11 10:00:00'\nlast_ack='2026-12-11 10:00:00'\n" > /var/ossec/var/run/wazuh-agentd.state
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEYTESTKEYTESTKEYTESTKEYTESTKEYTEST test@example\n' > /home/sysadmin/.ssh/authorized_keys
+chown -R sysadmin:sysadmin /home/sysadmin/.ssh
+printf '2026-12-11T10:00:00Z heartbeat\n' > /var/log/esetlog/heartbeat.log
+printf 'Nightly scan"Run command"2026-12-01\n' > /etc/esetlog/tasks-taught; chown root:esetlog /etc/esetlog/tasks-taught
+chmod 0640 /etc/esetlog/tasks-taught
+printf 'Weekly scan"On-demand scan"2026-12-02\n' > /var/lib/esetlog-tasks/learned
+chown -R esetlog:esetlog /var/lib/esetlog-tasks; chmod 0640 /var/lib/esetlog-tasks/learned
+printf '[Match]\nMACAddress=02:00:00:00:00:01\n\n[Network]\nAddress=198.51.100.10/24\nGateway=198.51.100.1\nDNS=198.51.100.53\n' \
+  > /etc/systemd/network/10-eth0.network
+printf '[Match]\nMACAddress=02:00:00:00:00:02\n\n[Network]\nAddress=192.0.2.10/24\n' > /etc/systemd/network/10-eth1.network
+# the certificate of the pair (its dates and fingerprints are masked in the transcript)
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=test CA" -days 30 \
+  -keyout /tmp/ca.key -out /etc/esetlog/tls/ca.pem >/dev/null 2>&1
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=syslog.example.test" \
+  -keyout /etc/esetlog/tls/server.key -out /tmp/server.csr >/dev/null 2>&1
+openssl x509 -req -in /tmp/server.csr -CA /etc/esetlog/tls/ca.pem -CAkey /tmp/ca.key -CAcreateserial -days 30 \
+  -out /etc/esetlog/tls/server.crt >/dev/null 2>&1
+chown root:esetlog /etc/esetlog/tls /etc/esetlog/tls/*; chmod 0750 /etc/esetlog/tls; chmod 0640 /etc/esetlog/tls/*
+# the login banner runs in the background after a role change: not part of this test
+printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/esetlog-banner
+
+# --- stand-ins: each notes how it was called (the ones that only look are not noted) -------------------------------------
+mkdir -p "$STUB"
+stub(){ # stub <name> <shell code>
+  printf '#!/bin/sh\n%s\n' "$2" > "$STUB/$1"; chmod 0755 "$STUB/$1"; }
+note="printf '%s\\n' \"\$0 \$*\" | sed 's|^$STUB/||' >> $CALLS"
+stub systemctl "$note"'
+case " $* " in
+  *" is-active "*)
+    for u; do :; done; q=no; case " $* " in *" -q "*) q=yes ;; esac
+    if grep -qx "$u" '"$SIM"'/active 2>/dev/null; then [ "$q" = yes ] || echo active; exit 0; fi
+    [ "$q" = yes ] || echo inactive; exit 3 ;;
+  *" is-enabled "*) echo enabled ;;
+esac
+exit 0'
+for s in keepalived resolvectl networkctl; do stub "$s" "$note"; done
+stub logger 'exit 0'
+stub ss 'case "$*" in *-Hltn*) cat '"$SIM"'/ss-listen 2>/dev/null ;; *established*) cat '"$SIM"'/ss-est 2>/dev/null ;; esac; exit 0'
+stub ip 'case "$*" in *"addr show dev eth0"*) cat '"$SIM"'/ip-eth0 2>/dev/null ;; esac; exit 0'
+stub nft '[ ! -f '"$SIM"'/nft-fail ] || exit 1; exit 0'
+stub sshd "$note"
+# the SSH server package: installed unless a case says otherwise ($SIM/no-openssh), and then its download may fail
+stub dpkg-query "$note"'; [ ! -f '"$SIM"'/no-openssh ] || exit 1; exit 0'
+stub apt-get "$note"'; [ ! -f '"$SIM"'/apt-fails ] || exit 100; exit 0'
+stub ssh-keygen "$note"'
+f=""; c=""; while [ $# -gt 0 ]; do case "$1" in -f) f=$2; shift ;; -C) c=$2; shift ;; esac; shift; done
+printf "FAKE PRIVATE KEY %s\n" "$c" > "$f"; chmod 0600 "$f"
+printf "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKE %s\n" "$c" > "$f.pub"'
+# the pauses: none; the daemon ends at the end of its first round (not noted: a send it started in the background
+# may still be writing its own notes)
+stub sleep '
+case "$(tr "\0" " " < /proc/$PPID/cmdline 2>/dev/null)" in *"esetlog-ha daemon"*) kill -TERM "$PPID"; exit 0 ;; esac
+'"$note"'
+exit 0'
+# the channel: the other node's state ($SIM/peer-state; $SIM/peer-after once it accepted a switchover) and its answers
+# to requests ($SIM/answer-<verb>, else OK <verb>)
+stub ssh '
+for last; do :; done
+case "$last" in
+  state)
+    echo "ssh state" >> '"$CALLS"'
+    if [ -f '"$SIM"'/switched ] && [ -f '"$SIM"'/peer-after ]; then cat '"$SIM"'/peer-after; exit 0; fi
+    [ -f '"$SIM"'/peer-state ] || exit 255; cat '"$SIM"'/peer-state ;;
+  "request "*)
+    v=${last#request }; echo "ssh request $v" >> '"$CALLS"'
+    case "$v" in
+      settings|tasks) sed "s/^/  | /" >> '"$CALLS"' ;;
+      identity) { read -r first; cat > /dev/null; printf "  | %s\n  | (the certificate bundle)\n" "$first"; } >> '"$CALLS"' ;;
+      *) cat > /dev/null ;;
+    esac
+    [ "$v" != switchover ] || touch '"$SIM"'/switched
+    if [ -f '"$SIM"'/answer-"$v" ]; then cat '"$SIM"'/answer-"$v"; else echo "OK $v"; fi ;;
+  *) echo "ssh $last" >> '"$CALLS"'; exit 255 ;;
+esac'
+
+# --- the nodes ---------------------------------------------------------------------------------------------------------
+config(){ # config a|b|single: the configuration of node A, node B or a single appliance
+  local mode=$1 lan=192.0.2.10 wan=198.51.100.10 peer=192.0.2.11 vip=198.51.100.20/24
+  [ "$mode" != b ] || { lan=192.0.2.11; wan=198.51.100.11; peer=192.0.2.10; }
+  [ "$mode" != single ] || { mode=""; peer=""; vip=""; }
+  cat > /etc/esetlog/config <<CFG
+FQDN='syslog.example.test'
+TIMEZONE='UTC'
+WAN_ADDR='$wan/24'
+WAN_GW='198.51.100.1'
+LAN_ADDR='$lan/24'
+WAZUH_MANAGER='192.0.2.20'
+WAZUH_AGENT_NAME='eset-syslogger-${mode:-single}'
+WAZUH_AGENT_GROUP='eset'
+ESET_REGION='de'
+ESET_SYSLOG_SOURCES='20.170.86.116 4.184.232.133'
+ESET_TENANT_ID='00000000-0000-4000-8000-000000000001'
+DNS_SERVERS='198.51.100.53'
+UPDATE_HOUR='4'
+AUTO_REBOOT='yes'
+RETENTION_DAYS='7'
+EVENTS_MAX_MB='4096'
+DISK_HIGHWATER='80'
+ADMIN_USER='sysadmin'
+SSH_ALLOWED_FROM='192.0.2.0/24'
+SSH_PASSWORD_LOGIN='no'
+CERT_DAYS='730'
+HA_MODE='$mode'
+HA_PEER='$peer'
+HA_VIP='$vip'
+HA_PORT='6515'
+HA_VRID='65'
+HA_PREFER=''
+HA_PAIR_PASSWORD=''
+CFG
+  chmod 0640 /etc/esetlog/config
+}
+wan_of(){ case "$1" in b) echo 198.51.100.11/24 ;; *) echo 198.51.100.10/24 ;; esac; }
+lan_of(){ case "$1" in b) echo 192.0.2.11 ;; *) echo 192.0.2.10 ;; esac; }
+peer_json(){ # peer_json <node> <role> [jq filter]: a state as a node publishes it (esetlog-ha publish)
+  jq -cn --arg node "$1" --arg role "$2" --arg idfp "$IDFP" --arg sdig "$SDIG" --arg tasks "$TDIG" \
+    '{node:$node, role:$role, prev:"BACKUP", fresh:"no", since:"1765400000", check:"ok", rs:"yes",
+      vip:(if $role == "MASTER" then "yes" else "no" end), wan:"1", agent:"connected", agentdown:"0", idfp:$idfp,
+      idver:"1765300000", idph:"no", sdig:$sdig, sver:"1765400000", tasks:$tasks, upd:"", hold:"no",
+      version:"0.0.0-test", hb:"", paired:"yes", t:"4102444800"}' | jq -c "${3:-.}"; }
+save_base(){ # the state of node $1, restored before each of its commands
+  # shellcheck disable=SC2086
+  (cd / && tar -cpf "$BASE/$1.tar" $WATCH 2>/dev/null); }
+restore(){ local p; for p in $WATCH; do rm -rf "/${p:?}"; done; tar -C / -xpf "$BASE/$1.tar"; }
+build_base(){ # build_base a|b|single: the files of a node of a pair that has run for a while (single: no pair)
+  local n=$1 o; o=$([ "$n" = a ] && echo b || echo a)
+  rm -rf "$E" "$V" "$R" /etc/keepalived /etc/ssh/esetlog-peer.authorized_keys /var/log/esetlog/ha.log
+  config "$n"
+  if [ "$n" != single ]; then
+    mkdir -p "$E" "$V/inbox" "$V/outbox" "$R" /etc/keepalived
+    chmod 0700 "$E"; chmod 0755 "$V"
+    chown esetlog-peer:esetlog-peer "$V/inbox"; chmod 0700 "$V/inbox"
+    chown root:esetlog-peer "$V/outbox" "$R"; chmod 0750 "$V/outbox" "$R"
+    "$STUB/ssh-keygen" -q -t ed25519 -N '' -C "esetlog-ha-$n-host" -f "$E/ssh_host_ed25519_key"
+    "$STUB/ssh-keygen" -q -t ed25519 -N '' -C "esetlog-ha-$n" -f "$E/peer_ed25519"
+    printf 'restrict,command="/usr/local/sbin/esetlog-peer",from="%s" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPEERKEY esetlog-ha-%s\n' \
+      "$(lan_of "$o")" "$o" > /etc/ssh/esetlog-peer.authorized_keys
+    chmod 0644 /etc/ssh/esetlog-peer.authorized_keys
+    printf '[%s]:6515 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPEERHOSTKEY\n' "$(lan_of "$o")" > "$E/known_hosts"
+    printf "PEER_NODE='%s'\nPEER_LAN='%s'\nPEER_WAN='%s'\nPEER_VERSION='0.0.0-test'\n" "$o" "$(lan_of "$o")" "$(wan_of "$o")" \
+      > "$E/peer.env"
+    touch "$V/paired" "$V/keys-exchanged" "$V/identity-ok"
+    echo 1765400000 > "$V/settings.version"
+    printf '1765300000 %s\n' "$(sha256sum /etc/esetlog/tls/server.crt | cut -c1-64)" > "$V/identity.version"
+    echo BACKUP > "$R/role"; echo 1765400100 > "$R/role-since"; echo FAULT > "$R/role-prev"
+    peer_json "$o" MASTER > "$R/peer.json"; chmod 0640 "$R/peer.json"
+    peer_json "$n" BACKUP '.prev = "FAULT" | .hb = "2026-12-11T10:00:00Z"' > "$R/state.json"
+    chown root:esetlog-peer "$R/state.json"; chmod 0640 "$R/state.json"
+    PATH="$STUB:$PATH" /usr/local/sbin/esetlog-ha render >/dev/null 2>&1
+    printf '2026-12-11T10:00:00+00:00 node %s of the HA pair set up (node %s at %s, shared address 198.51.100.20/24)\n' \
+      "${n^^}" "${o^^}" "$(lan_of "$o")" > /var/log/esetlog/ha.log
+  fi
+  save_base "$n"
+}
+mkdir -p "$BASE"
+config a
+SDIG=$(sh -c '. /etc/esetlog/config; . /usr/local/lib/esetlog/ha.sh; ha_settings_digest')
+IDFP=$(sh -c '. /usr/local/lib/esetlog/ha.sh; ha_identity_fp')
+TDIG=$(sh -c '. /usr/local/lib/esetlog/ha.sh; ha_tasks_digest')
+for n in a b single; do build_base "$n"; done
+
+# the receiver on 6514, for the health check's TLS handshake
+SERVER=""
+server_start(){ # -www: it answers each connection by itself and reads nothing from its input
+  openssl s_server -quiet -www -accept 127.0.0.1:6514 -cert /etc/esetlog/tls/server.crt \
+    -key /etc/esetlog/tls/server.key < /dev/null >/dev/null 2>&1 &
+  SERVER=$!; $SLEEP 0.5; }
+server_stop(){ [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null; SERVER=""; }
+
+# --- what a case may set up (shell code given to run) ---------------------------------------------------------------------
+defaults(){ # a healthy node and the other node active; the stand-ins report so unless a case says otherwise
+  printf 'keepalived\nkeepalived.service\nesetlog-ha.service\nesetlog-peer-sshd.service\n' > "$SIM/active"
+  echo "LISTEN 0 4096 0.0.0.0:6514 0.0.0.0:*" > "$SIM/ss-listen"
+  : > "$SIM/ss-est"
+  printf '2: eth0    inet %s brd 198.51.100.255 scope global eth0\n' "$(wan_of "$NODE")" > "$SIM/ip-eth0"
+  [ "$NODE" = single ] || peer MASTER
+}
+role(){ printf '%s\n' "$1" > "$R/role"; }                                 # this node's role (keepalived's last report)
+vip(){ echo "2: eth0    inet 198.51.100.20/24 scope global secondary eth0" >> "$SIM/ip-eth0"; }   # this node holds it
+peer(){ peer_json "$OTHER" "$1" "${2:-.}" > "$SIM/peer-state"; }       # what the other node answers now
+after(){ peer_json "$OTHER" "$1" "${2:-.}" > "$SIM/peer-after"; }      # ... once it accepted a switchover
+nopeer(){ rm -f "$SIM/peer-state"; }                                    # the other node does not answer
+stored(){ peer_json "$OTHER" "$1" "${2:-.}" > "$R/peer.json"; }        # what it answered last (the daemon's copy)
+answer(){ printf '%s\n' "$2" > "$SIM/answer-$1"; }                      # its answer to a request
+arping_dup(){ stub arping "$note"'; exit 1'; }                          # the shared address answers from elsewhere
+arping_free(){ stub arping "$note"'; exit 0'; }
+cfg(){ sed -i "s|^$1=.*|$1='$2'|" /etc/esetlog/config; }
+inbox(){ # inbox <id> <verb> [content]: a request of the other node, as its channel command leaves it
+  printf '%b' "${3:-}" > "$V/inbox/$1.$2"; chown esetlog-peer:esetlog-peer "$V/inbox/$1.$2"; }
+settings_from(){ # settings_from <version> [KEY=value...]: the shared settings as the other node sends them
+  local ver=$1; shift
+  ( set -a; . /etc/esetlog/config; set +a; for kv in "$@"; do export "${kv?}"; done; . /usr/local/lib/esetlog/ha.sh
+    ha_settings_dump; printf '__VERSION\t%s\n__FROM\t%s\n__FRESH\tno\n' "$ver" "$OTHER" ); }
+booted(){ awk '/^btime /{print $2}' /proc/stat; }   # when the machine started (the update check compares with it)
+sdig_now(){ sh -c '. /etc/esetlog/config; . /usr/local/lib/esetlog/ha.sh; ha_settings_digest'; }   # after a cfg
+identity_from(){ # identity_from <version>: the certificate of the pair as the other node sends it
+  { echo "$1"; tar -C /etc/esetlog -cf - tls/server.crt tls/server.key tls/ca.pem | base64 -w0; }; }
+
+# --- the transcript ----------------------------------------------------------------------------------------------------
+normalize(){ # what differs from run to run: times, dates, durations, fingerprints, temporary names
+  sed -E -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2})?(\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})?/<TIME>/g' \
+    -e 's/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]+ [0-9:]+ [0-9]{4}( GMT)?/<DATE>/g' \
+    -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}/<DAY>/g' -e 's/\b[0-9A-Fa-f]{32,}\b/<HEX>/g' -e 's/\b1[6-9][0-9]{8}\b/<EPOCH>/g' \
+    -e 's/\/tmp\/tmp\.[A-Za-z0-9]+/<TMP>/g' -e 's/[0-9]+ s ago/<N> s ago/g' -e 's/for [0-9]+ s\b/for <N> s/g' \
+    -e 's/"agentdown": "[0-9]+"/"agentdown": "<N>"/'
+}
+attrs(){ stat -c '%A %U:%G' "$1"; }
+body(){ # body <file>: its content as the transcript shows it (of a PEM file its markers only)
+  if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then grep -- '-----' "$1"
+  elif [ ! -s "$1" ]; then echo "<empty>"
+  elif ! grep -Iq . "$1"; then echo "<binary>"
+  else case "$1" in *.json) jq -S . "$1" 2>/dev/null || cat "$1" ;; *) cat "$1" ;; esac; fi | normalize | head -n 60; }
+changes(){ # what the command changed under the watched paths: new, removed, changed (owner, mode, content)
+  local p a b
+  # shellcheck disable=SC2086
+  { (cd "$WAS" && find $WATCH 2>/dev/null); (cd / && find $WATCH 2>/dev/null); } | sort -u | while IFS= read -r p; do
+    a="$WAS/$p"; b="/$p"
+    if [ ! -e "$b" ]; then echo "  removed /$p"
+    elif [ ! -e "$a" ]; then echo "  new /$p ($(attrs "$b"))"; [ -d "$b" ] || body "$b" | sed 's/^/    /'
+    else
+      [ "$(attrs "$a")" = "$(attrs "$b")" ] || echo "  /$p: $(attrs "$a"), now $(attrs "$b")"
+      if [ -f "$b" ] && ! cmp -s "$a" "$b"; then
+        echo "  changed /$p"; diff <(body "$a") <(body "$b") | grep -E '^[<>]' | sed 's/^/    /'; fi
+    fi
+  done
+}
+case_n=0
+TOOL=esetlog-ha
+run(){ # run <node> <case> [arguments...]: one esetlog-ha command on node a, b or a single appliance, from that node's
+  # state after the shell code <case> (the helpers above) set up what the case is about
+  local prep=$2 out rc; NODE=$1; shift 2
+  OTHER=$([ "$NODE" = a ] && echo b || echo a)
+  case_n=$((case_n + 1))
+  restore "$NODE"; [ ! -f "$R/peer.json" ] || touch "$R/peer.json"   # the other node answered a moment ago
+  rm -rf "$SIM"; mkdir -p "$SIM"; rm -f "$STUB/arping"
+  [ -n "$SERVER" ] && kill -0 "$SERVER" 2>/dev/null || server_start
+  defaults
+  eval "$prep"
+  # shellcheck disable=SC2086
+  rm -rf "$WAS"; mkdir -p "$WAS"; (cd / && tar -cpf - $WATCH 2>/dev/null) | tar -C "$WAS" -xpf -
+  : > "$CALLS"
+  out=$(cd / && PATH="$STUB:$PATH" timeout 60 "/usr/local/sbin/$TOOL" "$@" < /dev/null 2>&1); rc=$?
+  # what it started in the background (a send to the other node) finishes first
+  for _ in $(seq 100); do pgrep -f /usr/local/sbin/esetlog-ha >/dev/null || break; $SLEEP 0.1; done
+  {
+    printf '### %s: node %s: %s' "$case_n" "$NODE" "$TOOL"; printf ' [%s]' "$@"; printf '\n'
+    [ -z "$prep" ] || printf 'case: %s\n' "$prep"
+    echo "exit $rc"
+    [ -z "$out" ] || printf '%s\n' "$out" | normalize
+    echo "-- files:"; changes
+    echo "-- calls:"; normalize < "$CALLS" | head -n 60
+  } >> "$OUT"
+}
+run_cli(){ # run_cli <node> <case> [arguments...]: as run, with the administration tool (esetlog) on a node of the pair
+  TOOL=esetlog; run "$@"; TOOL=esetlog-ha; }
+
+: > "$OUT"
+# usage, the pair's log, a single appliance
+run a ''
+run a '' log 2
+run single '' status
+run single '' daemon
+run single '' render
+run single '' setup
+# the files keepalived and the channel's sshd read
+run a 'rm -f /etc/keepalived/keepalived.conf $E/sshd_config' render
+run b 'rm -f /etc/keepalived/keepalived.conf $E/sshd_config' render
+run a 'cfg HA_VRID 77; cfg HA_PORT 6600' render
+# status
+run a '' status
+run a 'rm -f $V/paired; echo "waiting for node B at 192.0.2.11 (pairing port 6516)" > $R/pair-status' status
+run a 'touch -d "-1 hour" $R/peer.json; touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason' status
+run b 'role MASTER; vip; stored BACKUP ".sdig=\"0000000000000000\""' status
+run a 'printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
+  stored MASTER ".upd=\"failed $(date +%F) 1765400000 no restart\""' status
+# the health check (keepalived: exit 0 = may hold the shared address)
+run a '' check
+run a 'touch $V/hold' check
+run b 'touch $V/identity-placeholder' check
+run a 'rm -f $V/identity-ok' check
+run a ': > $SIM/ss-listen' check
+run a 'server_stop' check
+run a 'touch $SIM/nft-fail' check
+run a 'echo 4102444800 > $V/yield-until' check
+run a 'echo 1765400000 > $R/agent-down-since; stored BACKUP' check
+run a 'echo 1765400000 > $R/agent-down-since; stored BACKUP ".agent=\"disconnected\""' check
+run b 'role MASTER; vip; arping_dup' check
+run b 'role MASTER; vip; arping_free' check
+# role changes keepalived reports
+run a 'rm -f $V/paired $R/role $R/role-since $R/role-prev $R/peer.json; nopeer' notify INSTANCE esetlog MASTER 110
+run a 'peer FAULT ".wan=\"0\""' notify INSTANCE esetlog MASTER 110
+run a 'peer FAULT ".check=\"the receiver does not listen on 6514\""' notify INSTANCE esetlog MASTER 110
+run a 'peer FAULT' notify INSTANCE esetlog MASTER 110
+run a 'nopeer' notify INSTANCE esetlog MASTER 110
+run a 'peer STOP' notify INSTANCE esetlog MASTER 110
+run a 'peer BACKUP' notify INSTANCE esetlog MASTER 110
+run a 'peer MASTER' notify INSTANCE esetlog MASTER 110
+run a 'stored BACKUP; peer BACKUP; touch $R/takeover-planned' notify INSTANCE esetlog MASTER 110
+run a 'stored BACKUP; peer BACKUP' notify INSTANCE esetlog MASTER 110
+run a 'role MASTER; touch $R/switchover-out' notify INSTANCE esetlog BACKUP 110
+run a 'role MASTER' notify INSTANCE esetlog BACKUP 110
+run a '' notify INSTANCE esetlog BACKUP 110
+run a 'touch $V/hold' notify INSTANCE esetlog FAULT 110
+run a 'rm -f $R/role' notify INSTANCE esetlog FAULT 110
+run a 'echo "the receiver does not listen on 6514" > $R/check-reason' notify INSTANCE esetlog FAULT 110
+run a 'role MASTER; touch $R/switchover-out' notify INSTANCE esetlog STOP 0
+run a 'role MASTER' notify INSTANCE esetlog STOP 0
+run a 'role MASTER' stopped
+run a 'role STOP' stopped
+# hold and planned switchover
+run a '' hold off
+run a '' hold
+run a '' hold on
+run a '' switchover
+run a 'role MASTER; vip; nopeer' switchover
+run a 'role MASTER; vip; peer FAULT' switchover
+run a 'role MASTER; vip; peer BACKUP; after MASTER' switchover
+run a 'role MASTER; vip; peer BACKUP' switchover
+run a 'role MASTER; vip; peer BACKUP; answer switchover "ERROR busy"' switchover
+run a 'role MASTER; vip; peer FAULT; answer switchover "ERROR busy"; after MASTER' switchover --force --reason "a test"
+run a 'role MASTER; vip; peer BACKUP; after MASTER' hold on
+# sending to the other node
+run a 'rm -f $V/paired' push settings
+run a '' push settings
+run a '' push settings --changed
+run a 'answer settings "ERROR the settings of this node count"' push settings
+run a '' push identity
+run b 'touch $V/identity-placeholder' push identity
+run a '' push tasks
+run a '' push nothing
+# the daemon, one round: publish, the other node's state, keep in step, the inbox, the check after an update
+run a '' daemon
+run a 'nopeer; touch -d "-2 min" $R/peer.json' daemon
+run a 'nopeer; rm -f $R/peer.json' daemon
+run a 'peer MASTER ".sdig=\"0000000000000000\" | .sver=\"1765000000\""' daemon
+run a 'peer MASTER ".sdig=\"0000000000000000\" | .sver=\"1765900000\""' daemon
+run a 'peer MASTER ".idfp=\"00000000000000000000000000000000\" | .idver=\"1765000000\""' daemon
+run a 'role MASTER; vip; peer BACKUP ".tasks=\"0000000000000000\""' daemon
+run a 'role MASTER; vip; peer MASTER ".vip=\"yes\""' daemon
+run a 'echo "198.51.100.54 198.51.100.55" > $V/eth0-dns' daemon
+run a 'echo "198.51.100.54 198.51.100.55" > $V/eth0-dns; role MASTER; vip; peer BACKUP' daemon
+run a 'touch $V/update-verify' daemon
+run a 'touch -d "@$(( $(booted) - 10 ))" $V/update-verify' daemon
+run a 'touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason
+  touch -d "@$(( $(booted) - 1000 ))" $V/update-verify' daemon
+run a 'cfg HA_PREFER b; role MASTER; vip; printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
+  peer BACKUP ".upd=\"done-ok $(date +%F) 1765400000 after restart\" | .sdig=\"$(sdig_now)\""; after MASTER' daemon
+run a 'inbox 100 ping; inbox 101 tasks "Monthly scan\"Run command\"2026-12-03\n"; inbox 102 bogus; inbox abc ping
+  inbox 103 switchover; inbox 104 update-start; inbox 105 upgrade-start; inbox 106.hello part' daemon
+run a 'role MASTER; vip; peer BACKUP; inbox 107 update-start; echo esetlog-update.service >> $SIM/active; inbox 108 upgrade-start' daemon
+run a 'settings_from 1765500000 RETENTION_DAYS=9 > $V/inbox/109.settings; chown esetlog-peer $V/inbox/109.settings' daemon
+run a 'settings_from 1765000000 RETENTION_DAYS=9 > $V/inbox/110.settings; chown esetlog-peer $V/inbox/110.settings' daemon
+run a 'identity_from 1765600000 > $V/inbox/111.identity; inbox 112 identity "1765600000\nnot a bundle"' daemon
+# pairing, keys, the placeholder certificate, setting a node up
+run a '' pair
+run a 'rm -f $V/paired' pair
+run a '' unpair
+run a '' keys
+run a 'rm -f $E/*_ed25519* $E/known_hosts /etc/ssh/esetlog-peer.authorized_keys' keys
+run b 'rm -f /etc/esetlog/tls/server.* /etc/esetlog/tls/ca.pem $V/identity-ok' placeholder
+run b '' placeholder
+run a 'arping_free' setup
+run a 'arping_free; rm -f $V/settings.version $V/identity.version' setup --firstboot
+run b 'arping_free; rm -f $V/identity-ok' setup
+run a 'arping_free; rm -f /etc/esetlog/tls/server.crt' setup
+# the administration tool on a node of the pair: a change of a shared setting goes to the other node at once
+run_cli a '' set-retention 9
+run_cli a 'answer settings "ERROR the settings of this node count"' set-retention 10
+run_cli a '' ssh-keys-only
+run_cli a '' ssh-enable
+run_cli a '' ssh-disable
+run_cli a 'touch $SIM/no-openssh $SIM/apt-fails' ssh-keys-only
+server_stop
+
+if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "ha: $case_n commands, golden file written ($GOLD)"; exit 0; fi
+if diff -u "$GOLD" "$OUT" > /tmp/ha.diff; then echo "ha: $case_n commands, all as in the golden file"; exit 0; fi
+echo "ha: $case_n commands, the transcript differs from the golden file:"; head -n 200 /tmp/ha.diff; exit 1

@@ -1,0 +1,42 @@
+# shellcheck shell=sh
+# cli/updates.sh - esetlog: updates: the OS update window and upgrades of the appliance itself
+# Sourced by esetlog (rootfs/usr/local/sbin/esetlog), which sets CFG, TLS, PKI, LOGD, META, LIB, TASKD, TAUGHT
+# and VERSION, reads the configuration and the libraries first and runs as root (POSIX sh).
+
+update_timer(){ # the update window's timer follows UPDATE_HOUR
+  sed -i "s/^OnCalendar=.*/OnCalendar=*-*-* $(printf '%02d' "${UPDATE_HOUR:-4}"):00:00/" /etc/systemd/system/esetlog-update.timer &&
+    systemctl daemon-reload && systemctl restart esetlog-update.timer; }
+
+cmd_update_now(){ # esetlog update-now
+    # through its unit: one window at a time, also with the timer or a request of the other node
+                 systemctl start esetlog-update.service; tail -n 15 $META/update.log 2>/dev/null
+}
+
+cmd_upgrade(){ # esetlog upgrade
+    # the appliance's own code from a signed package; the update window installs it (a pair: node by node)
+    case "${2:-status}" in
+      status) /usr/local/sbin/esetlog-upgrade status ;;
+      rollback) /usr/local/sbin/esetlog-upgrade rollback ;;
+      *)
+        f="$2"; [ -f "$f" ] || { echo "usage: esetlog upgrade <eset-syslogger-update-<version>.pgp> | status | rollback"; exit 1; }
+        a=$(/usr/local/sbin/esetlog-upgrade stage "$f"); printf '%s\n' "$a"
+        case "$a" in OK*) ;; *) exit 1 ;; esac
+        if ha_enabled && ha_paired; then
+          o=$(ha_other | tr 'ab' 'AB')
+          a=$(ha_request upgrade-stage "$f" | tail -n 1)
+          case "$a" in OK*) c "node $o: $a" ;;
+            *) /usr/local/sbin/esetlog-upgrade unstage "node $o did not take it" >/dev/null 2>&1
+               echo "node $o did not take the package (${a:-no answer}): nothing is installed"; exit 1 ;; esac
+          if [ "$(ha_role)" = MASTER ]; then systemctl start --no-block esetlog-update.service
+          else a=$(ha_request upgrade-start | tail -n 1); case "$a" in OK*) ;; *) echo "node $o did not start the update window (${a:-no answer})"; exit 1 ;; esac; fi
+          c "update window started: the standby node upgrades first, then the active node hands over and upgrades (esetlog upgrade status, esetlog ha status)"
+        else
+          systemctl start --no-block esetlog-update.service && c "update window started: it installs the new version and restarts the appliance (esetlog upgrade status)"
+        fi ;;
+    esac
+}
+
+cmd_set_update_hour(){ # esetlog set-update-hour
+    case "${2:-}" in [0-9]|1[0-9]|2[0-3]) ;; *) echo "usage: esetlog set-update-hour <0-23>   (local hour of the daily update window)"; exit 1 ;; esac
+    setcfg UPDATE_HOUR "$2"; UPDATE_HOUR=$2; update_timer && c "daily update window at $2:00"
+}

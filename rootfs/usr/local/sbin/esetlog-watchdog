@@ -17,6 +17,8 @@
 #     positions (at most one such rewind in ESETLOG_REWIND_GAP s; meanwhile nothing is fed and nothing confirmed)
 #   * otherwise the checkpoint moves a step, and the next dose follows once the reader has read the last one
 # With DELIVERY_GUARD=off the guard only feeds: no holding back, no feeding again (guard.sh).
+# A look runs its stages in order (tick); each stage decides with a function of delivery/decide.sh, which only
+# reads its arguments, and then acts: state files, the feed, the log. A stage sees what the stages before it did.
 # shellcheck disable=SC2154,SC2034  # the S_, R_, L_, D_, FR_ and V_ names come from delivery.sh and guard.sh
 set -u
 . /usr/local/lib/esetlog/outage.sh
@@ -38,7 +40,9 @@ DOSE_WAIT=120                             # s a dose may stay unread while the m
 REPAIR_GAP=900                            # s: at most one repair (a restart of the agent) in this time
 SENDQ_HIGH=262144                         # bytes waiting in the agent's connection at which feeding is held back
 SENDQ_LOW=65536                           # and at which it goes on (without the agent's state file only)
+# log <message>: to the system log (tag esetlog-watchdog)
 log(){ logger -t esetlog-watchdog "$*"; }
+# age <file>: seconds since the file last changed (0 when it does not exist)
 age(){ if [ -f "$1" ]; then echo $(( $(date +%s) - $(stat -c %Y "$1") )); else echo 0; fi; }
 said(){ # said <key> <s>: true when <key> was said within <s> seconds; otherwise notes it as said now
   _sk="$RUND/said-$1"
@@ -82,38 +86,39 @@ repair(){ # repair <what>: the agent does not take up the feed. Its configuratio
   timeout 30 systemctl --no-block restart wazuh-agent
 }
 
-tick(){ # tick <n>: one look, with the slower checks when n is 0; runs with the lock file on descriptor 9. Returns 3
-  # after a quiet look (see the end), 0 otherwise
-  slow=$1
-  flock -n 9 || return 0                                            # not while a hook of the agent's unit is at work
-  now=$(date +%s); mode=$(guard_mode)
-  # the agent's send buffer (ossec.conf, 20000 messages): feeding is held back at 40 % of it and goes on at 5 %; 95 %
-  # counts as full (what does not fit is dropped)
-  qs=$(agent_queue_size); BUFFER_HIGH=$(( qs * 2 / 5 )); BUFFER_LOW=$(( qs / 20 )); BUFFER_FULL=$(( qs * 95 / 100 ))
-  # the feed file: the start hook makes one; a guard that starts first, or a file removed, gets a new one
-  F=$(feed_current)
-  if [ -z "$F" ] || [ ! -f "$F" ]; then
-    feed_dose
-    if [ "$D_bytes" -gt 0 ] && [ "$mode" != off ]; then rewind "the feed file ${F:-?} is gone"
-    else feed_new; [ -s "$ESETLOG_FED" ] || fed_reset; feed_base_set; fi
-    F=$(feed_current)
-  fi
-  [ -s "$ESETLOG_FED" ] || { fed_reset; feed_base_set; }
+# --- the stages of a look ---------------------------------------------------------------------------------------------
+# A look (tick) runs in a subshell of its own: the names it sets live for that look only. Set by tick: now, mode, qs,
+# BUFFER_HIGH, BUFFER_LOW, BUFFER_FULL. Set by the stages: F (feed_file), the observation (observe), ans (hold_back),
+# fed (feed_next).
 
-  # --- the agent as the views show it ------------------------------------------------------------------------------
+feed_file(){ # the feed file the doses go to: the start hook makes one; a guard that starts first, or a file removed,
+  # gets a new one (fed again when doses had gone into the old one). Sets F. Writes the feed's state files.
+  F=$(feed_current); _ffx=1; { [ -n "$F" ] && [ -f "$F" ]; } || _ffx=0
+  if [ "$_ffx" = 0 ]; then feed_dose; decide_feed_file 0 "$D_bytes" "$mode"; else decide_feed_file 1 0 "$mode"; fi
+  case "$DECISION" in
+    rewind) rewind "the feed file ${F:-?} is gone" ;;
+    new) feed_new; [ -s "$ESETLOG_FED" ] || fed_reset; feed_base_set ;;
+  esac
+  [ "$_ffx" = 1 ] || F=$(feed_current)
+  [ -s "$ESETLOG_FED" ] || { fed_reset; feed_base_set; }
+}
+
+observe(){ # the agent as the views show it: sets L_ (agent_link), S_ (agent_state_read), FR_ (feed_reader), D_
+  # (feed_dose), R_ (reader_stats), V_ (guard_views), fp (the reader's position in the feed file), rb and rt (that
+  # position as last noted, since when), caught (1: it has read all of the feed file), through (bytes of the feed file
+  # the reader has read through: its statistics, else its position a look before, which it has worked through since).
+  # Writes the notes of the reader's position (ESETLOG_READ, ESETLOG_READ_PREV); logs a view left aside.
   agent_link; agent_state_read || true; feed_reader || true; feed_dose
   R_bytes=""; R_lines=""; R_drops=""; R_form=0; R_mtime=0
   [ -z "$FR_pid" ] || reader_stats "$F" || true
   guard_views
   [ -z "$VIEW_LEFT" ] || log "the guard leaves aside $VIEW_LEFT and goes by the system's view of the agent ($(guard_version_note)): confirmations come later, nothing is lost"
   fp=""; [ -z "$FR_pid" ] || fp=$(fd_pos "$FR_pid" "$FR_fd")
-  # the reader's position in the feed file and since when it has been there
   rb=""; rt=0; [ ! -s "$ESETLOG_READ" ] || read -r rb rt < "$ESETLOG_READ"
   case "$rt" in ''|*[!0-9]*) rt=$now ;; esac
   if [ -n "$fp" ] && [ "$fp" != "$rb" ]; then echo "$fp $now" > "$ESETLOG_READ"; rb=$fp; rt=$now; fi
   # caught: the reader has read every dose into its buffer (its position at the end of the feed file): the next dose
-  # may follow, since a dose is at most a quarter of a batch. through: the bytes of the feed file the reader has read through
-  # (its statistics; without them its position at the last look, a second back, which it has worked through since)
+  # may follow, since a dose is at most a quarter of a batch
   caught=0; [ -z "$FR_pid" ] || [ "$fp" != "$D_bytes" ] || caught=1
   pp=""; [ ! -s "$ESETLOG_READ_PREV" ] || read -r pp _ < "$ESETLOG_READ_PREV"
   [ -z "$fp" ] || echo "$fp $now" > "$ESETLOG_READ_PREV"
@@ -122,134 +127,175 @@ tick(){ # tick <n>: one look, with the slower checks when n is 0; runs with the 
     if [ "$V_stats" = 1 ]; then case "$R_lines" in ''|*[!0-9]*) ;; *) [ "$R_lines" -gt "$D_lines" ] || through=$(through_bytes "$R_lines") ;; esac
     else case "$pp" in ''|*[!0-9]*) ;; *) [ "$pp" -gt "$D_bytes" ] || through=$pp ;; esac; fi
   fi
+}
 
-  # --- what may have been lost ------------------------------------------------------------------------------------
-  # an orderly stop under way (esetlog-agent-prestop): nothing is fed. Another wazuh-agentd process than the one
-  # being stopped: the agent was started again without its service (its start hook did not run)
-  if [ -s "$ESETLOG_STOPPING" ]; then
-    sp=$(cat "$ESETLOG_STOPPING" 2>/dev/null)
-    if [ -n "$L_pid" ] && [ "$L_pid" != "$sp" ]; then
-      rm -f "$ESETLOG_STOPPING"; incident "the agent was started again without its service"
-    elif { [ -n "$L_pid" ] || [ -n "$FR_pid" ]; } && [ "$(age "$ESETLOG_STOPPING")" -gt 600 ]; then
-      rm -f "$ESETLOG_STOPPING"                                      # a stop that never came: feeding goes on
-    fi
+losses(){ # what may have been lost since the last look, each found raising an incident (the first one named is the
+  # reason the events are fed again): an orderly stop overtaken, other agent processes, another connection, messages
+  # the reader dropped, a full send buffer, a drop in the agent's log, lines the reader passed over; then the rewind
+  # when one is due. Notes the agent's processes, connection and drop count (ESETLOG_PROCS, ESETLOG_CONN,
+  # reader-drops). After a rewind: F is the new feed file, FR_pid empty, caught 0, through empty.
+  if [ -s "$ESETLOG_STOPPING" ]; then           # an orderly stop under way (esetlog-agent-prestop): nothing is fed
+    _lsp=$(cat "$ESETLOG_STOPPING" 2>/dev/null)
+    # the stop's age counts only while the process it stops (or a reader) still runs: read only then, so that a
+    # stopped agent costs no process a look (decide_stopping does not look at it otherwise)
+    _lsa=0; if { [ -n "$L_pid" ] || [ -n "$FR_pid" ]; } && { [ -z "$L_pid" ] || [ "$L_pid" = "$_lsp" ]; }; then
+      _lsa=$(age "$ESETLOG_STOPPING"); fi
+    decide_stopping "$_lsp" "$L_pid" "$FR_pid" "$_lsa"
+    case "$DECISION" in
+      restarted) rm -f "$ESETLOG_STOPPING"; incident "the agent was started again without its service" ;;
+      stale) rm -f "$ESETLOG_STOPPING" ;;                         # a stop that never came: feeding goes on
+    esac
   fi
   procs=""; [ ! -s "$ESETLOG_PROCS" ] || read -r procs < "$ESETLOG_PROCS"
-  if [ -n "$L_pid" ] && [ -n "$FR_pid" ] && [ "$procs" != "$L_pid $FR_pid" ]; then
-    echo "$L_pid $FR_pid" > "$ESETLOG_PROCS"
-    [ -z "$procs" ] || all_confirmed || incident "the agent's processes changed (wazuh-agentd and its reader: $procs before, $L_pid $FR_pid now)"
-  fi
+  decide_procs "$procs" "$L_pid" "$FR_pid"
+  case "$DECISION" in
+    first) echo "$L_pid $FR_pid" > "$ESETLOG_PROCS" ;;
+    changed) echo "$L_pid $FR_pid" > "$ESETLOG_PROCS"
+      all_confirmed || incident "the agent's processes changed (wazuh-agentd and its reader: $procs before, $L_pid $FR_pid now)" ;;
+  esac
   rec=$(cat "$ESETLOG_CONN" 2>/dev/null)
-  if [ -n "$L_pid" ] && [ -n "$L_conn" ] && [ "${L_conn#*,}" = "$L_conn" ]; then
-    if [ "${rec%%|*}" != "$L_pid" ]; then printf '%s|%s\n' "$L_pid" "$L_conn" > "$ESETLOG_CONN"   # its first connection
-    elif [ "$rec" != "$L_pid|$L_conn" ]; then
-      printf '%s|%s\n' "$L_pid" "$L_conn" > "$ESETLOG_CONN"
-      all_confirmed || incident "the agent's connection to the manager was replaced (${rec#*|} before, $L_conn now)"
-    fi
-  fi
-  if [ "$V_stats" = 1 ] && [ -n "$R_drops" ]; then
-    dp=$(cat "$RUND/reader-drops" 2>/dev/null)
-    if [ "${dp%% *}" = "$FR_pid" ] && [ "$R_drops" -gt "${dp##* }" ] 2>/dev/null; then
-      incident "the agent's reader dropped $(( R_drops - ${dp##* } )) message(s) of the feed (its statistics)"
-    fi
-    echo "$FR_pid $R_drops" > "$RUND/reader-drops"
-  fi
-  if [ "$V_state" = 1 ] && [ "$S_buffer" -ge "$BUFFER_FULL" ]; then incident "the agent's send buffer is full ($S_buffer of $qs messages)"; fi
+  decide_conn "$rec" "$L_pid" "$L_conn"
+  case "$DECISION" in
+    first) printf '%s|%s\n' "$L_pid" "$L_conn" > "$ESETLOG_CONN" ;;          # its first connection
+    replaced) printf '%s|%s\n' "$L_pid" "$L_conn" > "$ESETLOG_CONN"
+      all_confirmed || incident "the agent's connection to the manager was replaced (${rec#*|} before, $L_conn now)" ;;
+  esac
+  dp=""; { [ "$V_stats" = 1 ] && [ -n "$R_drops" ]; } && dp=$(cat "$RUND/reader-drops" 2>/dev/null)
+  decide_drops "$V_stats" "$R_drops" "${dp%% *}" "${dp##* }" "$FR_pid"
+  case "$DECISION" in
+    dropped) incident "the agent's reader dropped $(( R_drops - ${dp##* } )) message(s) of the feed (its statistics)"
+      echo "$FR_pid $R_drops" > "$RUND/reader-drops" ;;
+    note) echo "$FR_pid $R_drops" > "$RUND/reader-drops" ;;
+  esac
+  decide_buffer_full "$V_state" "$S_buffer" "$BUFFER_FULL"
+  [ "$DECISION" != full ] || incident "the agent's send buffer is full ($S_buffer of $qs messages)"
   trouble=$(agent_log_trouble)
   [ -z "$trouble" ] || incident "the agent reported a message it did not pass on ($(printf '%s' "$trouble" | cut -c1-160))"
-  # the reader is at the end of the feed file and its statistics, written since, count fewer lines: it passed over
-  # lines (the agents before 4.12 drop the line after a full batch; a dose is at most a quarter of one, so this is
-  # another fault)
-  if [ "$V_stats" = 1 ] && [ "$fp" = "$D_bytes" ] && [ "$D_lines" -gt 0 ] && [ $(( now - rt )) -ge 4 ] &&
-     [ "$R_mtime" -ge $(( rt + 2 )) ] && [ -n "$R_lines" ] && [ "$R_lines" -lt "$D_lines" ]; then
-    incident "the agent's reader passed over lines of the feed (it counts $R_lines of the $D_lines lines fed)"
-  fi
-  if [ -s "$ESETLOG_UNSURE" ] && [ "$mode" != off ]; then
-    rw=0; [ ! -s "$ESETLOG_REWIND" ] || read -r rw < "$ESETLOG_REWIND"; case "$rw" in ''|*[!0-9]*) rw=0 ;; esac
-    if [ $(( now - rw )) -ge "$ESETLOG_REWIND_GAP" ]; then rewind "$(cat "$ESETLOG_UNSURE")"; F=$(feed_current); FR_pid=""; feed_dose; caught=0; through=""; fi
-  fi
+  # the agents before 4.12 drop the line after a full batch; a dose is at most a quarter of one, so this is another fault
+  decide_skipped "$V_stats" "$fp" "$D_bytes" "$D_lines" "$now" "$rt" "$R_mtime" "$R_lines"
+  [ "$DECISION" != skipped ] || incident "the agent's reader passed over lines of the feed (it counts $R_lines of the $D_lines lines fed)"
+  unsure=0; [ ! -s "$ESETLOG_UNSURE" ] || unsure=1
+  rw=0; if [ "$unsure" = 1 ] && [ "$mode" != off ]; then [ ! -s "$ESETLOG_REWIND" ] || read -r rw < "$ESETLOG_REWIND"; fi
+  case "$rw" in ''|*[!0-9]*) rw=0 ;; esac
+  decide_rewind "$unsure" "$mode" "$now" "$rw" "$ESETLOG_REWIND_GAP"
+  if [ "$DECISION" = rewind ]; then rewind "$(cat "$ESETLOG_UNSURE")"; F=$(feed_current); FR_pid=""; feed_dose; caught=0; through=""; fi
+}
 
-  # --- holding back -------------------------------------------------------------------------------------------------
+hold_back(){ # holding back: while the manager does not answer (an outage) or the agent's send buffer fills up, nothing
+  # is fed; once it answers again for MARK_MIN_AGE s with the buffer empty (or DRAIN_MAX s), feeding goes on. Sets
+  # ans (1: the manager answers). Writes FLAG (held back, since when), REASON (outage or buffer), MARK (answering
+  # again since when); drops the checkpoint's candidate while there is no answer.
   ans=0; answering && ans=1
-  if [ "$mode" = off ]; then
-    if [ -f "$FLAG" ]; then rm -f "$FLAG" "$REASON" "$MARK"; log "delivery guard off: feeding goes on"; fi
-  elif [ "$ans" = 0 ] && { [ -z "$FR_pid" ] || [ -s "$ESETLOG_STOPPING" ]; }; then
-    # the agent does not run (stopped, starting, being changed): no outage of the manager; nothing is fed meanwhile
-    rm -f "$MARK"; checkpoint_drop
-  elif [ "$ans" = 0 ]; then
-    rm -f "$MARK"; checkpoint_drop                              # a late answer proves nothing about the order
+  _hr=0; [ -z "$FR_pid" ] || _hr=1
+  _hs=0; [ ! -s "$ESETLOG_STOPPING" ] || _hs=1
+  _hf=0; [ ! -f "$FLAG" ] || _hf=1
+  _hw=""; [ "$_hf" = 0 ] || _hw=$(cat "$REASON" 2>/dev/null)
+  _hst=0; if [ "$ans" = 0 ] && [ "$_hr" = 1 ] && [ "$_hs" = 0 ]; then
     st=0; [ ! -s "$STARTED" ] || read -r st < "$STARTED"; case "$st" in ''|*[!0-9]*) st=0 ;; esac
-    # a fresh start gets PENDING_MAX s for its handshake: nothing is fed meanwhile, and nothing said
-    if [ $(( now - st )) -lt "$PENDING_MAX" ] && [ ! -f "$FLAG" ]; then :
-    elif [ ! -f "$FLAG" ] || [ "$(cat "$REASON" 2>/dev/null)" = buffer ]; then
+    _hst=$(( now - st ))
+  fi
+  _hm=0; [ ! -f "$MARK" ] || _hm=1
+  _hma=0; if [ "$ans" = 1 ] && [ "$_hf" = 1 ] && [ "$_hw" != buffer ] && [ "$_hm" = 1 ]; then _hma=$(age "$MARK"); fi
+  decide_hold "$mode" "$ans" "$_hr" "$_hs" "$_hf" "$_hw" "$_hst" "$PENDING_MAX" "$V_state" "$S_buffer" "$L_sendq" \
+    "$BUFFER_LOW" "$BUFFER_HIGH" "$SENDQ_LOW" "$SENDQ_HIGH" "$_hm" "$_hma" "$MARK_MIN_AGE" "$DRAIN_MAX"
+  case "$DECISION" in
+    off-resume) rm -f "$FLAG" "$REASON" "$MARK"; log "delivery guard off: feeding goes on" ;;
+    idle|grace|outage-wait) rm -f "$MARK"; checkpoint_drop ;;  # a late answer proves nothing about the order
+    outage)
+      rm -f "$MARK"; checkpoint_drop
       [ -f "$FLAG" ] || date -u +%FT%TZ > "$FLAG"; echo outage > "$REASON"
       if [ "${S_ack:-0}" -gt 0 ] && [ "$V_state" = 1 ]; then last="last answer $(( now - S_ack )) s ago"
       elif [ -n "$L_rcv" ]; then last="last data from the node $(( L_rcv / 1000 )) s ago"; else last="no connection"; fi
-      log "manager not answering (agent status: ${S_status:-unknown}, $last): feeding paused, the events wait in $ESETLOG_EVENTS"
-    fi
-  elif [ -f "$FLAG" ]; then
-    since=$(cat "$FLAG" 2>/dev/null)
-    if [ "$(cat "$REASON" 2>/dev/null)" = buffer ]; then
-      if { [ "$V_state" = 1 ] && [ "$S_buffer" -le "$BUFFER_LOW" ]; } || { [ "$V_state" = 0 ] && [ "${L_sendq:-0}" -le "$SENDQ_LOW" ]; }; then
-        rm -f "$FLAG" "$REASON"; log "the agent's send buffer has emptied: feeding goes on (held back since ${since:-?})"
-      fi
-    else
-      [ -f "$MARK" ] || date -u +%FT%TZ > "$MARK"
-      drained=0
-      if [ "$V_state" = 1 ]; then [ "$S_buffer" -eq 0 ] && drained=1; else [ "${L_sendq:-1}" = 0 ] && drained=1; fi
-      if { [ "$drained" = 1 ] && [ "$(age "$MARK")" -ge "$MARK_MIN_AGE" ]; } || [ "$(age "$MARK")" -ge "$DRAIN_MAX" ]; then
-        rm -f "$FLAG" "$REASON" "$MARK"
-        if [ -s "$ESETLOG_UNSURE" ]; then log "manager reachable again (feeding paused since ${since:-?}); $(cat "$ESETLOG_UNSURE")"
-        else log "manager reachable again (feeding paused since ${since:-?}), node ${L_conn##*-}, over the same connection: feeding continues where it stopped"; fi
-      fi
-    fi
-  elif [ "$V_state" = 1 ] && [ "$S_buffer" -ge "$BUFFER_HIGH" ]; then
-    date -u +%FT%TZ > "$FLAG"; echo buffer > "$REASON"
-    log "the agent's send buffer holds $S_buffer messages: feeding held back until it has emptied"
-  elif [ "$V_state" = 0 ] && [ "${L_sendq:-0}" -ge "$SENDQ_HIGH" ]; then
-    # without the agent's state file: the node takes too slowly what the agent sends, so its buffer fills up
-    date -u +%FT%TZ > "$FLAG"; echo buffer > "$REASON"
-    log "the agent's connection holds $L_sendq bytes the node has not taken yet: feeding held back until it has emptied"
-  fi
+      log "manager not answering (agent status: ${S_status:-unknown}, $last): feeding paused, the events wait in $ESETLOG_EVENTS" ;;
+    buffer-resume)
+      since=$(cat "$FLAG" 2>/dev/null); rm -f "$FLAG" "$REASON"
+      log "the agent's send buffer has emptied: feeding goes on (held back since ${since:-?})" ;;
+    mark) date -u +%FT%TZ > "$MARK" ;;
+    resume)
+      since=$(cat "$FLAG" 2>/dev/null); rm -f "$FLAG" "$REASON" "$MARK"
+      if [ -s "$ESETLOG_UNSURE" ]; then log "manager reachable again (feeding paused since ${since:-?}); $(cat "$ESETLOG_UNSURE")"
+      else log "manager reachable again (feeding paused since ${since:-?}), node ${L_conn##*-}, over the same connection: feeding continues where it stopped"; fi ;;
+    buffer-state)
+      date -u +%FT%TZ > "$FLAG"; echo buffer > "$REASON"
+      log "the agent's send buffer holds $S_buffer messages: feeding held back until it has emptied" ;;
+    buffer-conn)            # without the agent's state file: the node takes too slowly what the agent sends
+      date -u +%FT%TZ > "$FLAG"; echo buffer > "$REASON"
+      log "the agent's connection holds $L_sendq bytes the node has not taken yet: feeding held back until it has emptied" ;;
+  esac
+}
 
-  # --- the checkpoint and the next dose ------------------------------------------------------------------------------
+feed_next(){ # the checkpoint moves a step (on an open way to the manager), and the next dose follows once the reader
+  # has read the last one (or a new feed file, once the current one is large and read to its end). Sets fed (1: the
+  # reader has read everything fed and nothing more waits to be fed). Writes the feed and the checkpoint's files.
   q=""; [ -z "$FR_pid" ] || [ -z "$L_pid" ] || q=$(agent_queue "$FR_pid" "$L_pid")
-  if [ "$ans" = 1 ] && [ -n "$FR_pid" ] && [ ! -s "$ESETLOG_UNSURE" ] && [ "$(cat "$REASON" 2>/dev/null)" != outage ] &&
-     { [ -z "$q" ] || [ "$q" = 0 ]; }; then flow_look ok; else flow_look no; fi
+  _nr=0; [ -z "$FR_pid" ] || _nr=1
+  _nu=0; [ ! -s "$ESETLOG_UNSURE" ] || _nu=1
+  _no=0; if [ "$ans" = 1 ] && [ "$_nr" = 1 ] && [ "$_nu" = 0 ]; then [ "$(cat "$REASON" 2>/dev/null)" != outage ] || _no=1; fi
+  decide_flow "$ans" "$_nr" "$_nu" "$_no" "$q"
+  flow_look "$DECISION"
   checkpoint_step "$L_conn" "$through" || true
-  fed=0                                    # 1: the reader has read everything fed and nothing more waits to be fed
-  if [ -n "$FR_pid" ] && [ "$caught" = 1 ] && [ ! -s "$ESETLOG_STOPPING" ] &&
-     { [ "$mode" = off ] || { [ "$ans" = 1 ] && [ ! -f "$FLAG" ] && [ ! -s "$ESETLOG_UNSURE" ]; }; }; then
-    if [ "$D_bytes" -ge "$ESETLOG_FEED_ROTATE" ]; then
-      feed_new; feed_base_set                                      # read to its end: the next dose goes to a new file
-    else
+  fed=0
+  _ns=0; [ ! -s "$ESETLOG_STOPPING" ] || _ns=1
+  _nf=0; [ ! -f "$FLAG" ] || _nf=1
+  _nu=0; [ ! -s "$ESETLOG_UNSURE" ] || _nu=1
+  decide_feed "$_nr" "$caught" "$_ns" "$mode" "$ans" "$_nf" "$_nu" "$D_bytes" "$ESETLOG_FEED_ROTATE"
+  case "$DECISION" in
+    rotate) feed_new; feed_base_set ;;                             # read to its end: the next dose goes to a new file
+    dose)
       feed_once; rc=$?
       [ "$rc" != 1 ] || fed=1
-      if [ "$rc" = 2 ]; then if [ "$mode" = off ]; then feed_new; feed_base_set; log "WARNING: $FO_WHY: a new feed file"; else incident "$FO_WHY"; fi; fi
+      if [ "$rc" = 2 ]; then if [ "$mode" = off ]; then feed_new; feed_base_set; log "WARNING: $FO_WHY: a new feed file"; else incident "$FO_WHY"; fi; fi ;;
+  esac
+}
+
+slower_checks(){ # (every SLOW_GAP s) does the agent take up the feed: an agent before Wazuh 4.1 without a key enrolls
+  # through agent-auth (agentconf.sh, tried every 5 minutes); a running agent that does not open the feed file, or does
+  # not read its last dose while the manager answers, is repaired (rule 100616)
+  timeout 20 systemctl -q is-active wazuh-agent 2>/dev/null || return 0
+  if [ ! -s /var/ossec/etc/client.keys ] && dpkg --compare-versions "$(agent_version)" lt 4.1.0 2>/dev/null && ! said enroll-old 300; then
+    if ( . /etc/esetlog/config 2>/dev/null; . /usr/local/lib/esetlog/nodes.sh; . /usr/local/lib/esetlog/agentconf.sh && agent_enroll_old ); then
+      log "the Wazuh agent $(agent_version) enrolled with agent-auth: restarting it"; timeout 30 systemctl --no-block restart wazuh-agent
     fi
   fi
+  fc=$(cut -d' ' -f2 "$ESETLOG_FEED_CUR" 2>/dev/null); case "$fc" in ''|*[!0-9]*) fc=$now ;; esac
+  _cr=0; [ -z "$FR_pid" ] || _cr=1
+  _ca=0; if [ "$_cr" = 0 ] && [ $(( now - fc )) -ge "$READER_WAIT" ]; then _ca=$(active_for); fi
+  decide_repair "$_cr" $(( now - fc )) "$_ca" "$READER_WAIT" "$caught" "$D_bytes" "$ans" $(( now - D_at )) "$DOSE_WAIT"
+  case "$DECISION" in
+    unopened) repair "the feed file $F has not been opened by the agent's reader in $(( now - fc )) s" ;;
+    unread) repair "the agent's reader has not read the last dose of the feed in $(( now - D_at )) s (it is at ${fp:-?} of $D_bytes bytes)" ;;
+  esac
+}
 
-  # --- slower checks: does the agent take up the feed --------------------------------------------------------------
-  if [ "$slow" = 0 ] && timeout 20 systemctl -q is-active wazuh-agent 2>/dev/null; then
-    # an agent before Wazuh 4.1 without a key enrolls through agent-auth (agentconf.sh), tried every 5 minutes
-    if [ ! -s /var/ossec/etc/client.keys ] && dpkg --compare-versions "$(agent_version)" lt 4.1.0 2>/dev/null && ! said enroll-old 300; then
-      if ( . /etc/esetlog/config 2>/dev/null; . /usr/local/lib/esetlog/nodes.sh; . /usr/local/lib/esetlog/agentconf.sh && agent_enroll_old ); then
-        log "the Wazuh agent $(agent_version) enrolled with agent-auth: restarting it"; timeout 30 systemctl --no-block restart wazuh-agent
-      fi
-    fi
-    fc=$(cut -d' ' -f2 "$ESETLOG_FEED_CUR" 2>/dev/null); case "$fc" in ''|*[!0-9]*) fc=$now ;; esac
-    if [ -z "$FR_pid" ] && [ $(( now - fc )) -ge "$READER_WAIT" ] && [ "$(active_for)" -ge "$READER_WAIT" ]; then
-      repair "the feed file $F has not been opened by the agent's reader in $(( now - fc )) s"
-    elif [ -n "$FR_pid" ] && [ "$caught" = 0 ] && [ "$D_bytes" -gt 0 ] && [ "$ans" = 1 ] && [ $(( now - D_at )) -ge "$DOSE_WAIT" ]; then
-      repair "the agent's reader has not read the last dose of the feed in $(( now - D_at )) s (it is at ${fp:-?} of $D_bytes bytes)"
-    fi
-  fi
+quiet_look(){ # true when this look was quiet: everything fed has been read and nothing more waits to be fed, the
+  # manager answers, nothing is held back, being stopped or due to be fed again, and (guard on) the manager has
+  # confirmed everything fed. Nothing then depends on how soon the next look comes; every limit counts seconds.
+  _qf=0; [ ! -f "$FLAG" ] || _qf=1
+  _qu=0; [ ! -s "$ESETLOG_UNSURE" ] || _qu=1
+  _qs=0; [ ! -s "$ESETLOG_STOPPING" ] || _qs=1
+  decide_quiet "$fed" "$ans" "$_qf" "$_qu" "$_qs" "$mode"
+  case "$DECISION" in
+    quiet) return 0 ;;
+    quiet-if-confirmed) all_confirmed ;;
+    *) return 1 ;;
+  esac
+}
 
-  # --- a quiet look: everything fed has been read and nothing more waits to be fed, the manager answers, nothing is
-  # held back, being stopped or due to be fed again, and (guard on) the manager has confirmed everything fed. Nothing
-  # then depends on how soon the next look comes; every limit above counts seconds, not looks.
-  if [ "$fed" = 1 ] && [ "$ans" = 1 ] && [ ! -f "$FLAG" ] && [ ! -s "$ESETLOG_UNSURE" ] && [ ! -s "$ESETLOG_STOPPING" ] &&
-     { [ "$mode" = off ] || all_confirmed; }; then return 3; fi
+tick(){ # tick <n>: one look, with the slower checks when n is 0; runs with the lock file on descriptor 9. Returns 3
+  # after a quiet look, 0 otherwise
+  slow=$1
+  flock -n 9 || return 0                                            # not while a hook of the agent's unit is at work
+  now=$(date +%s); mode=$(guard_mode)
+  # the agent's send buffer (ossec.conf, 20000 messages): feeding is held back at 40 % of it and goes on at 5 %; 95 %
+  # counts as full (what does not fit is dropped)
+  qs=$(agent_queue_size); BUFFER_HIGH=$(( qs * 2 / 5 )); BUFFER_LOW=$(( qs / 20 )); BUFFER_FULL=$(( qs * 95 / 100 ))
+  feed_file
+  observe
+  losses
+  hold_back
+  feed_next
+  [ "$slow" != 0 ] || slower_checks
+  if quiet_look; then return 3; fi
   return 0
 }
 

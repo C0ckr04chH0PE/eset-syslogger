@@ -4,6 +4,7 @@
 # WAZUH_MANAGER: one IPv4 address, or the nodes of one Wazuh cluster separated by spaces in the order the agent tries
 # them; the agent reports to one node at a time and moves to the next when that node stops answering.
 
+# node_ip2int <IPv4 address>: the address as a 32-bit number
 node_ip2int(){ printf '%s\n' "$1" | { IFS=. read -r _a _b _c _d; echo $(( (_a << 24) + (_b << 16) + (_c << 8) + _d )); }; }
 
 node_on_lan(){ # node_on_lan <ip> <address/prefix>: the address lies inside the prefix (reached without a gateway)

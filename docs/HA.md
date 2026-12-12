@@ -101,7 +101,9 @@ received but the manager had not confirmed stays on its disk and is delivered wh
 once, as on one appliance). What a sender writes into its connection while the address moves reaches neither node.
 In the drills, at five test events a second: up to three events in a planned switchover, a WAN link failure or a
 stopped receiver, and the events of the 3.5 seconds until the standby node notices that the active node went down
-(19 events). Whether ESET sends such an event again is not documented by ESET. Copies of events, sent again by the
+(19 events). In the release tests of 1.1.1, at twenty a second: 23 events (1.2 seconds) in the switchover of a pair
+upgrade, and 95 (4.8 seconds) when the active node lost its power. Whether ESET sends such an event again is not
+documented by ESET. Copies of events, sent again by the
 appliance or by ESET, can be stored only once in the Wazuh indexer ([wazuh/README.md](../wazuh/README.md), section
 6), and a copy of an alert that mails is not mailed again (section 1 there, repeat rules).
 

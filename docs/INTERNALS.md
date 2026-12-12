@@ -10,18 +10,60 @@ that this page does not list: a new file needs its row here.
 
 | Path | What |
 | --- | --- |
-| `rootfs/usr/local/sbin/esetlog` | the administrator's tool (`esetlog help`); also applies the settings the other HA node sends |
-| `rootfs/usr/local/sbin/esetlog-watchdog` | the delivery guard: a look every second (every 5 s after a quiet look: everything fed read and confirmed, nothing to feed or held back), feeds the next dose, holds back while the manager does not answer, feeds again after a failure, moves the checkpoint, repairs an agent that does not read the feed |
+| `rootfs/usr/local/sbin/esetlog` | the administrator's tool (`esetlog help`); also applies the settings the other HA node sends. The dispatcher: its commands are the `cmd_<command>` functions of its parts in `lib/esetlog/cli/` |
+| `rootfs/usr/local/sbin/esetlog-watchdog` | the delivery guard: a look every second (every 5 s after a quiet look: everything fed read and confirmed, nothing to feed or held back), feeds the next dose, holds back while the manager does not answer, feeds again after a failure, moves the checkpoint, repairs an agent that does not read the feed. Its look runs in stages (`feed_file`, `observe`, `losses`, `hold_back`, `feed_next`, `slower_checks`, `quiet_look`); the stages act on what the `decide_*` functions of `delivery/decide.sh` answer |
 | `rootfs/usr/local/sbin/esetlog-agent-prestart`, `-prestop` | `ExecStartPre` and `ExecStop` of `wazuh-agent`: the order of the nodes, a new feed file fed from the confirmed positions; no more doses and a wait for a confirmation before a stop |
-| `rootfs/usr/local/lib/esetlog/delivery.sh` | the feed (doses, feed files), the checkpoint of confirmed positions, the views of the agent (its statistics files, `/proc`, `ss`) |
+| `rootfs/usr/local/lib/esetlog/delivery.sh` | the feed (doses, feed files), the checkpoint of confirmed positions, the views of the agent (its statistics files, `/proc`, `ss`): its constants, then its parts in `lib/esetlog/delivery/` |
 | `rootfs/usr/local/lib/esetlog/guard.sh` | the delivery guard's setting (`DELIVERY_GUARD`), the views it trusts for each agent process, the agent version notes |
 | `rootfs/usr/local/lib/esetlog/outage.sh` | feeding held back (the flag the tools respect), the size of the event store |
 | `rootfs/usr/local/lib/esetlog/nodes.sh` | the Wazuh nodes: checks, order, the `<server>` blocks |
 | `rootfs/usr/local/lib/esetlog/agentconf.sh` | writes `ossec.conf` (from `rootfs/etc/esetlog/ossec.conf.tpl`) and `local_internal_options.conf` for the agent version installed |
-| `rootfs/usr/local/lib/esetlog/ha.sh`, `sbin/esetlog-ha` | the HA pair: shared settings, roles, the channel to the other node, the update order |
+| `rootfs/usr/local/lib/esetlog/ha.sh`, `sbin/esetlog-ha` | the HA pair: shared settings, roles, the channel to the other node, the update order. `esetlog-ha` keeps its helpers, the daemon's round and the dispatcher; its commands are in its parts in `lib/esetlog/ha/` |
 | `rootfs/usr/local/lib/esetlog/edr.sh`, `sbin/esetlog-edr` | ESET's products on the appliance |
 | `rootfs/etc/rsyslog.conf` | the receiver |
 | `rootfs/usr/local/sbin/esetlog-*` (others) | one job each: `-precreate`, `-cleanup`, `-selfcheck`, `-smoke` (doctor), `-banner`, `-update`, `-upgrade`, `-tasks`, `-firstboot`, `-render`, `-trim`, `-fwlog`, `-rotate-ok` |
+
+### Code layout
+
+Three tools are built from parts, POSIX sh files in folders of `/usr/local/lib/esetlog` that the tool (or library)
+sources before it does anything; a part defines functions and, at most, the initial values of the variables it owns.
+
+| Part | Sourced by | What |
+| --- | --- | --- |
+| `cli/common.sh` | `esetlog` | output, input checks, the configuration file (`setcfg`, `stage`, `undo`) |
+| `cli/status.sh`, `certs.sh`, `network.sh`, `receiver.sh`, `updates.sh`, `wazuh.sh`, `ha.sh`, `edr.sh`, `help.sh` | `esetlog` | the commands of one subject each (`cmd_<command>`), with the helpers only they use |
+| `delivery/agent.sh` | `delivery.sh` | the agent as the guard sees it: statistics files, processes, the connection (`ss`), its state file |
+| `delivery/store.sh` | `delivery.sh` | the event store and the positions in it: what was fed since the last rewind, what the manager confirmed |
+| `delivery/feed.sh` | `delivery.sh` | the feed file, its doses and the reader holding it open |
+| `delivery/transport.sh` | `delivery.sh` | messages the agent dropped, whether the manager answers |
+| `delivery/checkpoint.sh` | `delivery.sh` | the candidate position and its confirmation |
+| `delivery/decide.sh` | `delivery.sh` | the guard's decisions as pure functions (below) |
+| `ha/config.sh` | `esetlog-ha` | keys, keepalived's and the channel's configuration, the placeholder certificate, setting a node up |
+| `ha/health.sh` | `esetlog-ha` | keepalived's health check and the role changes keepalived reports |
+| `ha/sync.sh` | `esetlog-ha` | what this node publishes, sends and answers; keeping the two nodes in step |
+| `ha/pairing.sh` | `esetlog-ha` | the pairing over TLS keyed by the pairing password |
+| `ha/control.sh` | `esetlog-ha` | planned switchover, hold and the status |
+
+Conventions the parts follow (`scripts/check-contracts.py`, part of `scripts/validate.sh`, checks the first two):
+
+- each function says what it takes and what it does, in a comment on its first line or on the line above it (a
+  library's header may list its functions instead, as `pki.sh` does);
+- each part names in its header what sources it, and the variables it reads from there (`shellcheck` checks each
+  part on its own; a name that comes from another file is declared there with `# shellcheck disable=SC2154`);
+- POSIX sh has no local variables: a function's temporaries begin with `_`, those of `ha.sh` with `_ha_`. What a
+  function hands to its caller is named by prefix: `S_` the agent's state file (`agent_state_read`), `R_` its
+  reader's statistics (`reader_stats`), `L_` its connection (`agent_link`), `FR_` the reader of the feed file
+  (`feed_reader`), `D_` the last dose (`feed_dose`), `V_` the views the guard trusts (`guard_views`), `P_` the other
+  node's last state (`peer_fields`), `C_` what this node publishes (`publish`), `DECISION` the answer of a
+  `decide_*` function;
+- a `decide_*` function takes everything it decides on as arguments, reads and writes nothing else, never fails and
+  sets `DECISION` to one word; the guard's stages observe first, ask, then act. `tests/decide/run.sh` checks the
+  decisions in tables;
+- errors: an `esetlog` command checks its input before it changes anything (a usage line, exit 1); a failed step
+  says `ERROR: ...` and puts the configuration back (`undo`), or works on a copy kept only once it succeeded
+  (`stage`). `esetlog-ha` ends a command with `die` (`ERROR:` on stderr, exit 1). The services (`esetlog-watchdog`,
+  the pair's daemon) log what failed and carry on with the next round. A library function reports a failure by its
+  exit status; what it prints, its comment says (`nodes_check`, for one, prints the reason of a refusal).
 
 ## Services and timers
 
@@ -180,7 +222,10 @@ A replaced connection, a failure (above) or a manager that does not answer drops
 
 | Test | Where it runs | What |
 | --- | --- | --- |
-| `scripts/validate.sh` | CI (`checks`), the build | syntax, shellcheck, the rules' references, firewall, rsyslog and unit files, pins, this page |
+| `scripts/validate.sh` | CI (`checks`), the build | syntax and shellcheck of every script and part, the rules' references, firewall, rsyslog and unit files, pins, this page (state files, the contracts of the functions) |
+| `tests/decide/run.sh` | CI (`checks`), dash | the guard's decisions (`delivery/decide.sh`): tables of inputs and the word each case decides |
+| `tests/cli/run.sh` | CI (`checks`), a throwaway container | `esetlog` on a single appliance: a fixed list of commands, valid and not; exit code, output, what changed and which stand-ins were called must equal `tests/cli/golden.txt` |
+| `tests/ha/run.sh` | CI (`checks`), a throwaway container | `esetlog-ha` on node A, node B and a single appliance, and shared settings changed with `esetlog` on a node of a pair; stand-ins for keepalived, systemd and the other node; the transcript must equal `tests/ha/golden.txt` |
 | `tests/agent-start/run.sh` | CI (`checks`), a throwaway container | the start hook and the feed without an agent: doses, feeding again, the checkpoint by either view, the views, the agent configuration for older versions |
 | `tests/receiver/run.sh` | CI (`checks`) | rsyslogd with the appliance's configuration: what lands in the event files |
 | `tests/rules/run.sh` | CI (`rules`, several manager versions) | the Wazuh rules on a real manager: rule and level of prepared events |

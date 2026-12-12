@@ -78,7 +78,7 @@
     <disabled>no</disabled>
     <frequency>86400</frequency>
     <scan_on_start>yes</scan_on_start>
-    <directories check_all="yes" realtime="yes">/etc/esetlog,/etc/rsyslog.conf,/etc/nftables.conf,/usr/local/sbin,/etc/systemd/system</directories>
+    <directories check_all="yes" realtime="yes">/etc/esetlog,/etc/rsyslog.conf,/etc/nftables.conf,/usr/local/sbin,/usr/local/lib/esetlog,/etc/systemd/system</directories>
     <directories check_all="yes">/etc,/bin,/sbin,/usr/bin,/usr/sbin,/var/ossec/etc</directories>
     <ignore>/etc/mtab</ignore>
     <ignore>/etc/hosts</ignore>

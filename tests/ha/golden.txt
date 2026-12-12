@@ -1,0 +1,1850 @@
+### 1: node a: esetlog-ha []
+exit 1
+usage: esetlog-ha daemon|pair|check|notify|stopped|switchover|hold|push|render|setup|keys|placeholder|unpair|status|log
+-- files:
+-- calls:
+### 2: node a: esetlog-ha [log] [2]
+exit 0
+<TIME> node A of the HA pair set up (node B at 192.0.2.11, shared address 198.51.100.20/24)
+-- files:
+-- calls:
+### 3: node single: esetlog-ha [status]
+exit 0
+single appliance (no HA pair)
+-- files:
+-- calls:
+### 4: node single: esetlog-ha [daemon]
+exit 0
+not an HA node (HA_MODE empty)
+-- files:
+-- calls:
+### 5: node single: esetlog-ha [render]
+exit 0
+-- files:
+-- calls:
+### 6: node single: esetlog-ha [setup]
+exit 1
+ERROR: HA_MODE is not set
+-- files:
+-- calls:
+### 7: node a: esetlog-ha [render]
+case: rm -f /etc/keepalived/keepalived.conf $E/sshd_config
+exit 0
+-- files:
+  new /etc/esetlog/ha/sshd_config (-rw-r--r-- root:root)
+    # rendered by esetlog-ha: the channel of the HA pair (the other node only, keys only, one command)
+    Port 6515
+    ListenAddress 192.0.2.10
+    AddressFamily inet
+    HostKey /etc/esetlog/ha/ssh_host_ed25519_key
+    PidFile /run/esetlog-peer-sshd.pid
+    AuthorizedKeysFile /etc/ssh/esetlog-peer.authorized_keys
+    AllowUsers esetlog-peer
+    PermitRootLogin no
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    AuthenticationMethods publickey
+    UsePAM no
+    PermitTTY no
+    PermitUserRC no
+    PermitUserEnvironment no
+    DisableForwarding yes
+    X11Forwarding no
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    AllowStreamLocalForwarding no
+    PermitTunnel no
+    ForceCommand /usr/local/sbin/esetlog-peer
+    MaxAuthTries 2
+    MaxSessions 10
+    MaxStartups 4:50:10
+    LoginGraceTime 10
+    ClientAliveInterval 15
+    ClientAliveCountMax 3
+    StrictModes yes
+    PrintMotd no
+    SyslogFacility AUTH
+    LogLevel INFO
+  new /etc/keepalived/keepalived.conf (-rw-r--r-- root:root)
+    # rendered by esetlog-ha from /etc/esetlog/config: the HA pair of eset-syslogger, node a
+    global_defs {
+        router_id esetlog-a
+        script_user root
+        enable_script_security
+        vrrp_garp_master_delay 1
+        vrrp_garp_master_repeat 3
+        vrrp_garp_master_refresh 60
+        vrrp_garp_master_refresh_repeat 2
+    }
+    vrrp_script esetlog_check {
+        script "/usr/local/sbin/esetlog-ha check"
+        interval 5
+        timeout 4
+        fall 3
+        rise 2
+        init_fail
+    }
+    vrrp_instance esetlog {
+        state BACKUP
+        nopreempt
+        interface eth1
+        virtual_router_id 65
+        priority 110
+        advert_int 1
+        unicast_src_ip 192.0.2.10
+        unicast_peer {
+            192.0.2.11
+        }
+        virtual_ipaddress {
+            198.51.100.20/24 dev eth0
+        }
+        track_interface {
+            eth0
+        }
+        track_script {
+            esetlog_check
+        }
+        notify "/usr/local/sbin/esetlog-ha notify"
+    }
+-- calls:
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+### 8: node b: esetlog-ha [render]
+case: rm -f /etc/keepalived/keepalived.conf $E/sshd_config
+exit 0
+-- files:
+  new /etc/esetlog/ha/sshd_config (-rw-r--r-- root:root)
+    # rendered by esetlog-ha: the channel of the HA pair (the other node only, keys only, one command)
+    Port 6515
+    ListenAddress 192.0.2.11
+    AddressFamily inet
+    HostKey /etc/esetlog/ha/ssh_host_ed25519_key
+    PidFile /run/esetlog-peer-sshd.pid
+    AuthorizedKeysFile /etc/ssh/esetlog-peer.authorized_keys
+    AllowUsers esetlog-peer
+    PermitRootLogin no
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    AuthenticationMethods publickey
+    UsePAM no
+    PermitTTY no
+    PermitUserRC no
+    PermitUserEnvironment no
+    DisableForwarding yes
+    X11Forwarding no
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    AllowStreamLocalForwarding no
+    PermitTunnel no
+    ForceCommand /usr/local/sbin/esetlog-peer
+    MaxAuthTries 2
+    MaxSessions 10
+    MaxStartups 4:50:10
+    LoginGraceTime 10
+    ClientAliveInterval 15
+    ClientAliveCountMax 3
+    StrictModes yes
+    PrintMotd no
+    SyslogFacility AUTH
+    LogLevel INFO
+  new /etc/keepalived/keepalived.conf (-rw-r--r-- root:root)
+    # rendered by esetlog-ha from /etc/esetlog/config: the HA pair of eset-syslogger, node b
+    global_defs {
+        router_id esetlog-b
+        script_user root
+        enable_script_security
+        vrrp_garp_master_delay 1
+        vrrp_garp_master_repeat 3
+        vrrp_garp_master_refresh 60
+        vrrp_garp_master_refresh_repeat 2
+    }
+    vrrp_script esetlog_check {
+        script "/usr/local/sbin/esetlog-ha check"
+        interval 5
+        timeout 4
+        fall 3
+        rise 2
+        init_fail
+    }
+    vrrp_instance esetlog {
+        state BACKUP
+        nopreempt
+        interface eth1
+        virtual_router_id 65
+        priority 100
+        advert_int 1
+        unicast_src_ip 192.0.2.11
+        unicast_peer {
+            192.0.2.10
+        }
+        virtual_ipaddress {
+            198.51.100.20/24 dev eth0
+        }
+        track_interface {
+            eth0
+        }
+        track_script {
+            esetlog_check
+        }
+        notify "/usr/local/sbin/esetlog-ha notify"
+    }
+-- calls:
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+### 9: node a: esetlog-ha [render]
+case: cfg HA_VRID 77; cfg HA_PORT 6600
+exit 0
+-- files:
+  changed /etc/esetlog/ha/sshd_config
+    < Port 6515
+    > Port 6600
+  changed /etc/keepalived/keepalived.conf
+    <     virtual_router_id 65
+    >     virtual_router_id 77
+-- calls:
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+### 10: node a: esetlog-ha [status]
+exit 0
+node A of an HA pair; node B at 192.0.2.11, shared address 198.51.100.20/24 on eth0, channel port 6515
+role: BACKUP (standby) since <TIME>; shared address on this node: no; keepalived: active
+health check: passed (eligible for the shared address)
+node B: role MASTER (active), health ok, Wazuh agent connected, version 0.0.0-test, last contact <N> s ago
+settings: this node ca2b86f4d47f5b40 (version <EPOCH>), node B ca2b86f4d47f5b40 (version <EPOCH>)
+certificate: this node <HEX>, node B <HEX>
+updates: this node none yet; node B none yet
+last events of the pair (/var/log/esetlog/ha.log):
+  <TIME> node A of the HA pair set up (node B at 192.0.2.11, shared address 198.51.100.20/24)
+-- files:
+-- calls:
+systemctl is-active keepalived
+### 11: node a: esetlog-ha [status]
+case: rm -f $V/paired; echo "waiting for node B at 192.0.2.11 (pairing port 6516)" > $R/pair-status
+exit 0
+node A of an HA pair; node B at 192.0.2.11, shared address 198.51.100.20/24 on eth0, channel port 6515
+NOT PAIRED: waiting for node B at 192.0.2.11 (pairing port 6516)
+role: BACKUP (standby) since <TIME>; shared address on this node: no; keepalived: active
+health check: passed (eligible for the shared address)
+last events of the pair (/var/log/esetlog/ha.log):
+  <TIME> node A of the HA pair set up (node B at 192.0.2.11, shared address 198.51.100.20/24)
+-- files:
+-- calls:
+systemctl is-active keepalived
+### 12: node a: esetlog-ha [status]
+case: touch -d "-1 hour" $R/peer.json; touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason
+exit 0
+node A of an HA pair; node B at 192.0.2.11, shared address 198.51.100.20/24 on eth0, channel port 6515
+role: BACKUP (standby) since <TIME>; shared address on this node: no; keepalived: active
+health check: FAILED: held as standby (esetlog ha hold off)
+HELD as standby (esetlog ha hold off)
+node B: NO ANSWER on the channel for <N> s
+settings: this node ca2b86f4d47f5b40 (version <EPOCH>), node B ca2b86f4d47f5b40 (version <EPOCH>)
+certificate: this node <HEX>, node B <HEX>
+updates: this node none yet; node B none yet
+last events of the pair (/var/log/esetlog/ha.log):
+  <TIME> node A of the HA pair set up (node B at 192.0.2.11, shared address 198.51.100.20/24)
+-- files:
+-- calls:
+systemctl is-active keepalived
+### 13: node b: esetlog-ha [status]
+case: role MASTER; vip; stored BACKUP ".sdig=\"0000000000000000\""
+exit 0
+node B of an HA pair; node A at 192.0.2.10, shared address 198.51.100.20/24 on eth0, channel port 6515
+role: MASTER (active) since <TIME>; shared address on this node: yes; keepalived: active
+health check: passed (eligible for the shared address)
+node A: role BACKUP (standby), health ok, Wazuh agent connected, version 0.0.0-test, last contact <N> s ago
+settings: this node ca2b86f4d47f5b40 (version <EPOCH>), node A 0000000000000000 (version <EPOCH>)
+certificate: this node <HEX>, node A <HEX>
+updates: this node none yet; node A none yet
+last events of the pair (/var/log/esetlog/ha.log):
+  <TIME> node B of the HA pair set up (node A at 192.0.2.10, shared address 198.51.100.20/24)
+-- files:
+-- calls:
+systemctl is-active keepalived
+### 14: node a: esetlog-ha [status]
+case: printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
+  stored MASTER ".upd=\"failed $(date +%F) 1765400000 no restart\""
+exit 0
+node A of an HA pair; node B at 192.0.2.11, shared address 198.51.100.20/24 on eth0, channel port 6515
+role: BACKUP (standby) since <TIME>; shared address on this node: no; keepalived: active
+health check: passed (eligible for the shared address)
+node B: role MASTER (active), health ok, Wazuh agent connected, version 0.0.0-test, last contact <N> s ago
+settings: this node ca2b86f4d47f5b40 (version <EPOCH>), node B ca2b86f4d47f5b40 (version <EPOCH>)
+certificate: this node <HEX>, node B <HEX>
+updates: this node done-ok <DAY> after restart; node B failed <DAY> no restart
+last events of the pair (/var/log/esetlog/ha.log):
+  <TIME> node A of the HA pair set up (node B at 192.0.2.11, shared address 198.51.100.20/24)
+-- files:
+-- calls:
+systemctl is-active keepalived
+### 15: node a: esetlog-ha [check]
+exit 0
+-- files:
+-- calls:
+### 16: node a: esetlog-ha [check]
+case: touch $V/hold
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    held as standby (esetlog ha hold off)
+-- calls:
+### 17: node b: esetlog-ha [check]
+case: touch $V/identity-placeholder
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    no certificate of the pair yet (it comes from node A after the pairing)
+-- calls:
+### 18: node a: esetlog-ha [check]
+case: rm -f $V/identity-ok
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    the certificate of the pair is not set up yet
+-- calls:
+### 19: node a: esetlog-ha [check]
+case: : > $SIM/ss-listen
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    the receiver does not listen on 6514
+-- calls:
+### 20: node a: esetlog-ha [check]
+case: server_stop
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    the receiver does not complete a TLS handshake on 6514
+-- calls:
+### 21: node a: esetlog-ha [check]
+case: touch $SIM/nft-fail
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    the firewall ruleset is not loaded
+-- calls:
+### 22: node a: esetlog-ha [check]
+case: echo 4102444800 > $V/yield-until
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    gives way after both nodes were active
+-- calls:
+### 23: node a: esetlog-ha [check]
+case: echo 1765400000 > $R/agent-down-since; stored BACKUP
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    its Wazuh agent has had no manager for 5 minutes, the agent of node B has one
+-- calls:
+### 24: node a: esetlog-ha [check]
+case: echo 1765400000 > $R/agent-down-since; stored BACKUP ".agent=\"disconnected\""
+exit 0
+-- files:
+-- calls:
+### 25: node b: esetlog-ha [check]
+case: role MASTER; vip; arping_dup
+exit 1
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    the shared address also answers from another machine
+  new /var/lib/esetlog/ha/yield-until (-rw-r--r-- root:root)
+    <EPOCH>
+-- calls:
+arping -D -q -c 2 -w 2 -I eth0 198.51.100.20
+### 26: node b: esetlog-ha [check]
+case: role MASTER; vip; arping_free
+exit 0
+-- files:
+-- calls:
+arping -D -q -c 2 -w 2 -I eth0 198.51.100.20
+### 27: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: rm -f $V/paired $R/role $R/role-since $R/role-prev $R/peer.json; nopeer
+exit 0
+-- files:
+  new /run/esetlog/ha/role (-rw-r--r-- root:root)
+    MASTER
+  new /run/esetlog/ha/role-prev (-rw-r--r-- root:root)
+    UNKNOWN
+  new /run/esetlog/ha/role-since (-rw-r--r-- root:root)
+    <EPOCH>
+  changed /run/esetlog/ha/state.json
+    <   "paired": "yes",
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "paired": "no",
+    >   "prev": "UNKNOWN",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> role ACTIVE: node A holds the shared address 198.51.100.20 (no other node held it)
+-- calls:
+### 28: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: peer FAULT ".wan=\"0\""
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "FAULT",
+    <   "vip": "yes",
+    <   "wan": "1"
+    >   "vip": "no",
+    >   "wan": "0"
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> TAKEOVER: role ACTIVE, node A took over the shared address 198.51.100.20 (the WAN interface of node B is down)
+-- calls:
+sleep 1
+ssh state
+### 29: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: peer FAULT ".check=\"the receiver does not listen on 6514\""
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "check": "ok",
+    >   "check": "the receiver does not listen on 6514",
+    <   "role": "MASTER",
+    >   "role": "FAULT",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> TAKEOVER: role ACTIVE, node A took over the shared address 198.51.100.20 (node B failed its health check: the receiver does not listen on 6514)
+-- calls:
+sleep 1
+ssh state
+### 30: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: peer FAULT
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "FAULT",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> TAKEOVER: role ACTIVE, node A took over the shared address 198.51.100.20 (node B is not eligible: its LAN link is down or keepalived reports a fault)
+-- calls:
+sleep 1
+ssh state
+### 31: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: nopeer
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> TAKEOVER: role ACTIVE, node A took over the shared address 198.51.100.20 (node B stopped answering)
+-- calls:
+sleep 1
+ssh state
+### 32: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: peer STOP
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "STOP",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> TAKEOVER: role ACTIVE, node A took over the shared address 198.51.100.20 (keepalived on node B stopped)
+-- calls:
+sleep 1
+ssh state
+### 33: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: peer BACKUP
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "BACKUP",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> TAKEOVER: role ACTIVE, node A took over the shared address 198.51.100.20 (node B gave the role up)
+-- calls:
+sleep 1
+ssh state
+### 34: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: peer MASTER
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> TAKEOVER: role ACTIVE, node A took over the shared address 198.51.100.20 (node B still holds the shared address: VRRP between the nodes does not get through)
+-- calls:
+sleep 1
+ssh state
+### 35: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: stored BACKUP; peer BACKUP; touch $R/takeover-planned
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /run/esetlog/ha/takeover-planned
+  changed /var/log/esetlog/ha.log
+    > <TIME> role ACTIVE: planned switchover, node B handed over the shared address 198.51.100.20
+-- calls:
+sleep 1
+ssh state
+### 36: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [MASTER] [110]
+case: stored BACKUP; peer BACKUP
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > MASTER
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> role ACTIVE: node A holds the shared address 198.51.100.20 (no other node held it)
+-- calls:
+sleep 1
+ssh state
+### 37: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [BACKUP] [110]
+case: role MASTER; touch $R/switchover-out
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < MASTER
+    > BACKUP
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > MASTER
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    >   "prev": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /run/esetlog/ha/switchover-out
+  changed /var/log/esetlog/ha.log
+    > <TIME> role standby: handed the shared address over to node B (planned)
+-- calls:
+### 38: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [BACKUP] [110]
+case: role MASTER
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < MASTER
+    > BACKUP
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > MASTER
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    >   "prev": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> GAVE UP the active role: the shared address went to node B
+-- calls:
+### 39: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [BACKUP] [110]
+exit 0
+-- files:
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    >   "prev": "BACKUP",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> role standby (node B holds the shared address or is starting)
+-- calls:
+### 40: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [FAULT] [110]
+case: touch $V/hold
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > FAULT
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "hold": "no",
+    >   "hold": "yes",
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "FAULT",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> role held as standby (maintenance: esetlog ha hold off ends it)
+-- calls:
+### 41: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [FAULT] [110]
+case: rm -f $R/role
+exit 0
+-- files:
+  new /run/esetlog/ha/role (-rw-r--r-- root:root)
+    FAULT
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > UNKNOWN
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "UNKNOWN",
+    >   "role": "FAULT",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> starting: the health check decides when this node is eligible (not run yet)
+-- calls:
+### 42: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [FAULT] [110]
+case: echo "the receiver does not listen on 6514" > $R/check-reason
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < BACKUP
+    > FAULT
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > BACKUP
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "check": "ok",
+    >   "check": "the receiver does not listen on 6514",
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "BACKUP",
+    >   "role": "FAULT",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> NOT ELIGIBLE for the shared address: the receiver does not listen on 6514
+-- calls:
+### 43: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [STOP] [0]
+case: role MASTER; touch $R/switchover-out
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < MASTER
+    > STOP
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > MASTER
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "MASTER",
+    >   "role": "STOP",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: keepalived restarts on node A, node B takes the shared address
+-- calls:
+### 44: node a: esetlog-ha [notify] [INSTANCE] [esetlog] [STOP] [0]
+case: role MASTER
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < MASTER
+    > STOP
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > MASTER
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "MASTER",
+    >   "role": "STOP",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> keepalived stopped: this node holds no role
+-- calls:
+### 45: node a: esetlog-ha [stopped]
+case: role MASTER
+exit 0
+-- files:
+  changed /run/esetlog/ha/role
+    < MASTER
+    > STOP
+  changed /run/esetlog/ha/role-prev
+    < FAULT
+    > MASTER
+  changed /run/esetlog/ha/role-since
+  changed /run/esetlog/ha/state.json
+    <   "prev": "FAULT",
+    <   "role": "BACKUP",
+    >   "prev": "MASTER",
+    >   "role": "STOP",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> keepalived stopped: this node holds no role
+-- calls:
+### 46: node a: esetlog-ha [stopped]
+case: role STOP
+exit 0
+-- files:
+-- calls:
+### 47: node a: esetlog-ha [hold] [off]
+exit 0
+node A is eligible again
+-- files:
+  changed /var/log/esetlog/ha.log
+    > <TIME> node A eligible again (hold ended)
+-- calls:
+### 48: node a: esetlog-ha [hold]
+exit 1
+ERROR: usage: esetlog ha hold on|off
+-- files:
+-- calls:
+### 49: node a: esetlog-ha [hold] [on]
+exit 0
+node A stays standby until: esetlog ha hold off
+-- files:
+  new /var/lib/esetlog/ha/hold (-rw-r--r-- root:root)
+    <empty>
+  changed /var/log/esetlog/ha.log
+    > <TIME> node A held as standby (maintenance) until: esetlog ha hold off
+-- calls:
+### 50: node a: esetlog-ha [switchover]
+exit 1
+ERROR: node A is not the active node (role standby)
+-- files:
+-- calls:
+### 51: node a: esetlog-ha [switchover]
+case: role MASTER; vip; nopeer
+exit 1
+ERROR: node B is not ready to take over (role: no answer, health: ?); --force hands over anyway
+-- files:
+-- calls:
+ssh state
+### 52: node a: esetlog-ha [switchover]
+case: role MASTER; vip; peer FAULT
+exit 1
+ERROR: node B is not ready to take over (role: FAULT, health: ok); --force hands over anyway
+-- files:
+-- calls:
+ssh state
+### 53: node a: esetlog-ha [switchover]
+case: role MASTER; vip; peer BACKUP; after MASTER
+exit 0
+node B holds the shared address now; node A is standby
+-- files:
+  new /run/esetlog/ha/switchover-out (-rw-r--r-- root:root)
+    <empty>
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (requested by the administrator)
+-- calls:
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+systemctl start keepalived
+### 54: node a: esetlog-ha [switchover]
+case: role MASTER; vip; peer BACKUP
+exit 1
+-- files:
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (requested by the administrator)
+    > <TIME> SWITCHOVER FAILED: node B did not take the shared address within 15 s; node A takes it back
+-- calls:
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+sleep 1
+ssh state
+systemctl start keepalived
+### 55: node a: esetlog-ha [switchover]
+case: role MASTER; vip; peer BACKUP; answer switchover "ERROR busy"
+exit 1
+ERROR: node B did not accept the switchover: ERROR busy
+-- files:
+-- calls:
+ssh state
+ssh request switchover
+### 56: node a: esetlog-ha [switchover] [--force] [--reason] [a test]
+case: role MASTER; vip; peer FAULT; answer switchover "ERROR busy"; after MASTER
+exit 0
+node B holds the shared address now; node A is standby
+-- files:
+  new /run/esetlog/ha/switchover-out (-rw-r--r-- root:root)
+    <empty>
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (a test)
+-- calls:
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+systemctl start keepalived
+### 57: node a: esetlog-ha [hold] [on]
+case: role MASTER; vip; peer BACKUP; after MASTER
+exit 0
+node B holds the shared address now; node A is standby
+node A stays standby until: esetlog ha hold off
+-- files:
+  new /run/esetlog/ha/switchover-out (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/hold (-rw-r--r-- root:root)
+    <empty>
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (node A held as standby for maintenance)
+    > <TIME> node A held as standby (maintenance) until: esetlog ha hold off
+-- calls:
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+systemctl start keepalived
+### 58: node a: esetlog-ha [push] [settings]
+case: rm -f $V/paired
+exit 1
+ERROR: not paired yet
+-- files:
+-- calls:
+### 59: node a: esetlog-ha [push] [settings]
+exit 0
+OK settings
+-- files:
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 60: node a: esetlog-ha [push] [settings] [--changed]
+exit 0
+OK settings
+-- files:
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 61: node a: esetlog-ha [push] [settings]
+case: answer settings "ERROR the settings of this node count"
+exit 1
+ERROR the settings of this node count
+-- files:
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 62: node a: esetlog-ha [push] [identity]
+exit 0
+OK identity
+-- files:
+-- calls:
+ssh request identity
+  | <EPOCH>
+  | (the certificate bundle)
+### 63: node b: esetlog-ha [push] [identity]
+case: touch $V/identity-placeholder
+exit 1
+ERROR: this node holds no certificate of the pair yet
+-- files:
+-- calls:
+### 64: node a: esetlog-ha [push] [tasks]
+exit 0
+OK tasks
+-- files:
+-- calls:
+ssh request tasks
+  | Weekly scan"On-demand scan"<DAY>
+### 65: node a: esetlog-ha [push] [nothing]
+exit 1
+ERROR: push settings|identity|tasks
+-- files:
+-- calls:
+### 66: node a: esetlog-ha [daemon]
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+-- calls:
+ssh state
+### 67: node a: esetlog-ha [daemon]
+case: nopeer; touch -d "-2 min" $R/peer.json
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> PEER UNREACHABLE: node B (192.0.2.11) has not answered on the channel for <N> s
+-- calls:
+ssh state
+### 68: node a: esetlog-ha [daemon]
+case: nopeer; rm -f $R/peer.json
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/log/esetlog/ha.log
+    > <TIME> PEER UNREACHABLE: node B (192.0.2.11) does not answer on the channel (port 6515)
+-- calls:
+ssh state
+### 69: node a: esetlog-ha [daemon]
+case: peer MASTER ".sdig=\"0000000000000000\" | .sver=\"1765000000\""
+exit 143
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "sdig": "ca2b86f4d47f5b40",
+    >   "sdig": "0000000000000000",
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+-- calls:
+ssh state
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 70: node a: esetlog-ha [daemon]
+case: peer MASTER ".sdig=\"0000000000000000\" | .sver=\"1765900000\""
+exit 143
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "sdig": "ca2b86f4d47f5b40",
+    >   "sdig": "0000000000000000",
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+-- calls:
+ssh state
+### 71: node a: esetlog-ha [daemon]
+case: peer MASTER ".idfp=\"00000000000000000000000000000000\" | .idver=\"1765000000\""
+exit 143
+-- files:
+  changed /run/esetlog/ha/peer.json
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+-- calls:
+ssh state
+ssh request identity
+  | <EPOCH>
+  | (the certificate bundle)
+### 72: node a: esetlog-ha [daemon]
+case: role MASTER; vip; peer BACKUP ".tasks=\"0000000000000000\""
+exit 143
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "BACKUP",
+    <   "tasks": "c5bbd51a89dcb122",
+    >   "tasks": "0000000000000000",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/state.json
+    <   "role": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+    <   "vip": "no",
+    >   "vip": "yes",
+-- calls:
+ssh state
+ssh request tasks
+  | Weekly scan"On-demand scan"<DAY>
+### 73: node a: esetlog-ha [daemon]
+case: role MASTER; vip; peer MASTER ".vip=\"yes\""
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "role": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+    <   "vip": "no",
+    >   "vip": "yes",
+-- calls:
+ssh state
+### 74: node a: esetlog-ha [daemon]
+case: echo "198.51.100.54 198.51.100.55" > $V/eth0-dns
+exit 143
+-- files:
+  changed /etc/systemd/network/10-eth0.network
+    < DNS=198.51.100.53
+    > DNS=198.51.100.54
+    > DNS=198.51.100.55
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /var/lib/esetlog/ha/eth0-dns
+  changed /var/log/esetlog/ha.log
+    > <TIME> resolvers of the WAN interface written to its configuration (they waited while this node held the shared address)
+-- calls:
+resolvectl dns eth0 198.51.100.54 198.51.100.55
+networkctl reload
+ssh state
+### 75: node a: esetlog-ha [daemon]
+case: echo "198.51.100.54 198.51.100.55" > $V/eth0-dns; role MASTER; vip; peer BACKUP
+exit 143
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "BACKUP",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/state.json
+    <   "role": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+    <   "vip": "no",
+    >   "vip": "yes",
+-- calls:
+resolvectl dns eth0 198.51.100.54 198.51.100.55
+ssh state
+### 76: node a: esetlog-ha [daemon]
+case: touch $V/update-verify
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+-- calls:
+ssh state
+### 77: node a: esetlog-ha [daemon]
+case: touch -d "@$(( $(booted) - 10 ))" $V/update-verify
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /var/lib/esetlog/ha/update-verify
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    done-ok <DAY> <EPOCH> after restart
+  changed /var/log/esetlog/ha.log
+    > <TIME> update of node A finished: restarted and healthy (role standby)
+-- calls:
+ssh state
+### 78: node a: esetlog-ha [daemon]
+case: touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason
+  touch -d "@$(( $(booted) - 1000 ))" $V/update-verify
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "check": "ok",
+    >   "check": "held as standby (esetlog ha hold off)",
+    <   "hold": "no",
+    >   "hold": "yes",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /var/lib/esetlog/ha/update-verify
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    failed <DAY> <EPOCH> not healthy after restart: held as standby (esetlog ha hold off)
+  changed /var/log/esetlog/ha.log
+    > <TIME> UPDATE STOPPED: node A is not healthy 15 minutes after the update restart (held as standby (esetlog ha hold off)); the other node does not update today
+-- calls:
+ssh state
+### 79: node a: esetlog-ha [daemon]
+case: cfg HA_PREFER b; role MASTER; vip; printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
+  peer BACKUP ".upd=\"done-ok $(date +%F) 1765400000 after restart\" | .sdig=\"$(sdig_now)\""; after MASTER
+exit 143
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "BACKUP",
+    <   "sdig": "ca2b86f4d47f5b40",
+    >   "sdig": "3fb405dcd4369e15",
+    <   "upd": "",
+    >   "upd": "done-ok <DAY> <EPOCH> after restart",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/state.json
+    <   "role": "BACKUP",
+    >   "role": "MASTER",
+    <   "sdig": "ca2b86f4d47f5b40",
+    >   "sdig": "3fb405dcd4369e15",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+    <   "upd": "",
+    >   "upd": "done-ok <DAY> <EPOCH> after restart",
+    <   "vip": "no",
+    >   "vip": "yes",
+  new /run/esetlog/ha/switchover-out (-rw-r--r-- root:root)
+    <empty>
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (the preferred node B takes the role back after the updates)
+-- calls:
+ssh state
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+systemctl start keepalived
+### 80: node a: esetlog-ha [daemon]
+case: inbox 100 ping; inbox 101 tasks "Monthly scan\"Run command\"2026-12-03\n"; inbox 102 bogus; inbox abc ping
+  inbox 103 switchover; inbox 104 update-start; inbox 105 upgrade-start; inbox 106.hello part
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  new /run/esetlog/ha/takeover-planned (-rw-r--r-- root:root)
+    <empty>
+  new /run/esetlog/ha/update-requested (-rw-r--r-- root:root)
+    <empty>
+  changed /var/lib/esetlog-tasks/learned
+    > Monthly scan"Run command"<DAY>
+  removed /var/lib/esetlog/ha/inbox/100.ping
+  removed /var/lib/esetlog/ha/inbox/101.tasks
+  removed /var/lib/esetlog/ha/inbox/102.bogus
+  removed /var/lib/esetlog/ha/inbox/103.switchover
+  removed /var/lib/esetlog/ha/inbox/104.update-start
+  removed /var/lib/esetlog/ha/inbox/105.upgrade-start
+  removed /var/lib/esetlog/ha/inbox/abc.ping
+  new /var/lib/esetlog/ha/outbox/100.resp (-rw-r----- root:esetlog-peer)
+    OK node A
+  new /var/lib/esetlog/ha/outbox/101.resp (-rw-r----- root:esetlog-peer)
+    OK 2 task types known
+  new /var/lib/esetlog/ha/outbox/103.resp (-rw-r----- root:esetlog-peer)
+    OK node A takes over
+  new /var/lib/esetlog/ha/outbox/104.resp (-rw-r----- root:esetlog-peer)
+    OK update started on node A
+  new /var/lib/esetlog/ha/outbox/105.resp (-rw-r----- root:esetlog-peer)
+    OK update window started on node A
+-- calls:
+ssh state
+systemctl -q is-active esetlog-update.service
+systemctl start --no-block esetlog-update.service
+systemctl -q is-active esetlog-update.service
+systemctl start --no-block esetlog-update.service
+### 81: node a: esetlog-ha [daemon]
+case: role MASTER; vip; peer BACKUP; inbox 107 update-start; echo esetlog-update.service >> $SIM/active; inbox 108 upgrade-start
+exit 143
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "role": "MASTER",
+    >   "role": "BACKUP",
+    <   "vip": "yes",
+    >   "vip": "no",
+  changed /run/esetlog/ha/state.json
+    <   "role": "BACKUP",
+    >   "role": "MASTER",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+    <   "vip": "no",
+    >   "vip": "yes",
+  removed /var/lib/esetlog/ha/inbox/107.update-start
+  removed /var/lib/esetlog/ha/inbox/108.upgrade-start
+  new /var/lib/esetlog/ha/outbox/107.resp (-rw-r----- root:esetlog-peer)
+    ERROR node A is the active node
+  new /var/lib/esetlog/ha/outbox/108.resp (-rw-r----- root:esetlog-peer)
+    OK the update window is already running
+-- calls:
+ssh state
+systemctl -q is-active esetlog-update.service
+### 82: node a: esetlog-ha [daemon]
+case: settings_from 1765500000 RETENTION_DAYS=9 > $V/inbox/109.settings; chown esetlog-peer $V/inbox/109.settings
+exit 143
+-- files:
+  changed /etc/esetlog/config
+    < RETENTION_DAYS='7'
+    > RETENTION_DAYS='9'
+  new /etc/esetlog/rsyslog-tenant.conf (-rw-r----- root:esetlog)
+    # rendered by esetlog-render: only these ESET PROTECT tenants are accepted: 00000000-0000-4000-8000-000000000001
+    if $.envten != "00000000-0000-4000-8000-000000000001" and $.ten != "00000000-0000-4000-8000-000000000001" then {
+      action(type="omfile" file="/var/log/esetlog/eset-rejected.log" template="eset_rejected" fileOwner="esetlog" fileGroup="esetlog" fileCreateMode="0640")
+      stop
+    }
+  new /run/esetlog/ha/settings.applied (-rw-r--r-- root:root)
+    65a450f9dafa9756
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /var/lib/esetlog/ha/inbox/109.settings
+  new /var/lib/esetlog/ha/outbox/109.resp (-rw-r----- root:esetlog-peer)
+    rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
+    OK settings applied: RETENTION_DAYS
+  changed /var/lib/esetlog/ha/settings.version
+  changed /var/log/esetlog/ha.log
+    > <TIME> settings taken over from node B: RETENTION_DAYS
+-- calls:
+ssh state
+systemctl daemon-reload
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+systemctl reset-failed rsyslog
+systemctl restart rsyslog
+### 83: node a: esetlog-ha [daemon]
+case: settings_from 1765000000 RETENTION_DAYS=9 > $V/inbox/110.settings; chown esetlog-peer $V/inbox/110.settings
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /var/lib/esetlog/ha/inbox/110.settings
+  new /var/lib/esetlog/ha/outbox/110.resp (-rw-r----- root:esetlog-peer)
+    OK not applied: the settings of this node count (version <EPOCH>, sent <EPOCH>)
+-- calls:
+ssh state
+### 84: node a: esetlog-ha [daemon]
+case: identity_from 1765600000 > $V/inbox/111.identity; inbox 112 identity "1765600000\nnot a bundle"
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  changed /var/lib/esetlog/ha/identity.version
+  removed /var/lib/esetlog/ha/inbox/111.identity
+  removed /var/lib/esetlog/ha/inbox/112.identity
+  new /var/lib/esetlog/ha/outbox/111.resp (-rw-r----- root:esetlog-peer)
+    OK certificate installed, the receiver presents it
+  new /var/lib/esetlog/ha/outbox/112.resp (-rw-r----- root:esetlog-peer)
+    ERROR the certificate bundle is damaged
+  changed /var/log/esetlog/ha.log
+    > <TIME> certificate taken over from the other node: subject=CN=syslog.example.test notAfter=<DATE> 
+-- calls:
+ssh state
+systemctl reset-failed rsyslog
+systemctl restart rsyslog
+### 85: node a: esetlog-ha [pair]
+exit 0
+already paired
+-- files:
+-- calls:
+### 86: node a: esetlog-ha [pair]
+case: rm -f $V/paired
+exit 1
+-- files:
+  changed /var/log/esetlog/ha.log
+    > <TIME> pairing: no pairing password in the configuration (esetlog ha pair asks for it)
+-- calls:
+### 87: node a: esetlog-ha [unpair]
+exit 0
+-- files:
+  changed /etc/esetlog/ha/known_hosts
+    < [192.0.2.11]:6515 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPEERHOSTKEY
+    > <empty>
+  removed /etc/esetlog/ha/peer.env
+  changed /etc/ssh/esetlog-peer.authorized_keys
+    < restrict,command="/usr/local/sbin/esetlog-peer",from="192.0.2.11" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPEERKEY esetlog-ha-b
+    > <empty>
+  removed /run/esetlog/ha/peer.json
+  removed /var/lib/esetlog/ha/keys-exchanged
+  removed /var/lib/esetlog/ha/paired
+  changed /var/log/esetlog/ha.log
+    > <TIME> unpaired: the keys of node B are removed (esetlog ha pair pairs again)
+-- calls:
+### 88: node a: esetlog-ha [keys]
+exit 0
+-- files:
+-- calls:
+### 89: node a: esetlog-ha [keys]
+case: rm -f $E/*_ed25519* $E/known_hosts /etc/ssh/esetlog-peer.authorized_keys
+exit 0
+-- files:
+  new /etc/esetlog/ha/known_hosts (-rw-r--r-- root:root)
+    <empty>
+  new /etc/esetlog/ha/peer_ed25519 (-rw------- root:root)
+    FAKE PRIVATE KEY esetlog-ha-a
+  new /etc/esetlog/ha/peer_ed25519.pub (-rw-r--r-- root:root)
+    ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKE esetlog-ha-a
+  new /etc/esetlog/ha/ssh_host_ed25519_key (-rw------- root:root)
+    FAKE PRIVATE KEY esetlog-ha-a-host
+  new /etc/esetlog/ha/ssh_host_ed25519_key.pub (-rw-r--r-- root:root)
+    ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKE esetlog-ha-a-host
+  new /etc/ssh/esetlog-peer.authorized_keys (-rw-r--r-- root:root)
+    <empty>
+-- calls:
+ssh-keygen -q -t ed25519 -N  -C esetlog-ha-a-host -f /etc/esetlog/ha/ssh_host_ed25519_key
+ssh-keygen -q -t ed25519 -N  -C esetlog-ha-a -f /etc/esetlog/ha/peer_ed25519
+### 90: node b: esetlog-ha [placeholder]
+case: rm -f /etc/esetlog/tls/server.* /etc/esetlog/tls/ca.pem $V/identity-ok
+exit 0
+-- files:
+  new /etc/esetlog/tls/ca.pem (-rw-r----- root:esetlog)
+    -----BEGIN CERTIFICATE-----
+    -----END CERTIFICATE-----
+  new /etc/esetlog/tls/server.crt (-rw-r----- root:esetlog)
+    -----BEGIN CERTIFICATE-----
+    -----END CERTIFICATE-----
+  new /etc/esetlog/tls/server.key (-rw-r----- root:esetlog)
+    -----BEGIN PRIVATE KEY-----
+    -----END PRIVATE KEY-----
+  new /var/lib/esetlog/ha/identity-placeholder (-rw-r--r-- root:root)
+    <empty>
+-- calls:
+### 91: node b: esetlog-ha [placeholder]
+exit 0
+-- files:
+-- calls:
+### 92: node a: esetlog-ha [setup]
+case: arping_free
+exit 0
+-- files:
+  changed /var/log/esetlog/ha.log
+    > <TIME> node A of the HA pair set up (node B at 192.0.2.11, shared address 198.51.100.20/24)
+-- calls:
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+systemctl daemon-reload
+systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
+systemctl restart esetlog-peer-sshd.service esetlog-ha.service
+systemctl restart keepalived.service
+### 93: node a: esetlog-ha [setup] [--firstboot]
+case: arping_free; rm -f $V/settings.version $V/identity.version
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/fresh (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/identity.version (-rw-r--r-- root:root)
+    0 <HEX>
+  new /var/lib/esetlog/ha/settings.version (-rw-r--r-- root:root)
+    0
+  changed /var/log/esetlog/ha.log
+    > <TIME> node A of the HA pair set up (node B at 192.0.2.11, shared address 198.51.100.20/24)
+-- calls:
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+systemctl daemon-reload
+systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
+### 94: node b: esetlog-ha [setup]
+case: arping_free; rm -f $V/identity-ok
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/identity-placeholder (-rw-r--r-- root:root)
+    <empty>
+  changed /var/log/esetlog/ha.log
+    > <TIME> node B of the HA pair set up (node A at 192.0.2.10, shared address 198.51.100.20/24)
+-- calls:
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+systemctl daemon-reload
+systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
+systemctl restart esetlog-peer-sshd.service esetlog-ha.service
+systemctl restart keepalived.service
+### 95: node a: esetlog-ha [setup]
+case: arping_free; rm -f /etc/esetlog/tls/server.crt
+exit 1
+ERROR: node a needs the certificate of the pair (/etc/esetlog/tls)
+-- files:
+-- calls:
+### 96: node a: esetlog [set-retention] [9]
+exit 0
+[1mretention: 9 days[0m
+[1mthe other node of the HA pair took the change too[0m
+-- files:
+  changed /etc/esetlog/config
+    < RETENTION_DAYS='7'
+    > RETENTION_DAYS='9'
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	OQ==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 97: node a: esetlog [set-retention] [10]
+case: answer settings "ERROR the settings of this node count"
+exit 0
+[1mretention: 10 days[0m
+note: the other node of the HA pair did not take the change now (ERROR the settings of this node count); it is sent again when that node answers (esetlog ha status)
+-- files:
+  changed /etc/esetlog/config
+    < RETENTION_DAYS='7'
+    > RETENTION_DAYS='10'
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	MTA=
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 98: node a: esetlog [ssh-keys-only]
+exit 0
+SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
+[1mSSH accepts keys only from now on[0m
+[1mthe other node of the HA pair took the change too[0m
+-- files:
+  changed /etc/esetlog/config
+    < SSH_PASSWORD_LOGIN='no'
+    > SSH_PASSWORD_LOGIN='no'
+  /home/sysadmin/.ssh: drwxr-xr-x sysadmin:sysadmin, now drwx------ sysadmin:sysadmin
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+dpkg-query --status -- openssh-server
+systemctl daemon-reload
+systemctl unmask ssh.service ssh.socket
+systemctl enable ssh
+systemctl restart ssh
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 99: node a: esetlog [ssh-enable]
+exit 0
+SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
+rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
+[1mSSH enabled for sysadmin from 192.0.2.0/24[0m
+[1mthe other node of the HA pair took the change too[0m
+-- files:
+  changed /etc/esetlog/config
+    < SSH_ALLOWED_FROM='192.0.2.0/24'
+    < SSH_PASSWORD_LOGIN='no'
+    > SSH_ALLOWED_FROM='192.0.2.0/24'
+    > SSH_ADMIN_USER="sysadmin"
+    > SSH_PASSWORD_LOGIN='no'
+  new /etc/esetlog/rsyslog-tenant.conf (-rw-r----- root:esetlog)
+    # rendered by esetlog-render: only these ESET PROTECT tenants are accepted: 00000000-0000-4000-8000-000000000001
+    if $.envten != "00000000-0000-4000-8000-000000000001" and $.ten != "00000000-0000-4000-8000-000000000001" then {
+      action(type="omfile" file="/var/log/esetlog/eset-rejected.log" template="eset_rejected" fileOwner="esetlog" fileGroup="esetlog" fileCreateMode="0640")
+      stop
+    }
+  /home/sysadmin/.ssh: drwxr-xr-x sysadmin:sysadmin, now drwx------ sysadmin:sysadmin
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+dpkg-query --status -- openssh-server
+systemctl daemon-reload
+systemctl unmask ssh.service ssh.socket
+systemctl enable ssh
+systemctl restart ssh
+systemctl daemon-reload
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+networkctl reload
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 100: node a: esetlog [ssh-disable]
+exit 0
+rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
+[1mSSH disabled (server stopped and masked; esetlog ssh-enable turns it on again) and the administrator's key removed[0m
+[1mthe other node of the HA pair took the change too[0m
+-- files:
+  changed /etc/esetlog/config
+    < SSH_ALLOWED_FROM='192.0.2.0/24'
+    < SSH_PASSWORD_LOGIN='no'
+    > SSH_ALLOWED_FROM=''
+    > SSH_ADMIN_PUBKEY=''
+    > SSH_PASSWORD_LOGIN='no'
+  new /etc/esetlog/rsyslog-tenant.conf (-rw-r----- root:esetlog)
+    # rendered by esetlog-render: only these ESET PROTECT tenants are accepted: 00000000-0000-4000-8000-000000000001
+    if $.envten != "00000000-0000-4000-8000-000000000001" and $.ten != "00000000-0000-4000-8000-000000000001" then {
+      action(type="omfile" file="/var/log/esetlog/eset-rejected.log" template="eset_rejected" fileOwner="esetlog" fileGroup="esetlog" fileCreateMode="0640")
+      stop
+    }
+  removed /home/sysadmin/.ssh/authorized_keys
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+systemctl disable ssh.service ssh.socket
+systemctl mask --now ssh.service ssh.socket
+systemctl daemon-reload
+keepalived -t -f /etc/keepalived/keepalived.conf.new
+networkctl reload
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 101: node a: esetlog [ssh-keys-only]
+case: touch $SIM/no-openssh $SIM/apt-fails
+exit 1
+ERROR: the SSH setup failed: the configuration is unchanged
+-- files:
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+dpkg-query --status -- openssh-server
+apt-get -y -q install openssh-server

@@ -55,6 +55,7 @@ case "${1:-}" in
     # the appliance's libraries, the scripts of its delivery guard and its agent configuration, for this version
     mkdir -p /usr/local/lib/esetlog /usr/local/sbin /etc/esetlog /var/log/eset /var/log/esetlog /var/lib/esetlog /run/esetlog "$BIN"
     cp "$SRC"/rootfs/usr/local/lib/esetlog/*.sh /usr/local/lib/esetlog/
+    for d in "$SRC"/rootfs/usr/local/lib/esetlog/*/; do cp -r "$d" /usr/local/lib/esetlog/; done   # delivery/, ...
     for s in esetlog-watchdog esetlog-agent-prestart esetlog-agent-prestop esetlog-precreate; do install -m 0755 "$SRC/rootfs/usr/local/sbin/$s" /usr/local/sbin/; done
     cp "$SRC/rootfs/etc/esetlog/ossec.conf.tpl" /etc/esetlog/
     printf "WAZUH_MANAGER='%s'\nWAZUH_AGENT_NAME='%s'\nWAZUH_AGENT_GROUP='default'\n" "$mgr" "$4" > /etc/esetlog/config

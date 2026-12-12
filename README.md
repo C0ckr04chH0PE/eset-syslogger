@@ -156,8 +156,8 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | `wazuh/` | manager rules, the optional indexer pipeline and their guide |
 | `deploy/` | Hyper-V and Proxmox helpers, notes for other hypervisors |
 | `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`) |
-| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery through real agents of every tested version (`tests/agent-contract/`) |
-| `.github/workflows/` | the checks GitHub Actions runs on every push: `scripts/validate.sh` with the Wazuh rules, `tests/agent-start/` |
+| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`) |
+| `.github/workflows/` | the checks GitHub Actions runs on every push: `scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/` |
 | `docs/` | the documentation listed above |
 
 ## License

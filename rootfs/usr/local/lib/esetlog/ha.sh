@@ -27,19 +27,27 @@ ESETLOG_HA_SHARED_LATER="DELIVERY_GUARD"
 # packages whose update restarts the receiver or needs a restart of the machine: the active node hands over first
 ESETLOG_HA_CRITICAL="${ESETLOG_HA_CRITICAL:-^(linux-image-|libc6|libssl|openssl|rsyslog|nftables|systemd|udev|wazuh-agent|keepalived|openssh-server)}"
 
+# ha_enabled: this appliance is a node of an HA pair (HA_MODE a or b)
 ha_enabled(){ [ -n "${HA_MODE:-}" ]; }
+# ha_other: the other node's letter (a or b)
 ha_other(){ if [ "${HA_MODE:-}" = a ]; then echo b; else echo a; fi; }
+# ha_paired: the pairing is done (the nodes trust each other's channel keys)
 ha_paired(){ [ -f "$ESETLOG_HA_VAR/paired" ]; }
+# ha_port: the TCP port of the channel between the nodes (HA_PORT, default 6515)
 ha_port(){ echo "${HA_PORT:-6515}"; }
+# ha_pair_port: the TCP port of the pairing (the channel's port plus one)
 ha_pair_port(){ echo $(( ${HA_PORT:-6515} + 1 )); }
+# ha_vip_ip: the shared address without its prefix
 ha_vip_ip(){ printf '%s' "${HA_VIP%/*}"; }
 ha_role(){ # MASTER, BACKUP, FAULT, STOP or UNKNOWN (keepalived not reporting)
   _ha_r=""; [ ! -r "$ESETLOG_HA_RUN/role" ] || read -r _ha_r < "$ESETLOG_HA_RUN/role"; printf '%s' "${_ha_r:-UNKNOWN}"; }
+# ha_role_since: when keepalived last reported a role (epoch seconds; empty: never)
 ha_role_since(){ cat "$ESETLOG_HA_RUN/role-since" 2>/dev/null; }
 ha_role_word(){ # the role as the pair's log messages name it (the manager's rules match these messages)
   case "$1" in MASTER) echo ACTIVE ;; BACKUP) echo standby ;; FAULT) echo "not eligible" ;; STOP) echo stopped ;; *) echo unknown ;; esac; }
 ha_role_show(){ # the role as the banner, the login message and "esetlog ha role" show it: keepalived's name first
   case "$1" in MASTER) echo "MASTER (active)" ;; BACKUP) echo "BACKUP (standby)" ;; FAULT) echo "FAULT (not eligible)" ;; STOP) echo STOPPED ;; *) echo UNKNOWN ;; esac; }
+# ha_has_vip: this node holds the shared address on eth0 now
 ha_has_vip(){ ip -4 -o addr show dev eth0 2>/dev/null | grep -q " $(ha_vip_ip)/"; }
 # systemd-networkd drops every address it did not set when it reconfigures a link (also after a file was only
 # rewritten): on the active node, the shared address. So the WAN resolvers apply at once through systemd-resolved;
@@ -70,13 +78,17 @@ ha_ssh(){ # ha_ssh <remote command>: as the channel user of the other node; stdi
     -o IdentitiesOnly=yes -o LogLevel=ERROR -o ClearAllForwardings=yes \
     "${HA_PEER:?}" "$@"
 }
+# ha_peer_state [seconds]: the state the other node publishes (JSON), fetched over the channel
+# now (default 8 s); nothing when it does not answer
 ha_peer_state(){ timeout "${1:-8}" sh -c '. /usr/local/lib/esetlog/ha.sh; HA_PEER="$1" HA_PORT="$2" ha_ssh state' sh "${HA_PEER:?}" "$(ha_port)" < /dev/null 2>/dev/null; }
 ha_request(){ # ha_request <verb> [payload file]: the other node's daemon's answer (its last line: OK ... or ERROR ...)
   _ha_in="${2:-/dev/null}"
   timeout 75 sh -c '. /usr/local/lib/esetlog/ha.sh; HA_PEER="$1" HA_PORT="$2" ha_ssh "request $3"' sh "${HA_PEER:?}" "$(ha_port)" "$1" < "$_ha_in" 2>&1; }
 # the last state the other node published (written by the daemon after every successful poll)
 ha_peer_age(){ _ha_t=$(stat -c %Y "$ESETLOG_HA_RUN/peer.json" 2>/dev/null) || { echo 999999; return; }; echo $(( $(date +%s) - _ha_t )); }
+# ha_peer_fresh [seconds]: the other node's state was fetched within that time (default 10 s)
 ha_peer_fresh(){ [ "$(ha_peer_age)" -le "${1:-10}" ]; }
+# ha_peer <field>: a field of the other node's last state (peer.json); empty when it has none
 ha_peer(){ jq -r --arg k "$1" '.[$k] // empty' "$ESETLOG_HA_RUN/peer.json" 2>/dev/null; }
 
 # --- what the nodes compare --------------------------------------------------------------------------------
@@ -95,10 +107,15 @@ ha_settings_dump(){ # the shared settings, one per line: <key><TAB><base64 of th
   printf '__TAUGHT\t%s\n' "$(cat /etc/esetlog/tasks-taught 2>/dev/null | base64 -w0)"
   printf '__SSHKEYS\t%s\n' "$(ha_ssh_keys | base64 -w0)"
 }
+# ha_settings_digest: a short digest of the shared settings (ha_settings_dump), equal on
+# both nodes when they are in step
 ha_settings_digest(){ ha_settings_dump | sha256sum | cut -c1-16; }
+# ha_settings_version: when the shared settings last changed here or were taken over
+# (epoch seconds; 0: the installer's)
 ha_settings_version(){ cat "$ESETLOG_HA_VAR/settings.version" 2>/dev/null || echo 0; }
 ha_settings_touch(){ # the shared settings change on this node now (esetlog set-..., by hand): the newer version wins
   { mkdir -p "$ESETLOG_HA_VAR" && date +%s > "$ESETLOG_HA_VAR/settings.version.$$" && mv -f "$ESETLOG_HA_VAR/settings.version.$$" "$ESETLOG_HA_VAR/settings.version"; } 2>/dev/null; }
+# ha_identity_fp: the server certificate's SHA-256 fingerprint, shortened to 32 hex digits
 ha_identity_fp(){ openssl x509 -in /etc/esetlog/tls/server.crt -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d ':' | cut -c1-32; }
 ha_identity_version(){ # when the certificate changed on this node (renewal, import, restore: the time of its file);
   # a certificate taken over from the other node keeps the sender's version (esetlog ha-apply-identity writes it)
@@ -109,11 +126,15 @@ ha_identity_version(){ # when the certificate changed on this node (renewal, imp
     { mkdir -p "$ESETLOG_HA_VAR" && printf '%s %s\n' "$_ha_iv" "$_ha_h" > "$_ha_f.$$" && mv -f "$_ha_f.$$" "$_ha_f"; } 2>/dev/null || true
   fi
   printf '%s\n' "${_ha_iv:-0}"; }
+# ha_identity_placeholder: this node presents a throw-away certificate (node B until
+# the pair's certificate came from node A)
 ha_identity_placeholder(){ [ -f "$ESETLOG_HA_VAR/identity-placeholder" ]; }
 # the receiver owns /var/lib/esetlog-tasks: root reads there with the receiver's rights only, so a link placed there
 # cannot reach root's files
 ha_receiver_cat(){ setpriv --reuid=esetlog --regid=esetlog --clear-groups -- cat -- "$@" 2>/dev/null; }
+# ha_tasks_digest: a short digest of the client task types learned here
 ha_tasks_digest(){ ha_receiver_cat /var/lib/esetlog-tasks/learned | sha256sum | cut -c1-16; }
+# ha_upd: this node's update state, <state> <date> <epoch> [note] (nothing: no update window yet)
 ha_upd(){ cat "$ESETLOG_HA_UPD" 2>/dev/null; }
 ha_upd_set(){ # ha_upd_set <state> [note]
   mkdir -p "$ESETLOG_HA_VAR"; printf '%s %s %s %s\n' "$1" "$(date +%F)" "$(date +%s)" "${2:-}" > "$ESETLOG_HA_UPD.new" && mv -f "$ESETLOG_HA_UPD.new" "$ESETLOG_HA_UPD"; }
@@ -139,6 +160,8 @@ ha_role_line(){ # the role of this node in one line: first on the banner and the
   esac
   printf 'HA ROLE: %s, node %s: %s' "$(ha_role_show "$_ha_sr")" "$_ha_me" "$_ha_x"
 }
+# ha_summary: the pair in one line for the console banner: roles, hold, what differs from the
+# other node (nothing on a single appliance)
 ha_summary(){
   ha_enabled || return 0
   _ha_me=$(printf '%s' "$HA_MODE" | tr 'ab' 'AB'); _ha_ot=$(ha_other | tr 'ab' 'AB')

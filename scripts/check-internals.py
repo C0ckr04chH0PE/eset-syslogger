@@ -3,9 +3,10 @@
 
 Collects the paths under /run/esetlog*, /var/lib/esetlog* and /etc/esetlog/state that the appliance's scripts,
 libraries, units and installer name, written out or built from a directory variable of the same file (VAR=...,
-then "$VAR/name"), and fails for each one docs/INTERNALS.md does not list. A directory counts as listed when a
-listed path lies in it. Temporary names (.new, .tmp, .XXXXXX, a leading dot) count as their file; prefixes of
-generated names (ending in - or .) are left out, and so are the files in a listed directory.
+then "$VAR/name"; a part a script sources is read with the script's variables), and fails for each one
+docs/INTERNALS.md does not list. A directory counts as listed when a listed path lies in it. Temporary names (.new,
+.tmp, .XXXXXX, a leading dot) count as their file; prefixes of generated names (ending in - or .) are left out, and
+so are the files in a listed directory.
   python3 scripts/check-internals.py [repository root]
 """
 import os
@@ -17,6 +18,7 @@ STATE_ROOTS = ('/run/esetlog', '/var/lib/esetlog', '/etc/esetlog/state')
 LITERAL = re.compile(r'(/run/esetlog[A-Za-z0-9._-]*|/var/lib/esetlog[A-Za-z0-9._-]*|/etc/esetlog/state)((?:/[A-Za-z0-9._%-]+)*)')
 ASSIGN = re.compile(r'(?:^|[;\s(])([A-Z_][A-Z0-9_]*)=("[^"]*"|\'[^\']*\'|[^\s;#)]+)')
 USE = re.compile(r'\$\{?([A-Z_][A-Z0-9_]*)\}?/([A-Za-z0-9._%-]+)')
+SOURCE = re.compile(r'(?:^|[;&|]\s*)\.\s+("[^"]+"|[^\s;&|]+)')
 
 
 def sources():
@@ -55,7 +57,7 @@ def main():
     texts = {}
     for f in sources():
         try:
-            texts[f] = open(f, encoding='utf-8', errors='replace').read()
+            texts[os.path.normpath(f)] = open(f, encoding='utf-8', errors='replace').read()
         except OSError:
             continue
     # variables of the libraries, which the scripts source
@@ -68,10 +70,12 @@ def main():
                     if v:
                         lib_env[name] = v
     found = {}
-    for f, t in texts.items():
+
+    def scan(f, env, chain):
+        # a part a script sources (. <file>) is read with the variables the script has set by then: the parts of
+        # esetlog, esetlog-ha and delivery.sh name their state files through their script's directory variables
         rel = os.path.relpath(f, ROOT).replace('\\', '/')
-        env = dict(lib_env)
-        for line in t.splitlines():
+        for line in texts[f].splitlines():
             if line.lstrip().startswith('#') and not rel.endswith(('.service', '.timer', '.conf')):
                 continue
             for name, raw in ASSIGN.findall(line):
@@ -88,6 +92,14 @@ def main():
                     p = norm(d + '/' + leaf)
                     if p:
                         found.setdefault(p, set()).add(rel)
+            for raw in SOURCE.findall(line):
+                v = value(raw, env)
+                part = os.path.normpath(os.path.join(ROOT, 'rootfs', v.lstrip('/'))) if v else None
+                if part in texts and part not in chain:
+                    scan(part, dict(env), chain | {part})
+
+    for f in texts:
+        scan(f, dict(lib_env), {f})
     doc = open(os.path.join(ROOT, 'docs/INTERNALS.md'), encoding='utf-8').read()
     # only paths below the roots list anything (the page names the roots themselves, and /run, in its text)
     listed = {x for x in re.findall(r'`(/[^`<]+?)(?:/<[a-z]+>)?`', doc) if x.startswith(STATE_ROOTS) and x not in STATE_ROOTS}

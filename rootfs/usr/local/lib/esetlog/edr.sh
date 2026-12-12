@@ -13,6 +13,7 @@ EDR_AGENT_LOGDIR=/var/log/eset/RemoteAdministrator/Agent
 EDR_EFS_DIR=/opt/eset/efs
 EDR_STATE=/var/lib/esetlog/edr
 
+# edr_unit_known <unit>: systemd knows the unit (installed, whatever its state)
 edr_unit_known(){ systemctl list-unit-files "$1" >/dev/null 2>&1 && [ -n "$(systemctl list-unit-files --no-legend "$1" 2>/dev/null)" ]; }
 edr_agent_state(){ # none, stopped, running (the newest status written by the agent: edr_agent_seen)
   if [ ! -d "$EDR_AGENT_DIR" ] && ! edr_unit_known eraagent.service; then echo none; return; fi
@@ -38,6 +39,7 @@ edr_mok_pending(){ # the signing key awaits confirmation at the console: the mar
   [ -s "$EDR_STATE/mok-pending" ] || return 1
   if grep -q '^eset_rtp ' /proc/modules 2>/dev/null; then rm -f "$EDR_STATE/mok-pending" 2>/dev/null; return 1; fi
   return 0; }
+# edr_installed: an ESET product (the management agent or the protection) is on this appliance
 edr_installed(){ [ "$(edr_agent_state)" != none ] || [ "$(edr_protect_state)" != none ]; }
 edr_exclusions_state(){ # none, ok, missing, unknown: the event store must not be scanned (an event file holding a
   # script fragment from an alert could be quarantined before the Wazuh agent reads it)

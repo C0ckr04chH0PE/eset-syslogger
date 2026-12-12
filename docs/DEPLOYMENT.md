@@ -113,5 +113,6 @@ this workflow once they run.
 
 An event is 0.5-7 KB. With compression after one day, 7 days of 20 000 events/day use well under 1 GB. The default
 15 GB disk leaves ample room for the OS, the Wazuh agent and the queues. Memory: 1 GB is sufficient (rsyslog and the
-agent use ~150 MB); CPU: 1 vCPU. After a manager outage the backlog is read at up to 250 events per second and
-file (below the agent's send rate, so nothing is dropped): a day of 20 000 events is caught up in a few minutes.
+agent use ~150 MB); CPU: 1 vCPU. After a manager outage the backlog is fed to the agent at up to 250 events per
+second, one dose a second (below the agent's send rate of 1000 a second, so nothing is dropped): a day of 20 000
+events is caught up in a few minutes. Events that keep arriving faster than that wait on disk until the flow drops.

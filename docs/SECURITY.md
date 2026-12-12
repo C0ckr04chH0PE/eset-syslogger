@@ -85,8 +85,9 @@ connections from the allowed addresses are accepted and logged with their real s
   manager must run the same or a newer minor version), enrollment only with
   the manager's authd password (plus optional manager identity verification), no remote commands, no remote
   configuration, no remote upgrade (from Wazuh 4.1; 4.0 has no such setting), active response and the legacy
-  rootcheck disabled; FIM on the appliance
-  configuration, SCA with the CIS Debian 13 policy, daily inventory.
+  rootcheck disabled; FIM on the appliance's configuration and code, in real time where the appliance keeps them
+  (`/etc/esetlog`, `/usr/local/sbin`, `/usr/local/lib/esetlog` with the keys its upgrades and apt trust), SCA with
+  the CIS Debian 13 policy, daily inventory.
 * Storage: event files capped by age (7 to 14 days), by size (`EVENTS_MAX_MB`) and by disk usage; diagnostic
   logs rotated daily with size limits; journald bounded.
 * Delivery at least once: the appliance feeds the events to the agent itself, records what the manager has

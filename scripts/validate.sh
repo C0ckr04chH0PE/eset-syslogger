@@ -10,7 +10,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 in_container(){ [[ -f /.dockerenv ]] || grep -qE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; }
 
 echo "== shell syntax"
-SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
+SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/usr/local/lib/esetlog/*/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh tests/cli/*.sh tests/decide/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
 for f in "${SH_FILES[@]}"; do
   [[ -f "$f" ]] || { fail "not a file: $f (a pattern of the list matched nothing: is the source tree complete?)"; continue; }
   if head -1 "$f" | grep -q bash; then bash -n "$f" && ok "bash $f" || fail "$f"; else dash -n "$f" && ok "sh   $f" || fail "$f"; fi
@@ -137,8 +137,8 @@ for u in $(grep -ohE 'esetlog-[a-z-]+\.(service|timer)' rootfs/usr/local/sbin/es
 done
 
 echo "== HA pair and ESET on the appliance"
-# keepalived and the channel's sshd configuration as esetlog-ha renders them (node b, documentation addresses);
-# keepalived checks that the interfaces exist: a container gets dummy ones
+# keepalived and the channel's sshd configuration as esetlog-ha renders them (its render, in ha/config.sh; node b,
+# documentation addresses); keepalived checks that the interfaces exist: a container gets dummy ones
 mkdir -p "$T/ha"
 if in_container; then
   for i in eth0 eth1; do ip link show "$i" >/dev/null 2>&1 || ip link add "$i" type dummy 2>/dev/null || true; done
@@ -146,7 +146,7 @@ if in_container; then
   [[ -e /usr/local/sbin/esetlog-ha ]] || install -m 0755 -o root -g root rootfs/usr/local/sbin/esetlog-ha /usr/local/sbin/esetlog-ha
 fi
 if HA_MODE=b HA_PEER=198.51.100.11 HA_VIP=192.0.2.12/24 HA_PORT=6515 HA_VRID=65 LAN_ADDR=198.51.100.12/24 ESETLOG_HA_RENDER_DIR="$T/ha" \
-     dash -c '. rootfs/usr/local/lib/esetlog/ha.sh; ESETLOG_HA_ETC=/etc/esetlog/ha; eval "$(sed -n "/^render(){/,/^placeholder(){/p" rootfs/usr/local/sbin/esetlog-ha | sed "\$d")"; die(){ echo "$*"; exit 1; }; ETC=/etc/esetlog/ha; AK=/etc/ssh/esetlog-peer.authorized_keys; render' >"$T/ha/out" 2>&1; then
+     dash -c '. rootfs/usr/local/lib/esetlog/ha.sh; ESETLOG_HA_ETC=/etc/esetlog/ha; . rootfs/usr/local/lib/esetlog/ha/config.sh; die(){ echo "$*"; exit 1; }; ETC=/etc/esetlog/ha; AK=/etc/ssh/esetlog-peer.authorized_keys; render' >"$T/ha/out" 2>&1; then
   grep -q 'nopreempt' "$T/ha/keepalived.conf" && grep -q 'virtual_ipaddress' "$T/ha/keepalived.conf" && grep -q '192.0.2.12/24 dev eth0' "$T/ha/keepalived.conf" && ok "keepalived configuration rendered (standby at start, no preemption, the shared address on eth0)" || fail "keepalived configuration incomplete"
   if command -v keepalived >/dev/null; then keepalived -t -f "$T/ha/keepalived.conf" >"$T/ha/kt" 2>&1 && ok "keepalived -t" || { fail "keepalived -t"; cat "$T/ha/kt"; }; else echo "SKIP keepalived -t (not installed)"; fi
   if command -v sshd >/dev/null || [[ -x /usr/sbin/sshd ]]; then
@@ -174,6 +174,8 @@ if command -v python3 >/dev/null; then python3 scripts/check-rules.py || rc=1; e
 
 echo "== maintainer documentation (docs/INTERNALS.md)"
 if command -v python3 >/dev/null; then python3 scripts/check-internals.py || rc=1; else echo "SKIP state files (python3 not installed)"; fi
+# the shared code says what each function takes and does, each part what sources it
+if command -v python3 >/dev/null; then python3 scripts/check-contracts.py || rc=1; else echo "SKIP function contracts (python3 not installed)"; fi
 
 echo "== pinned versions and keys"
 # the pinned inputs of an ISO build (a value from the environment would win: checked as the file has them)

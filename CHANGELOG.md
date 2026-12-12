@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.1.1 (2026-12-12)
+
+* The code of the appliance's tools is built from parts (docs/INTERNALS.md, "Code layout"). The administration tool
+  (`esetlog`), the pair's tool (`esetlog-ha`) and the delivery library (`delivery.sh`) source POSIX sh files of one
+  subject each from `/usr/local/lib/esetlog/cli/`, `ha/` and `delivery/`; the delivery guard's look runs in stages,
+  and what it decides comes from pure functions (`delivery/decide.sh`), tested in tables. Every function of the
+  shared code says what it takes and what it does, and every part what sources it (`scripts/check-contracts.py`,
+  part of `scripts/validate.sh`). The behaviour stays as in 1.1.0 apart from the fixes below: the moved code is the
+  same function by function, and transcripts of the tools recorded with 1.1.0 must match (`tests/cli`, 62 commands
+  on a single appliance; `tests/ha`, 101 commands on both nodes of a pair). The state files, the privileges, the
+  locks, the update mechanism and what the appliance depends on are unchanged.
+* Fixed: on a node of an HA pair, `esetlog ssh-enable` and `esetlog ssh-keys-only` send the change to the other node at
+  once and say so, as every other shared setting does (since 1.0 they left it to the pair's daemon, which sent it
+  within a minute without a word).
+* Fixed: `esetlog ha status` says "none yet" for the updates of a node that has had no update window (it said
+  nothing).
+* Security: the Wazuh agent's file integrity monitoring watches `/usr/local/lib/esetlog` in real time as well: the
+  libraries and the parts of the tools, and the keys that the upgrades and apt trust (`release-key.pgp`,
+  `wazuh.gpg`). Until now only `/usr/local/sbin` was watched, and this version moved most of the tools' code into
+  the libraries' folder. An upgraded appliance writes the agent's configuration again with it.
+* `esetlog help`: `tail` follows the file the receiver writes (the current UTC hour's), `wazuh-restart` queues a
+  restart whose stop waits up to 45 s for the manager's confirmation (two descriptions left from 1.0).
+* Tests: `tests/cli` and `tests/ha` compare the tools with their golden transcripts, `tests/decide` the guard's
+  decisions with tables, all in CI; `scripts/check-internals.py` reads a part with the variables of the script that
+  sources it.
+* Documentation: docs/DEPLOYMENT.md states the feed's rate (up to 250 events a second, one dose a second); docs/HA.md
+  adds what this release's tests lost while the shared address moved, at twenty events a second (1.2 seconds in a
+  planned switchover, 4.8 seconds when the active node lost its power).
+
 ## 1.1.0 (2026-12-11)
 
 * Delivery independent of the Wazuh agent's version (docs/DESIGN.md, "Why the appliance feeds the agent" and "Agent

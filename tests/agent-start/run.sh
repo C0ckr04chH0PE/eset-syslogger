@@ -33,6 +33,7 @@ reset(){ # a clean appliance without an agent: the hook, its libraries, the conf
   mkdir -p "$LOGD" /var/ossec/etc /var/ossec/logs /var/ossec/var/run /var/lib/esetlog "$RUND" /etc/esetlog /usr/local/lib/esetlog /usr/local/sbin
   install -m 0755 "$SRC/rootfs/usr/local/sbin/esetlog-agent-prestart" /usr/local/sbin/
   for l in nodes.sh outage.sh delivery.sh guard.sh agentconf.sh; do install -m 0644 "$SRC/rootfs/usr/local/lib/esetlog/$l" /usr/local/lib/esetlog/; done
+  for d in "$SRC"/rootfs/usr/local/lib/esetlog/*/; do cp -r "$d" /usr/local/lib/esetlog/; done   # delivery/, ...
   echo 'WAZUH_MANAGER=""' > /etc/esetlog/config
   printf '<ossec_config>\n</ossec_config>\n' > /var/ossec/etc/ossec.conf; : > /var/ossec/logs/ossec.log
 }
