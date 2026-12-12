@@ -286,7 +286,7 @@ none
 <n>.<n>K	/var/log/eset
 [<n>m-- firewall counters[<n>m
 [<n>m-- disk[<n>m
-overlay        <n>G  <n>G  <n>G  <n>% /
+overlay <n>G <n>G <n>G <n>% /
 -- configuration:
 -- agent configuration:
 -- network files:

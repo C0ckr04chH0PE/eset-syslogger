@@ -96,8 +96,10 @@ mkdir -p "$BASE"; cp -a /etc/esetlog /var/ossec/etc /etc/systemd/network "$BASE/
 
 # --- the transcript ----------------------------------------------------------------------------------------------------
 normalize(){ # what differs from run to run: times, dates, durations, fingerprints, certificates, temporary names; the
-  # line of uptime changes its form with the time the machine has run (13 min, 3:05, 2 days), not only its numbers
+  # line of uptime changes its form with the time the machine has run (13 min, 3:05, 2 days), not only its numbers,
+  # and df pads its columns to the widths of the sizes (another disk, other widths): one space between them
   sed -E -e 's/^ ?[0-9]{1,2}:[0-9]{2}:[0-9]{2} up .*load average.*$/<UPTIME>/' \
+    -e '/^(overlay|tmpfs|\/dev\/[^ ]+) +[0-9.,]+[KMGTP]? /s/ +/ /g' \
     -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2})?(\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})?/<TIME>/g' \
     -e 's/[0-9]{4}\/[0-9]{2}\/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}/<TIME>/g' \
     -e 's/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]+ [0-9:]+ [0-9]{4}( GMT)?/<DATE>/g' \
