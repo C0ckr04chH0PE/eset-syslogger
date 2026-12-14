@@ -112,6 +112,7 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100615 | 4 | event feeding held back while the agent sends a backlog |
 | 100616 | 12 | the Wazuh agent on the appliance does not read the event feed; the guard restarts it |
 | 100626 | 5 | a statistics file of the installed agent does not fit: the guard confirms from the system's view (later, nothing lost) |
+| 100627 | 3 | the state the appliance reports every 15 minutes (`data.collector_state.*`: agent, delivery guard, what is not fed and not confirmed yet, event store, HA role; docs/OPERATIONS.md, "The state as JSON"); not an alarm |
 | 100617 | 3 | start or stop of the Wazuh agent on the appliance (parent of 100618-100620) |
 | 100618 | 5 | after the agent's start, the events the manager had not confirmed are fed again |
 | 100619 | 10 | an error at the start or stop of the agent on the appliance |
@@ -514,6 +515,23 @@ event for testing the audit rules is in `tests/audit-sample.json` (send it with 
   rule if you do not want them in the indexer). Watch the appliance's own agent connection on the manager as
   well.
 * Duplicates after failures: section 6 stores each ESET event once in the indexer.
+* A counted check of the whole way, from the appliance's port to your manager (optional, before ESET is connected
+  or after a change on the manager): `tests/load/send.py` of the repository sends numbered test events at a rate of
+  your choice, from a host the appliance allows (`esetlog set-test-sources`), and `tests/load/count.sh` says on the
+  manager which of them arrived. The events are of the type `Test`, as the "Test log" of the ESET PROTECT console
+  (rule 100508, level 3), each with its own number, so none merges with another. For example 1200 events in a
+  minute, with the appliance's certificate verified as ESET verifies it:
+
+  ```
+  python3 send.py <appliance address> CHECK1 --rate 20 --seconds 60 --ca ca.pem --name <name in the certificate>
+  # on the manager, a minute later:
+  sh count.sh CHECK1 1 1200 /var/ossec/logs/alerts/alerts.json
+  ```
+
+  `count.sh` names the numbers that are missing and those that arrived more than once; `esetlog trace-event
+  CHECK1-0000600` on the appliance says where a single one is. Run it with the rate and the event size you expect
+  from ESET (`--size`) to see what your manager takes; [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md), "Sizing",
+  has the figures measured for the appliance.
 
 ## 6. One document per ESET event (optional)
 
@@ -531,7 +549,8 @@ ESET event a document id: the SHA-256 of the event's fields as ESET sent them (`
 that ends in the same rule replaces the first document, whichever node of a pair or of a Wazuh cluster it came
 through, and whether the appliance or ESET sent it again. A copy that ends in another rule (a repeat rule, a
 correlation it completes) is a document of its own. Alerts of other agents, and the appliance's own alerts, pass
-unchanged.
+unchanged. Two events that ESET produced with exactly the same fields, their time included, cannot be told from an
+event sent twice: with the pipeline they are one document, without it two.
 
 ```
 # on a manager node, or anywhere the indexer's REST API answers (curl and python3; on a manager node Wazuh's own

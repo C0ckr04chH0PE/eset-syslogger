@@ -1,0 +1,35 @@
+# A published release built again from its tag (scripts/rebuild-release.sh): the ISO, the package list of its live
+# system and the content of the signed upgrade package must come out bit for bit as the release's signed checksums
+# name them. Started by hand, for the latest release or a tag of your choice: anyone can run it in a fork to check a
+# release for themselves. A release whose pinned Debian image is gone from cloud.debian.org (it keeps dated images
+# for some months) can no longer be built: the run then ends as failed in its build step. No secrets; the token can
+# only read.
+name: rebuild
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'the release to build again (a tag such as v1.2.0, or latest)'
+        default: latest
+      agent:
+        description: 'the Wazuh agent on its ISO (empty: as the release names it)'
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: scripts/rebuild-release.sh
+        env:
+          TAG: ${{ inputs.tag }}
+          AGENT: ${{ inputs.agent }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/rebuild-release.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "${TAG:-latest}" "$RUNNER_TEMP/rebuild"

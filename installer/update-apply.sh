@@ -35,7 +35,7 @@ rm -f /var/lib/esetlog-tasks/taught
 sed -i "s/^OnCalendar=.*/OnCalendar=*-*-* $(printf '%02d' "${UPDATE_HOUR:-4}"):00:00/" /etc/systemd/system/esetlog-update.timer
 systemctl daemon-reload
 systemctl enable --quiet esetlog-precreate.service esetlog-precreate.timer esetlog-cleanup.timer esetlog-update.timer \
-  esetlog-banner.service esetlog-banner.timer esetlog-watchdog.service esetlog-selfcheck.timer esetlog-rotate.timer \
+  esetlog-banner.service esetlog-banner.timer esetlog-watchdog.service esetlog-selfcheck.timer esetlog-state.timer esetlog-rotate.timer \
   esetlog-fwlog.service esetlog-upgrade-verify.timer
 if [ -n "${HA_MODE:-}" ]; then
   systemctl enable --quiet esetlog-peer-sshd.service esetlog-ha.service keepalived.service

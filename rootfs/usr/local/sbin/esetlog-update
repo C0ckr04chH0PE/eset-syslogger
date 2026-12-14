@@ -97,7 +97,15 @@ today=$(date +%F)
 standby_window(){
   # a staged appliance upgrade only in the window the active node starts (esetlog-ha marks its request): the daily
   # timer of this node alone would leave the pair on two versions
-  if [ -f "$ESETLOG_HA_RUN/update-requested" ]; then rm -f "$ESETLOG_HA_RUN/update-requested"
+  if [ -f "$ESETLOG_HA_RUN/update-requested" ]; then
+    rm -f "$ESETLOG_HA_RUN/update-requested"
+    # an upgrade of the pair that stopped half-way: the active node upgrades to the version this node runs already
+    # (esetlog-ha noted it when the package came). It waits for a result newer than its request, by its own clock:
+    # given after ten seconds, so that clocks a few seconds apart do not make it look older
+    if [ -z "$UPG" ] && [ -f "$ESETLOG_HA_RUN/upgrade-runs-here" ]; then
+      rm -f "$ESETLOG_HA_RUN/upgrade-runs-here"; sleep 10; ha_upd_set done-ok "runs the version already"
+      log "HA pair: this node runs the version node $(ha_other | tr 'ab' 'AB') upgrades to: nothing to install here"; exit 0
+    fi
   elif [ -n "$UPG" ]; then log "HA pair: the staged upgrade to $UPG waits for the window the active node starts"; UPG=""; fi
   case "$(ha_upd)" in
     "running $today "*|"rebooting $today "*) log "HA pair: this node's update of today is running"; exit 0 ;;
@@ -138,7 +146,7 @@ upgrade_active(){ # the active node of a pair with a staged upgrade: the standby
     *) ha_upd_set skipped "no result from the other node"; /usr/local/sbin/esetlog-upgrade unstage "no result of node $other"; log "UPDATE STOPPED: no result of node $other's upgrade within an hour; this node does not upgrade"; exit 1 ;;
   esac
   log "HA pair: the upgrade to $UPG restarts this node: handing the shared address to node $other first"
-  if ! /usr/local/sbin/esetlog-ha switchover --reason "update window: node $other runs version $UPG, this node upgrades now" >>"$LOG" 2>&1; then
+  if ! /usr/local/sbin/esetlog-ha switchover --wait 300 --reason "update window: node $other runs version $UPG, this node upgrades now" >>"$LOG" 2>&1; then
     ha_upd_set failed "switchover"; log "UPDATE STOPPED: node $other did not take over the shared address; this node does not upgrade"; exit 1; fi
   ha_upd_set running
   apply_upgrade || { ha_upd_set failed "upgrade"; log "UPDATE STOPPED: the upgrade of this node failed and was undone; node $other runs $UPG"; exit 1; }
@@ -187,7 +195,7 @@ active_window(){
   elif [ -n "$crit" ]; then why="the update restarts the receiver or the machine ($crit)"
   else why="a restart is due since $(cat "$DUE")"; fi
   log "HA pair: $why: handing the shared address to node $other first"
-  if ! /usr/local/sbin/esetlog-ha switchover --reason "update window: node $other is updated, this node updates now" >>"$LOG" 2>&1; then
+  if ! /usr/local/sbin/esetlog-ha switchover --wait 300 --reason "update window: node $other is updated, this node updates now" >>"$LOG" 2>&1; then
     ha_upd_set failed "switchover"; log "UPDATE STOPPED: node $other did not take over the shared address; this node does not update today"; exit 1; fi
   ha_upd_set running
   if [ -n "$pending" ]; then run_update || { ha_upd_set failed "apt"; exit 1; }; fi

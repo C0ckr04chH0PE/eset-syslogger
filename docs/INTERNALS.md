@@ -17,11 +17,12 @@ that this page does not list: a new file needs its row here.
 | `rootfs/usr/local/lib/esetlog/guard.sh` | the delivery guard's setting (`DELIVERY_GUARD`), the views it trusts for each agent process, the agent version notes |
 | `rootfs/usr/local/lib/esetlog/outage.sh` | feeding held back (the flag the tools respect), the size of the event store |
 | `rootfs/usr/local/lib/esetlog/nodes.sh` | the Wazuh nodes: checks, order, the `<server>` blocks |
+| `rootfs/usr/local/lib/esetlog/addr.sh` | lists of addresses and networks as the firewall takes them: an entry inside another one is refused (also used by the installer wizard) |
 | `rootfs/usr/local/lib/esetlog/agentconf.sh` | writes `ossec.conf` (from `rootfs/etc/esetlog/ossec.conf.tpl`) and `local_internal_options.conf` for the agent version installed |
 | `rootfs/usr/local/lib/esetlog/ha.sh`, `sbin/esetlog-ha` | the HA pair: shared settings, roles, the channel to the other node, the update order. `esetlog-ha` keeps its helpers, the daemon's round and the dispatcher; its commands are in its parts in `lib/esetlog/ha/` |
 | `rootfs/usr/local/lib/esetlog/edr.sh`, `sbin/esetlog-edr` | ESET's products on the appliance |
 | `rootfs/etc/rsyslog.conf` | the receiver |
-| `rootfs/usr/local/sbin/esetlog-*` (others) | one job each: `-precreate`, `-cleanup`, `-selfcheck`, `-smoke` (doctor), `-banner`, `-update`, `-upgrade`, `-tasks`, `-firstboot`, `-render`, `-trim`, `-fwlog`, `-rotate-ok` |
+| `rootfs/usr/local/sbin/esetlog-*` (others) | one job each: `-precreate`, `-cleanup`, `-selfcheck`, `-smoke` (doctor), `-banner`, `-update`, `-upgrade`, `-tasks`, `-firstboot`, `-render`, `-trim`, `-fwlog`, `-rotate-ok`, `-state` (the state as JSON: `esetlog status --json` and the report for the manager) |
 
 ### Code layout
 
@@ -31,7 +32,7 @@ sources before it does anything; a part defines functions and, at most, the init
 | Part | Sourced by | What |
 | --- | --- | --- |
 | `cli/common.sh` | `esetlog` | output, input checks, the configuration file (`setcfg`, `stage`, `undo`) |
-| `cli/status.sh`, `certs.sh`, `network.sh`, `receiver.sh`, `updates.sh`, `wazuh.sh`, `ha.sh`, `edr.sh`, `help.sh` | `esetlog` | the commands of one subject each (`cmd_<command>`), with the helpers only they use |
+| `cli/status.sh`, `certs.sh`, `network.sh`, `receiver.sh`, `updates.sh`, `wazuh.sh`, `ha.sh`, `edr.sh`, `diag.sh`, `help.sh` | `esetlog` | the commands of one subject each (`cmd_<command>`), with the helpers only they use |
 | `delivery/agent.sh` | `delivery.sh` | the agent as the guard sees it: statistics files, processes, the connection (`ss`), its state file |
 | `delivery/store.sh` | `delivery.sh` | the event store and the positions in it: what was fed since the last rewind, what the manager confirmed |
 | `delivery/feed.sh` | `delivery.sh` | the feed file, its doses and the reader holding it open |
@@ -71,11 +72,12 @@ Conventions the parts follow (`scripts/check-contracts.py`, part of `scripts/val
 | --- | --- | --- |
 | `rsyslog` | the receiver, as the user `esetlog` | `ExecStartPre` `esetlog-precreate`; not ordered after the agent |
 | `wazuh-agent` | the agent (the package's own `ExecStart`), `TZ=UTC` | after `esetlog-precreate`; hooks `esetlog-agent-prestart` and `-prestop`; `Restart=on-failure` after 10 s |
-| `esetlog-watchdog` | the delivery guard, `--loop` | after `esetlog-precreate`, always restarted; `WatchdogSec=120` (a look that hangs restarts it) |
-| `esetlog-precreate` (+ timer) | the event store and its rights, empty hourly files for this and the next hour | at boot before the agent and the receiver, hourly at :45 |
+| `esetlog-watchdog` | the delivery guard, `--loop` | after `esetlog-precreate` and before the agent, so a shutdown stops it after the agent (whose stop waits for the confirmation the guard records); always restarted; `WatchdogSec=120` (a look that hangs restarts it) |
+| `esetlog-precreate` (+ timer) | the event store and its rights, empty hourly files for this and the next hour, the appliance's own log files (the agent opens a file that appears while it runs at its end, so they are there before it starts) | at boot before the agent and the receiver, hourly at :45 |
 | `esetlog-cleanup` (+ timer) | retention of the event files | every 15 minutes |
 | `esetlog-rotate` (+ timer) | rotation of the logs the agent reads | hourly, `ExecCondition` `esetlog-rotate-ok` |
 | `esetlog-selfcheck` (+ timer) | warnings to `selfcheck.log`, repairs | 5 minutes after boot, then every 10 minutes |
+| `esetlog-state` (+ timer) | the state as one JSON line to `/var/log/esetlog/state.log`, which the agent reads (rule 100627); nothing with `STATE_REPORT=no` | 4 minutes after boot, then every 15 minutes |
 | `esetlog-banner` (+ timer) | the console's login screen and the SSH message | at boot, every minute |
 | `esetlog-update` (+ timer) | the update window | daily at `UPDATE_HOUR` |
 | `esetlog-upgrade-verify` (+ timer) | after an upgrade: keeps it, or rolls it back | every minute while an upgrade waits for its check |
@@ -152,6 +154,7 @@ kept.
 | File | Written by | Read by | Meaning |
 | --- | --- | --- | --- |
 | `/run/esetlog/selfcheck/<key>` | selfcheck | selfcheck | when a warning was last written (one file per condition) |
+| `/run/esetlog/ha-versions-since` | selfcheck | selfcheck | since when the nodes of a pair run two versions (the warning comes after a quarter of an hour) |
 | `/var/lib/esetlog/heartbeat-seen`, `/var/lib/esetlog/events-seen` | selfcheck | selfcheck | ESET has sent a heartbeat, an event, at least once |
 | `/run/esetlog/motd` | banner | the SSH login message | the status for SSH logins |
 | `/run/esetlog-banner.redraw`, `/run/esetlog-banner.key`, `/run/esetlog-banner.shown` | banner | banner | when and what the console's login screen last showed |
@@ -161,6 +164,7 @@ kept.
 | `/var/lib/esetlog/upgrade/rollback` | upgrade | upgrade | the files of the version before, for a rollback |
 | `/var/lib/esetlog/upgrade/verify`, `/var/lib/esetlog/upgrade/check`, `/var/lib/esetlog/upgrade/restore-failed` | upgrade | upgrade-verify, status | the upgrade waits for its check; the check; a rollback that failed |
 | `/var/lib/esetlog/upgrade/work` | upgrade | upgrade | the unpacked package |
+| `/var/lib/esetlog/support` | `esetlog support-bundle` | the administrator (scp) | the last support bundle (0640, group of the administrator; the directory 0711 root): one at a time |
 | `/etc/esetlog/state/firstboot.done`, `/etc/esetlog/state/firstboot.failed` | firstboot | firstboot, status, banner, doctor | the first boot finished, or failed (with the time) |
 | `/etc/esetlog/state/trim-pending` | firstboot | trim | packages left to remove after the installation |
 | `/var/lib/esetlog/edr/mok-pending` | edr, firstboot | edr, selfcheck | ESET's kernel module waits for its signing key to be confirmed (holds the one-time password) |
@@ -190,6 +194,8 @@ kept.
 | `/run/esetlog/ha/agent-down-since` | the agent has had no manager since |
 | `/run/esetlog/ha/takeover-planned`, `/run/esetlog/ha/switchover-out` | a planned switchover in progress |
 | `/run/esetlog/ha/update-requested`, `/run/esetlog/ha/settings.applied` | the other node asked for the update window; settings it sent were applied |
+| `/run/esetlog/ha/update-ready` | the rounds in a row in which this node was found healthy after its update restart (it reports after fifteen) |
+| `/run/esetlog/ha/upgrade-runs-here` | the other node sent a package of the version this node runs already: its next update window is answered at once |
 | `/run/esetlog/ha/pair-status`, `/run/esetlog/ha/pair-www` | the pairing's progress |
 | `/run/esetlog-peer-sshd.pid` | the channel's sshd |
 
@@ -230,4 +236,6 @@ A replaced connection, a failure (above) or a manager that does not answer drops
 | `tests/receiver/run.sh` | CI (`checks`) | rsyslogd with the appliance's configuration: what lands in the event files |
 | `tests/rules/run.sh` | CI (`rules`, several manager versions) | the Wazuh rules on a real manager: rule and level of prepared events |
 | `tests/agent-contract/run.sh` | CI (`agent-contract`, every tested agent version, and weekly the newest) | the appliance's delivery through real agents: every event arrives through a crash, a restart outside the service, a frozen manager, a backlog, dropped messages and another agent version installed |
+| `tests/vm/run.sh` | CI (`vm`, weekly and on request), before a release | the appliance installed from a test build's ISO (`tests/vm/build.sh`: a key made for the run) on virtual machines, QEMU with KVM in a container, with a real manager: `single` (unattended installation on UEFI with Secure Boot or on BIOS, health check, every event of a stream counted at the manager, `trace-event`, the state as JSON and at the manager, a support bundle without the run's passwords, a port scan from an allowed and a foreign source, restart, power cut and a manager cut off under a stream, upgrade packages that must be refused, upgrade and rollback under a stream), `pair` (pairing, a setting carried over, the active node's power cut and the pair's upgrade under a stream), `store` (a full event store while the manager is away), `from-release` and `pair-from-release` (an appliance and a pair installed from the last published ISO, upgraded to the tree); `load` and `outage` measure and are not part of CI |
+| `tests/load/send.py`, `count.sh` | anywhere | numbered test events at a chosen rate and size, and which of them a file holds (the manager's alerts or archive, the event files): used by `tests/vm`, and by hand against an appliance and a manager of your own (wazuh/README.md, section 5) |
 | `tests/vm-smoke.sh`, `esetlog doctor` | an installed appliance | the whole appliance |

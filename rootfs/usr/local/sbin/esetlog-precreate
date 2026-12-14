@@ -38,8 +38,9 @@ if getent passwd esetlog >/dev/null; then
     [ -f "$META/$f" ] && [ ! -L "$META/$f" ] && [ "$(stat -c %U "$META/$f")" != esetlog ] && chown -h esetlog:esetlog "$META/$f"
   done
 fi
-# root services append to these; the agent reads them
-for f in update.log selfcheck.log trim.log; do mk "$META/$f" root adm 0640; done
+# root services append to these; the agent reads them (a file that appears while the agent runs is opened at its
+# end, and its first lines would never arrive: state.log is here before the first state report is written)
+for f in update.log selfcheck.log trim.log state.log; do mk "$META/$f" root adm 0640; done
 # the two local logs may pre-exist from the image (owned by root); /var/log belongs to root, so a regular file there
 # can be handed to the receiver safely
 for f in /var/log/syslog /var/log/auth.log; do

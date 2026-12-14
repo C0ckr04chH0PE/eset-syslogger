@@ -20,10 +20,10 @@ ESETLOG_HA_UPD="$ESETLOG_HA_VAR/update.state"
 # settings that are the same on both nodes: sent to the other node after every change (esetlog set-..., ssh-...)
 # and kept in step by version (the node that changed last wins); the administrator's SSH keys go along (__SSHKEYS).
 # Per node: addresses, host name, administrator account, LAN gateway, Wazuh agent name.
-ESETLOG_HA_SHARED="FQDN CERT_IP_SAN CERT_DAYS ESET_REGION ESET_SYSLOG_SOURCES ECOS_REGION ECOS_SOURCES TEST_SOURCES ESET_TENANT_ID WAZUH_MANAGER WAZUH_AGENT_GROUP RETENTION_DAYS EVENTS_MAX_MB DISK_HIGHWATER APT_MIRRORS UPDATE_HOUR AUTO_REBOOT HA_VIP HA_PREFER EDR_RECOMMEND TIMEZONE DNS_SERVERS NTP_SERVERS SSH_ALLOWED_FROM SSH_PASSWORD_LOGIN DELIVERY_GUARD"
+ESETLOG_HA_SHARED="FQDN CERT_IP_SAN CERT_DAYS ESET_REGION ESET_SYSLOG_SOURCES ECOS_REGION ECOS_SOURCES TEST_SOURCES ESET_TENANT_ID WAZUH_MANAGER WAZUH_AGENT_GROUP RETENTION_DAYS EVENTS_MAX_MB DISK_HIGHWATER APT_MIRRORS UPDATE_HOUR AUTO_REBOOT HA_VIP HA_PREFER EDR_RECOMMEND TIMEZONE DNS_SERVERS NTP_SERVERS SSH_ALLOWED_FROM SSH_PASSWORD_LOGIN DELIVERY_GUARD STATE_REPORT"
 # shared settings added in a later version: sent and compared only once set, so a node of an earlier version, which
 # knows nothing of them, does not count as having other settings
-ESETLOG_HA_SHARED_LATER="DELIVERY_GUARD"
+ESETLOG_HA_SHARED_LATER="DELIVERY_GUARD STATE_REPORT"
 # packages whose update restarts the receiver or needs a restart of the machine: the active node hands over first
 ESETLOG_HA_CRITICAL="${ESETLOG_HA_CRITICAL:-^(linux-image-|libc6|libssl|openssl|rsyslog|nftables|systemd|udev|wazuh-agent|keepalived|openssh-server)}"
 

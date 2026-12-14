@@ -17,11 +17,15 @@ lists the same commands:
 | `esetlog nonjson [n]` / `rejected [n]` | messages that were not a complete JSON event (shortened by ESET, CEF, LEEF, other text; they are forwarded all the same) / messages rejected by the tenant filter |
 | `esetlog fw` / `fw-reload` / `fw-log [n]` | active firewall ruleset / re-render from the configuration and reload / recent drops |
 | `esetlog wazuh-log [n]` / `wazuh-restart` | agent log / queue an agent restart (its stop waits up to 45 seconds for the manager's confirmation of what was fed) |
+| `esetlog status --json` | the state of the appliance as one JSON object, for scripts and monitoring ("The state as JSON" below) |
+| `esetlog trace-event "<text>"` | where the events holding this text are on their way: written by the receiver, fed to the agent, confirmed by the manager ("Where an event is" below) |
+| `esetlog support-bundle` | an archive for whoever helps with the appliance: what the tools show, the end of the logs, positions and flags; no events, keys or passwords ("Support bundle" below) |
 | `esetlog retention-now` / `update-now` | run the retention job verbosely / run the OS update window now |
 | `esetlog upgrade <file>` / `upgrade status` / `upgrade rollback` | install a signed upgrade package of the appliance / show the versions / go back to the version before the last upgrade ("Upgrading the appliance") |
 | `esetlog agent-upgrade <version>` | install any Wazuh 4 agent version from packages.wazuh.com (4.14.11 or 4.14.11-1) and pin it again, also an older one for an older manager (an agent of a newer minor version than its manager is refused there); the agent's configuration is written for that version; the repository is opened in the firewall for this run only and apt verifies it with the key shipped in the appliance |
+| `esetlog set-state-report on\|off` | the state report for the Wazuh manager, every 15 minutes (rule 100627; on by default; "The state as JSON" below) |
 | `esetlog set-delivery-guard auto\|off` | the delivery guard ("Delivery guard" below): `auto` (default) holds the events back while the manager does not answer and feeds again after a failure, `off` only feeds them to the agent |
-| `esetlog set-region [code\|none]` / `set-sources "ip ..."` / `set-test-sources "ip ..."` | ESET PROTECT source allow-list from the region table (`eu`, `de`, `us`, `ca`, `jp`; without a code the regions are listed; `none` when only ESET Cloud Office Security sends) or a custom list / extra test sources (`""` = none); firewall and receiver reloaded |
+| `esetlog set-region [code\|none]` / `set-sources "ip ..."` / `set-test-sources "ip ..."` | ESET PROTECT source allow-list from the region table (`eu`, `de`, `us`, `ca`, `jp`; without a code the regions are listed; `none` when only ESET Cloud Office Security sends) or a custom list / extra test sources (`""` = none); firewall and receiver reloaded. The sources of ESET PROTECT, of ESET Cloud Office Security and of the tests are one list in the firewall: an entry that lies inside another one (an address of a network also listed) is refused, and nothing is changed |
 | `esetlog set-ecos-region [code\|none]` | ESET Cloud Office Security source address by data center (`ca`, `de`, `eu`, `us`; without a code they are listed; `none` when it is not used); one of the two services at least stays configured |
 | `esetlog task-types` | what the appliance knows of ESET client tasks: types set by hand, types learned from the console's audit entries that created the tasks, runs written without a type ("Client tasks" below) |
 | `esetlog set-task-type "<name>" "<type>"` / `del-task-type "<name>"` | the type of a task's runs set by hand, for a task created before the appliance was installed (without arguments: the list of types) / remove it |
@@ -38,7 +42,7 @@ lists the same commands:
 | `esetlog ha sync` / `ha pair` / `ha enable a\|b <peer> <vip/prefix>` | send this node's shared settings and certificate to the other node / pair again (asks the pairing password) / make an appliance that runs alone a node of a pair |
 | `esetlog ha prefer a\|b\|none` | the preferred active node of an HA pair: it takes the role back after the daily update of both nodes |
 | `esetlog edr-status` / `edr-install [<link\|file>]` / `edr-remove` / `edr-recommend on\|off` | ESET's products on the appliance ([EDR.md](EDR.md)): state / install from the download link of an ESET PROTECT installer or from a file / remove / recommend them while missing, or not |
-| `esetlog ssh-enable ["<pubkey>"] [from]` | enable administrative SSH from the LAN (without a key: the account password until a key is added with `ssh-copy-id`; default source: the LAN subnet); firewall and LAN routes updated |
+| `esetlog ssh-enable ["<pubkey>"] [from]` | enable administrative SSH from the LAN (without a key: the account password until a key is added with `ssh-copy-id`; default source: the LAN subnet; in a list of sources no entry may lie inside another one); firewall and LAN routes updated |
 | `esetlog ssh-keys-only` / `ssh-disable` | keys only from now on (refused while no key is installed) / SSH off: server disabled and masked, the administrator's key removed |
 | `esetlog seed-apply` | take the identity (`FQDN`, `CERT_IP_SAN`, `CERT_DAYS`) and the TLS material from an attached seed ISO (build-host workflow); every other setting stays |
 | `esetlog cert-renew [days]` | new server certificate from the encrypted root CA on the appliance (asks the passphrase; whole days, default `CERT_DAYS`); restarts rsyslog and checks a local TLS handshake |
@@ -66,6 +70,8 @@ while nobody is logged in or logging in on tty1.
 | `/var/log/esetlog/eset-nonjson.log` | a local copy, as received, of the messages that were not a complete JSON event |
 | `/var/log/esetlog/eset-rejected.log` | messages from other ESET tenants rejected by the tenant filter |
 | `/var/log/esetlog/selfcheck.log` | warnings of the periodic self-check |
+| `/var/log/esetlog/state.log` | the state of the appliance every 15 minutes, one JSON object a line (read by the agent, rule 100627) |
+| `/var/lib/esetlog/support/` | the last support bundle (`esetlog support-bundle`) |
 | `/var/log/esetlog/rsyslogd.log` | rsyslog's own messages (TLS handshake or framing errors) |
 | `/var/log/esetlog/firewall.log` | dropped packets (`nft-drop-in`, `nft-drop-out`), copied from the kernel log by `esetlog-fwlog` |
 | `/var/log/esetlog/kernel.log` | the other kernel messages, copied by the same service |
@@ -81,9 +87,10 @@ while nobody is logged in or logging in on tty1.
 The Wazuh agent reads the appliance's own logs itself, from their beginning: `syslog` (every service of the
 system, the appliance's own tools among them), `auth.log` (logins, sudo), `kernel.log`, `firewall.log`, `dpkg.log`
 (package changes), the agent's own `ossec.log`, `eset-rejected.log`, `rsyslogd.log`, `selfcheck.log`, `update.log`,
-`firstboot.log` and `trim.log`. The manager therefore also sees logins, service failures, firewall drops, updates,
-retention warnings, rejected tenants, self-check warnings and what the delivery guard decided (rules 100590-100626,
-besides the manager's stock rules for system logs). They are delivered as on any host with the agent: what the agent
+`firstboot.log`, `trim.log` and `state.log` (the state report). The manager therefore also sees logins, service
+failures, firewall drops, updates, retention warnings, rejected tenants, self-check warnings, what the delivery
+guard decided and the state of the appliance every 15 minutes (rules 100590-100627, besides the manager's stock
+rules for system logs). They are delivered as on any host with the agent: what the agent
 holds in memory when a connection breaks or a process ends is lost ("Delivery to the manager" below).
 
 Logs rotate daily, and within the hour once they exceed 20 MB (50 MB for `syslog` and `auth.log`); 7 rotations
@@ -145,7 +152,7 @@ store such copies only once in the Wazuh indexer, see [wazuh/README.md](../wazuh
 | a backlog after an outage | fed in doses, held back while the agent's send buffer fills up | nothing |
 | `esetlog wazuh-restart`, an upgrade of the agent, a restart or shutdown of the appliance | the stop waits up to 45 seconds for the manager's confirmation of what was fed; the next start feeds from there | the events fed in the last seconds before the stop, if any |
 | a process of the agent ends or is restarted without the service (a crash, the agent's own control script), the agent reports a message it dropped, its reader passes over lines | the guard feeds again from the confirmed positions; the agent keeps running | the events of the last 10 to 25 seconds |
-| power loss or crash of the appliance | the next start feeds again from the confirmed positions | the events of the last 10 to 25 seconds before it |
+| power loss or crash of the appliance | the next start feeds again from the confirmed positions; what the receiver had read and not yet written to its files is lost (nothing or a few events at the usual rates, see "Sizing" in [DEPLOYMENT.md](DEPLOYMENT.md)) | the events of the last 10 to 25 seconds before it |
 
 The manager counts as not answering when neither the agent's state file nor its connection shows an answer: no
 connection, a keepalive that stayed without an answer for more than 5 seconds, or the last answer older than 25
@@ -153,12 +160,13 @@ seconds (keepalives go every 2 seconds). `esetlog status`, `esetlog doctor` and 
 paused. When the manager has answered again for 8 seconds and the agent has sent what it had buffered, feeding goes
 on, or the guard feeds again from the confirmed positions over a new connection.
 
-A backlog is fed at up to about 250 events per second (a dose of 250 each time the agent has read the last one, the
-guard looks every second), within the agent's send rate of 1000 events per second. Size the retention for the
-longest outage you want to bridge (`RETENTION_DAYS` and `EVENTS_MAX_MB`). The self-check warns when the agent is
-connected and nothing has been confirmed for 30 minutes, when nothing has been fed for 10 minutes although events
-wait, and when the agent has not opened the feed file for 10 minutes; the guard itself restarts the agent when it
-does not take up the feed within a minute (rule 100616).
+A backlog is fed in doses of at most 250 events, the next each time the agent has read the last one (the guard looks
+every second): about 220 events a second when measured ([DEPLOYMENT.md](DEPLOYMENT.md), "Sizing"), within the
+agent's send rate of 1000 events per second. Size the retention for the longest outage you want to bridge
+(`RETENTION_DAYS` and `EVENTS_MAX_MB`). The self-check warns when the agent is connected and nothing has been
+confirmed for 30 minutes, when nothing has been fed for 10 minutes although events wait, and when the agent has not
+opened the feed file for 10 minutes; the guard itself restarts the agent when it does not take up the feed within a
+minute (rule 100616).
 
 `journalctl -t esetlog-watchdog -t esetlog-agent` shows what the guard and the hooks of the agent's unit decided
 and why; the same lines reach the manager (rules 100611-100626).
@@ -245,7 +253,8 @@ firewall is loaded, the services run. If it is not healthy 10 minutes after the 
 back and restarts again (rule 100683, level 12). On an HA pair the other node receives the package over the channel
 and checks the signature itself; the standby node upgrades first, and only when it runs the new version and is
 healthy does the active node hand the shared address over and upgrade. If the standby node fails, the active node
-keeps its version and the package is dropped.
+keeps its version and the package is dropped. A pair that ends on two versions (`esetlog ha status` shows both) is
+finished by running the upgrade again on the node with the older version ([HA.md](HA.md), "Updates").
 
 Kept: `/etc/esetlog/config`, certificates and keys, the event files, the Wazuh agent's key and read positions, the
 pair's state. Written again from the configuration: the firewall, the agent configuration, the pair's files.
@@ -279,6 +288,94 @@ the change goes to the other node too. Network addressing has no command either:
 systemd-networkd files in `/etc/systemd/network/` (and
 `/etc/chrony/chrony.conf` for NTP) together with the same values in `/etc/esetlog/config`, then run
 `esetlog fw-reload` and reboot.
+
+## The state as JSON
+
+`esetlog status --json` prints the state of the appliance as one JSON object, for scripts and for monitoring that
+reaches the appliance over the administrative SSH. Every 15 minutes the appliance also writes the same object to
+`/var/log/esetlog/state.log`, which the Wazuh agent reads: on the manager each report is an alert of rule 100627
+(level 3, no mail), with the values as `data.collector_state.*`. The backlog and the confirmations can so be
+followed over time on the manager, without any access to the appliance. `esetlog set-state-report off` ends the
+reports (on a pair on both nodes); the command keeps working.
+
+The object is `{"collector_event":"state","collector_state":{...}}`. Every key is always there; a number that is
+not known is -1.
+
+| Key | Value |
+|---|---|
+| `time`, `version`, `uptime_s` | when the state was taken (UTC), the appliance's version, seconds since the start |
+| `agent_version`, `agent_service`, `agent_status`, `agent_node` | the Wazuh agent: its version, its service (`active`, ...), what its state file says (`connected`, ...), the node it is connected to |
+| `agent_reads_feed` | `yes` when the agent's reader holds the feed file open |
+| `guard`, `feeding`, `held_reason`, `held_since` | the delivery guard `on` or `off`; feeding `on` or `held`, then why (`outage`: the manager does not answer; `buffer`: the agent sends a backlog) and since when |
+| `unfed_bytes`, `unfed_files` | what the receiver wrote and the guard has not fed to the agent yet |
+| `unconfirmed_bytes`, `unconfirmed_files` | what the manager has not confirmed yet (fed again after a failure) |
+| `confirmed_time`, `confirmed_age_s` | the last confirmation and its age |
+| `receiver_listens`, `heartbeat_time`, `heartbeat_age_s` | the receiver's port 6514; the last heartbeat of ESET and its age |
+| `events_last_hour` | the lines the receiver wrote in the last full hour |
+| `store_mb`, `store_cap_mb`, `store_files`, `store_oldest`, `disk_pct` | the event store: its size and cap, its files, the hour of the oldest one; use of the disk |
+| `ha_mode`, `ha_role`, `ha_role_since`, `ha_hold`, `ha_paired` | `single`, or node `a` or `b` of a pair with its role (`MASTER`, `BACKUP`, `FAULT`, ...), since when, held as standby, paired |
+| `ha_peer_role`, `ha_peer_age_s`, `ha_settings`, `ha_certificate` | the other node: its role when it last answered and how long ago; shared settings and certificate `same` or `differ` |
+| `warnings`, `warning_keys` | what the self-check has found and not seen gone yet: how many, and their short names |
+| `restart_due`, `upgrade_staged` | a restart the update window still owes; the version of an upgrade package that waits |
+
+On the manager the values arrive as text, as every decoded field does in Wazuh: searches and tables work at once,
+a chart of a number needs that field mapped as a number in the index template of the alerts.
+
+## Where an event is
+
+`esetlog trace-event "<text>"` looks for the text (a file name, a hash, a user, the uuid of a detection) in the
+event files of the retention and says for each event that holds it where it is on its way: `written by the
+receiver, not fed to the agent yet`, `fed to the agent, not confirmed yet` or `confirmed by the manager`, with its
+hourly file, its position there and its `collector_id` (the value to search for on the manager). At most 20 events
+are shown. An event that is not found is not in the event files: it is older than the retention, or it never
+reached the receiver (`eset-rejected.log` tells of the tenant filter, `esetlog fw` shows the firewall counters).
+
+## Support bundle
+
+`esetlog support-bundle` writes an archive for whoever helps with the appliance to `/var/lib/esetlog/support/`
+(readable by the administrator's account; fetch it with `scp` over the administrative SSH). The next bundle
+replaces it.
+
+* In it: the output of `esetlog status`, `doctor`, `upgrade status`, `show-config` (without its secrets) and, on a
+  pair, `ha status`; the state as JSON; the end of the logs of the appliance's tools and of the Wazuh agent and of
+  the receiver's counters (how many messages came in, how many waited in its queue); the agent's configuration; the
+  firewall ruleset with its counters; interfaces and routes; units and timers; the list of the event files (names
+  and sizes); the positions and flags of the delivery and of the pair; package versions and the checksums of the
+  appliance's own files.
+* Not in it: the events and the receiver's records of single messages (`eset-audit.log`, `eset-nonjson.log`), the
+  keys of the certificates and of the CA, the keys of an HA pair and the requests between its nodes, the
+  enrollment password and the agent's key, SSH keys. Whatever a tool printed, the values of the appliance's
+  secrets are removed from what was collected.
+* It names addresses, host names, the agent's name and ESET tenants: read it before you pass it on.
+
+## Restoring an appliance
+
+The appliance holds nothing that needs a backup of its own: the events are in the Wazuh indexer, and an appliance
+whose disk is lost is installed again. Keep, outside the appliance:
+
+* the answers of the installation (the answers file, which holds passwords, or the values `esetlog show-config`
+  prints) and what was changed later with `esetlog set-...`;
+* the passphrase of the root CA; for an HA pair also the export of node A's CA key (`esetlog cert-export-ca`).
+
+A single appliance: install it again from the ISO with the same answers, then
+
+1. on the Wazuh manager remove the agent of the lost appliance, or give the new one another agent name (the manager
+   refuses a second agent of the same name; `esetlog doctor` names that case);
+2. paste the new root CA into the ESET consoles again (`esetlog show-ca` for ESET PROTECT, `esetlog show-chain`
+   for ESET Cloud Office Security; [ESET.md](ESET.md)). The wizard makes a new root CA, and the CA key exported
+   from the lost appliance cannot be imported: an appliance takes only the key of the root CA it presents;
+3. set again what was changed after the first installation, the task types set by hand included (`esetlog
+   task-types`; the learned ones are learned again), and the agent version if the manager is older than the agent
+   on the ISO (`esetlog agent-upgrade`).
+
+What the lost appliance had received and the manager had not confirmed is lost with its disk: seconds of events
+while the manager answered, everything since the manager had stopped answering otherwise. What ESET could not
+deliver in the meantime depends on ESET ([HA.md](HA.md), "Roles": it delivered the events of breaks of up to 22
+minutes in the tests; longer breaks are not known).
+
+A node of an HA pair: [HA.md](HA.md), "Replacing a node". The node that kept running gives the reinstalled one the
+certificate of the pair and the shared settings, so the ESET consoles need nothing new. Both nodes lost at once:
+as two new nodes, with a new root CA for the consoles.
 
 ## Troubleshooting
 

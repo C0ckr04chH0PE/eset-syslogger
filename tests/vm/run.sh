@@ -1,0 +1,820 @@
+#!/usr/bin/env bash
+# tests/vm/run.sh - the appliance on virtual machines: installed from its installer ISO, then put through what it
+# must stand. The machines run with QEMU and KVM in a container (tests/vm/inside.sh), a Wazuh manager with the
+# appliance's rules in another one; the events of every stream are counted in the manager's archive.
+#   tests/vm/run.sh <scenario> <directory>     <directory>: a test build made by tests/vm/build.sh
+# The directory holds installer.iso and the file versions (this version, a later one), and what a scenario needs
+# of: update-next.pgp (the later version), update-this.pgp (this version), update-other.pgp and update-broken.pgp
+# (packages an appliance must refuse), test-key.pgp. The steps that need a missing file are left out, so a
+# directory with the signed files of a release (its ISO as installer.iso, its package as update-this.pgp, no test
+# key) tries the release itself: single installs it, from-release upgrades the release before it with its package.
+# Scenarios:
+#   single        one appliance: unattended installation, the first start, the health check, a stream with every
+#                 event counted at the manager, where an event is (trace-event), the state as JSON and at the
+#                 manager, a support bundle without this run's passwords, a port scan from an allowed and from a
+#                 foreign source, a restart and a power cut under a stream, the manager cut off under a stream,
+#                 upgrade packages with a foreign signature and with a changed byte refused, an upgrade and a
+#                 rollback under a stream, the power button
+#   pair          two appliances as an HA pair: pairing at the first start of node b, a stream to the shared
+#                 address, a power cut of the active node under a stream, a setting carried to the other node, an
+#                 upgrade of the pair under a stream
+#   store         one appliance with a small event store and the manager cut off: the store stays within its limit
+#                 and the appliance keeps receiving; what is left arrives when the manager is back
+#   from-release  one appliance installed from the ISO of a published release (PREVIOUS=<that ISO>), given the test
+#                 key, then upgraded to this tree under a stream
+#   pair-from-release   the same for an HA pair: both nodes from the published ISO, then the upgrade of the pair
+#                 (the standby node first, so for a while the nodes run different versions); then an upgrade to the
+#                 later version that stops half-way (the window of the active node is ended) and is finished by
+#                 running it again
+#   load          measurements, not a test of the checks above: one appliance (CPUS, MEM) under the streams of LOAD,
+#                 "<events a second>:<seconds>[:<bytes an event>]" each, one after the other (default: 10, 100 and
+#                 250 a second for half an hour each and 500 and 1000 a second for five minutes, events of 500
+#                 bytes; 100 a second of 7000 bytes for ten minutes), then BACKLOG events of 500 bytes (default
+#                 1000000) sent as fast as the receiver takes them while the manager is away. For each: what the
+#                 receiver took a second, how long after the stream all of it was in the event files and how long
+#                 until the manager had confirmed it, the most that waited to be fed, the processor's share, the
+#                 memory left, the counters of the receiver's queue (the lines go to load.txt in the run's logs
+#                 as well)
+#   outage        the manager away for OUTAGE_MINUTES (default 1440, a day) under OUTAGE_RATE events a second
+#                 (default 5): the events wait, the appliance stays healthy apart from the missing manager, and
+#                 everything arrives when it is back. Started with KEEP=1, a run whose script ended early (a
+#                 closed terminal) is taken up again with RESUME=<its number>: the machine, the sender and the
+#                 manager go on in their containers meanwhile
+# Under a break (restart, power cut) the sender loses what it had handed to its system for a connection that then
+# ended: such events never reached the receiver, and ESET sends again what it could not deliver. The tests therefore
+# ask: everything sent before the break is in the event files, everything the receiver wrote reached the manager,
+# and what arrived twice stays within what the guard feeds again (docs/OPERATIONS.md, "Delivery to the manager").
+# A power cut here ends the machine's process: what the appliance had not yet written is gone, as with real power;
+# what it had written without syncing survives on this host, so the test shows the recovery, not the sync itself.
+#   VARIANT         the machine variant (tests/vm/inside.sh; default pve-uefi-sb: UEFI with Secure Boot)
+#   MANAGER_IMAGE   the manager's image (default wazuh/wazuh-manager:4.14.11)
+#   OUT             where the logs of the run go (default: a new directory under ${TMPDIR:-/tmp})
+#   KEEP=1          keep the containers for a look
+# Exit status: 0 passed, 1 failed, 2 could not run, 77 no KVM for containers on this host (nothing was tested).
+# Needs Docker with /dev/kvm and the internet (the appliances install their packages from the Debian mirrors).
+set -uo pipefail
+SCEN=${1:-}; B=${2:-}
+case "$SCEN" in single|pair|store|from-release|pair-from-release|load|outage) ;; *) awk 'NR == 1 {next} !/^#/ {exit} {sub(/^# ?/, ""); print}' "$0"; exit 2 ;; esac
+[ -d "$B" ] || { echo "no such directory: $B (tests/vm/build.sh makes one)"; exit 2; }
+B=$(cd "$B" && pwd); cd "$(dirname "$0")/../.." || exit 2
+SRC=$(pwd)
+command -v docker >/dev/null || { echo "needs docker"; exit 2; }
+case "$(uname -s)" in MINGW*|MSYS*) export MSYS_NO_PATHCONV=1 ;; esac
+dv(){ if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }   # a path Docker takes
+VARIANT=${VARIANT:-pve-uefi-sb}
+MANAGER_IMAGE=${MANAGER_IMAGE:-wazuh/wazuh-manager:4.14.11}
+ISO=$B/installer.iso
+case "$SCEN" in *from-release) ISO=${PREVIOUS:-}; [ -f "$ISO" ] || { echo "$SCEN: PREVIOUS=<installer ISO of the published release>"; exit 2; } ;; esac
+[ -f "$ISO" ] || { echo "no $ISO (tests/vm/build.sh makes it)"; exit 2; }
+{ read -r V; read -r NEXT; } < "$B/versions" || { echo "no $B/versions (tests/vm/build.sh writes it)"; exit 2; }
+RUN=${RESUME:-$(date -u +%H%M%S)}; R="V$RUN"
+[ -z "${RESUME:-}" ] || KEEP=1               # the containers of a run that is taken up again are never removed here
+NET=esetlog-vm-$RUN; M=esetlog-vm-manager-$RUN; C=esetlog-vm-$RUN
+IMG=esetlog-vm-test:$(sha256sum tests/vm/Dockerfile | cut -c1-12)
+PASSWORD="enroll-$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-20)"
+OUT=${OUT:-${TMPDIR:-/tmp}/esetlog-vm-$SCEN-$RUN}; mkdir -p "$OUT" || exit 2
+WANA=198.51.100.11; LANA=192.0.2.11; VIP=198.51.100.10; SRC_OK=198.51.100.1; SRC_FOREIGN=198.51.100.2; LAN_HOST=192.0.2.1
+
+if [ -z "${RESUME:-}" ]; then
+  docker image inspect "$IMG" >/dev/null 2>&1 || { echo "building the image $IMG"; docker build -q -t "$IMG" "$(dv "$SRC/tests/vm")" >/dev/null || { echo "the image could not be built"; exit 2; }; }
+  docker run --rm "$IMG" true || { echo "a container of the image $IMG does not start"; exit 2; }
+  docker run --rm --device /dev/kvm "$IMG" test -c /dev/kvm 2>/dev/null || { echo "no /dev/kvm for containers on this host: the machine tests did not run"; exit 77; }
+fi
+
+fails=0
+ok(){ echo "  ok   $*"; }
+bad(){ echo "  FAIL $*"; fails=$((fails + 1)); }
+phase(){ echo; echo "== [$(date -u +%T)] $*"; }
+vm(){ docker exec -e T -e MEM -e CPUS -e DISK_GB "$C" bash /src/tests/vm/inside.sh "$@"; }
+g(){ vm guest "$@"; }                       # g <node> '<commands for a root shell of the appliance>'
+cleanup(){
+  docker cp -q "$C:/out/." "$(dv "$OUT")/" 2>/dev/null
+  docker exec "$M" tail -n 200 /var/ossec/logs/ossec.log > "$OUT/manager-ossec.log" 2>/dev/null
+  [ -n "${KEEP:-}" ] || { docker rm -f "$C" "$M" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; }
+  echo "logs of the run: $OUT"
+}
+trap cleanup EXIT
+
+echo "run $RUN: scenario $SCEN, variant $VARIANT, version $V (later version for the upgrade: $NEXT), ISO $(basename "$ISO") ($(sha256sum "$ISO" | cut -c1-12)); the logs go to $OUT"
+
+if [ -n "${RESUME:-}" ]; then
+  # an outage run started with KEEP=1 whose script ended early is taken up where it was (the machine, the sender
+  # and the manager went on in their containers)
+  [ "$SCEN" = outage ] || { echo "RESUME takes up a run of the outage scenario"; exit 2; }
+  if ! docker exec "$C" test -s /w/outage-cut 2>/dev/null || ! docker exec "$M" true 2>/dev/null; then
+    echo "run $RUN has no kept containers with an outage under way"; exit 2; fi
+else
+
+# --- the manager: enrollment with a password, as the appliance enrolls; every event in the archive; the rules ----
+docker network create "$NET" >/dev/null || exit 2
+docker run -d --name "$M" --network "$NET" "$MANAGER_IMAGE" >/dev/null || exit 2
+ready(){ docker exec "$M" test -S /var/ossec/queue/sockets/logtest 2>/dev/null && docker exec "$M" pgrep -x wazuh-authd >/dev/null 2>&1; }
+for _ in $(seq 1 90); do ready && break; sleep 2; done
+# the vulnerability scanner of the image is turned off: it downloads its feeds and writes gigabytes an hour to the
+# host's disk, and the tests count events only
+docker cp -q "$(dv "$SRC/wazuh/eset-syslogger-rules.xml")" "$M:/var/ossec/etc/rules/eset-syslogger-rules.xml" || exit 2
+docker exec "$M" bash -c "chown root:wazuh /var/ossec/etc/rules/eset-syslogger-rules.xml && chmod 0660 /var/ossec/etc/rules/eset-syslogger-rules.xml &&
+  sed -i 's|<use_password>no</use_password>|<use_password>yes</use_password>|; s|<logall_json>no</logall_json>|<logall_json>yes</logall_json>|' /var/ossec/etc/ossec.conf &&
+  sed -i '/<vulnerability-detection>/,/<\/vulnerability-detection>/ s|<enabled>yes</enabled>|<enabled>no</enabled>|' /var/ossec/etc/ossec.conf &&
+  echo '$PASSWORD' > /var/ossec/etc/authd.pass && chown root:wazuh /var/ossec/etc/authd.pass && chmod 0640 /var/ossec/etc/authd.pass &&
+  /var/ossec/bin/wazuh-control restart" >/dev/null 2>&1
+sleep 10; for _ in $(seq 1 90); do ready && break; sleep 2; done
+ready || { echo "the manager container $M is not ready (do the rules load? docker logs $M)"; exit 2; }
+# the long scenarios send millions of test events: the archive counts them, no alert each (level 3) is written
+case "$SCEN" in load|outage) docker exec "$M" bash -c "sed -i 's|<log_alert_level>3</log_alert_level>|<log_alert_level>4</log_alert_level>|' /var/ossec/etc/ossec.conf && /var/ossec/bin/wazuh-control restart" >/dev/null 2>&1
+  sleep 10; for _ in $(seq 1 90); do ready && break; sleep 2; done; ready || { echo "the manager container $M is not ready"; exit 2; } ;; esac
+# the agent group the appliances enroll into (wazuh/README.md, "Agent group and enrollment")
+docker exec "$M" /var/ossec/bin/agent_groups -a -g eset-syslogger -q >/dev/null 2>&1 || { echo "the agent group could not be made on the manager"; exit 2; }
+MIP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$M")
+MV=$(docker exec "$M" /var/ossec/bin/wazuh-control info -v 2>/dev/null)
+
+# --- the machines' container ------------------------------------------------------------------------------------
+docker run -d --init --name "$C" --network "$NET" --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
+  -v "$(dv "$SRC"):/src:ro" "$IMG" sleep infinity >/dev/null || exit 2
+# the files go in with docker cp (a large file read through a shared folder fails on some hosts)
+docker cp -q "$(dv "$ISO")" "$C:/iso/installer.iso" || exit 2
+for f in update-this update-next update-other update-broken test-key; do
+  [ ! -f "$B/$f.pgp" ] || docker cp -q "$(dv "$B/$f.pgp")" "$C:/pkg/$f.pgp" || exit 2
+done
+vm net "$MIP" "$PASSWORD" "$RUN" || { echo "the test network could not be made"; exit 2; }
+echo "the Wazuh manager $MV and the machines' container are up"
+
+fi
+
+# --- what the tests ask -----------------------------------------------------------------------------------------
+arrived(){ # arrived <marker>: the marker's events in the manager's archive, one line for each archived event
+  # (the archive of the day, which archives.json names as well, and those of earlier days, packed or not yet)
+  docker exec "$M" sh -c "cur=\$(readlink -f /var/ossec/logs/archives/archives.json)
+    { find /var/ossec/logs/archives -type f '(' -name 'ossec-archive-*.json' -o -name 'ossec-archive-*.json.gz' ')' ! -samefile \"\$cur\" -exec zcat -f {} + 2>/dev/null; cat \"\$cur\"; } | sed -n 's/.*\\($1-[0-9]\\{7\\}\\).*/\\1/p'"; }
+written(){ # written "<node> ..." <marker>: the marker's events in the event files of these appliances
+  # (also in the files of earlier days, which the retention packs once the manager has confirmed them)
+  local n; for n in $1; do T=300 g "$n" "{ cat /var/log/eset/eset-*.json; zcat -f /var/log/eset/eset-*.json.gz 2>/dev/null; } | sed -n 's/.*\\($2-[0-9]\\{7\\}\\).*/\\1/p'"; done; }
+in_files(){ # in_files <node> <marker> <count> <seconds>: until that many of the marker's events are in the event files;
+  # sets IN_FILES (the receiver writes what it has read with a delay when much comes at once)
+  local t0; t0=$(date +%s); IN_FILES=0
+  while :; do
+    IN_FILES=$(written "$1" "$2" | LC_ALL=C sort -u | wc -l); [ "$IN_FILES" -lt "$3" ] || return 0
+    [ $(( $(date +%s) - t0 )) -lt "$4" ] || return 1; sleep 5
+  done; }
+settled(){ # settled <node> <seconds>: until the guard has fed everything and the manager has confirmed it
+  local t0 s=""; t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt "$2" ]; do
+    s=$(g "$1" 'esetlog status --json | jq -r ".collector_state | \"\(.unfed_bytes) \(.unconfirmed_bytes) agent \(.agent_status), feeding \(.feeding)\""' 2>/dev/null)
+    case "$s" in "0 0 "*) return 0 ;; esac
+    sleep 5
+  done
+  echo "       not settled after $2 s: unfed and unconfirmed bytes ${s:-(no answer)}"; return 1; }
+fed_up(){ # fed_up <node> <bytes> <seconds>: until no more than <bytes> wait to be fed (a backlog is gone, a stream goes on)
+  local t0 u=""; t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt "$3" ]; do
+    u=$(g "$1" 'esetlog status --json | jq -r .collector_state.unfed_bytes' 2>/dev/null)
+    case "$u" in ""|*[!0-9]*) ;; *) [ "$u" -gt "$2" ] || return 0 ;; esac
+    sleep 10
+  done
+  echo "       still ${u:-?} bytes wait to be fed after $3 s"; return 1; }
+sent(){ # sent <sender's output>: the number of its last event
+  local n; n=$(sed -n 's/^sent [0-9]* events ([A-Za-z0-9]*-[0-9]* to [A-Za-z0-9]*-\([0-9]*\)).*/\1/p' <<< "$1" | tail -n 1); echo $(( 10#${n:-0} )); }
+counted(){ # counted <what> <marker> <last> [seconds] [twice]: every event 1..<last> in the manager's archive, and
+  # none twice (twice: after a break some may come again)
+  local t0 out=""; t0=$(date +%s)
+  [ "$3" -gt 0 ] || { bad "$1: the sender sent nothing"; return 1; }
+  while :; do
+    out=$(arrived "$2" | sh tests/load/count.sh "$2" 1 "$3") && break
+    [ $(( $(date +%s) - t0 )) -lt "${4:-90}" ] || { bad "$1: events are missing at the manager"; sed 's/^/       /' <<< "$out"; return 1; }
+    sleep 5
+  done
+  if grep -q '^  more than once: 0$' <<< "$out"; then ok "$1: all $3 events at the manager, none twice"
+  elif [ "${5:-}" = twice ]; then ok "$1: all $3 events at the manager ($(sed -n 's/^  more than once: \([0-9]*\).*/\1/p' <<< "$out") of them twice)"
+  else bad "$1: all $3 events at the manager, but some twice with nothing that broke"; sed 's/^/       /' <<< "$out"; fi
+}
+after_break(){ # after_break <what> <sender> <node> <marker> <last> <before> <most twice>: see the head of this file
+  local what=$1 name=$2 node=$3 mark=$4 last=$5 before=$6 most=$7 n lo hi broke twice
+  [ "$last" -gt 0 ] || { bad "$what: the sender did not end in time, there is no count of what it sent"; return; }
+  written "$node" "$mark" | LC_ALL=C sort -u > "$OUT/$name-written.txt"
+  arrived "$mark" | LC_ALL=C sort > "$OUT/$name-arrived.txt"
+  seq -f "$mark-%07.0f" 1 "$last" | LC_ALL=C sort > "$OUT/$name-sent.txt"
+  # what the sender counted as sent and the receiver never wrote
+  LC_ALL=C comm -23 "$OUT/$name-sent.txt" "$OUT/$name-written.txt" > "$OUT/$name-not-received.txt"
+  n=$(wc -l < "$OUT/$name-not-received.txt"); broke=$(vm send-broke "$name")
+  if [ "$n" = 0 ]; then ok "$what: the receiver wrote all $last events the sender sent"
+  else
+    lo=$(( 10#$(head -n 1 "$OUT/$name-not-received.txt" | sed 's/.*-//') )); hi=$(( 10#$(tail -n 1 "$OUT/$name-not-received.txt" | sed 's/.*-//') ))
+    if [ "$lo" -gt "$before" ] && [ "$broke" -gt 0 ] && [ "$hi" -lt "$broke" ]; then
+      ok "$what: everything sent before the break is in the event files (up to number $before) and everything after it (from $broke); $n events in between were in a connection that ended (numbers $lo to $hi)"
+    else bad "$what: $n events are not in the event files outside the break (numbers $lo to $hi; sent before the break: up to $before; the sender met its last error at $broke)"; fi
+  fi
+  # what the receiver wrote and the manager never got
+  n=$(LC_ALL=C comm -23 "$OUT/$name-written.txt" <(LC_ALL=C sort -u "$OUT/$name-arrived.txt") | tee "$OUT/$name-lost.txt" | wc -l)
+  if [ "$n" = 0 ]; then ok "$what: every event the receiver wrote reached the manager ($(wc -l < "$OUT/$name-written.txt"))"
+  else bad "$what: $n events the receiver wrote did not reach the manager: $(head -n 5 "$OUT/$name-lost.txt" | tr '\n' ' ')"; fi
+  twice=$(uniq -d "$OUT/$name-arrived.txt" | wc -l)
+  if [ "$twice" -le "$most" ]; then ok "$what: $twice events arrived twice (fed again from the confirmed positions; at most $most expected)"
+  else bad "$what: $twice events arrived twice, more than the $most the guard should feed again"; fi
+}
+doctor(){ # doctor <node> <what>
+  local out; out=$(T=180 g "$1" 'esetlog doctor; echo "rc=$?"' 2>&1)
+  if grep -q '^rc=0$' <<< "$out"; then ok "$2: the health check passes ($(grep -c '^OK' <<< "$out") checks)"
+  else bad "$2: the health check does not pass"; grep -E '^(FAIL|     |rc=)' <<< "$out" | sed 's/^/       /'; [ -n "$out" ] || echo "       (no answer)"; fi; }
+helpers(){ # helpers <node> <what>: the timers' helpers run once more by their own units, and no unit has failed
+  local out
+  out=$(T=300 g "$1" 'for u in esetlog-precreate esetlog-cleanup esetlog-selfcheck esetlog-state; do systemctl start "$u.service" || echo "$u.service did not run"; done
+systemctl --failed --no-legend --plain | cut -d" " -f1' 2>&1)
+  if [ -z "$out" ]; then ok "$2: the helpers of the event store run in their units, no unit has failed"
+  else bad "$2: $(tr '\n' ' ' <<< "$out")"; fi; }
+installed(){ # installed <node> <variant>: what the machine and the installed system say
+  local info failed want_fw=bios want_sb=none
+  case "$2" in pve-uefi-sb) want_fw=uefi; want_sb=1 ;; libvirt-uefi|nvme-uefi|vmware-sata) want_fw=uefi; want_sb=0 ;; esac
+  info=$(g "$1" '
+f=$(ls /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | head -n 1)
+echo "firmware=$([ -d /sys/firmware/efi ] && echo uefi || echo bios) secureboot=$([ -n "$f" ] && od -An -t u1 -j 4 -N 1 "$f" | tr -d " " || echo none)"
+echo "version=$(cat /etc/esetlog/version)"
+echo "failed=$(systemctl --failed --no-legend --plain | cut -d" " -f1 | tr "\n" " ")"
+echo "detail: kernel $(uname -r), lockdown $(cat /sys/kernel/security/lockdown 2>/dev/null | grep -o "\[[a-z]*\]"), agent $(/var/ossec/bin/wazuh-control info -v 2>/dev/null), $(systemd-detect-virt), disk $(lsblk -dn -o NAME,SIZE,TRAN | head -n 1 | tr -s " "), memory $(awk "/^MemTotal:/ {print int(\$2 / 1024)}" /proc/meminfo) MB"
+echo "listens: $(ss -Hlntu | awk "{print \$1 \" \" \$5}" | sort -u | tr "\n" ";" | sed "s/;\$//; s/;/; /g")"
+echo "mailserver=$(dpkg-query -W -f "\${db:Status-Abbrev}\${Package}\n" "exim4*" bsd-mailx postfix 2>/dev/null | sed -n "s/^ii *//p" | tr "\n" " ")"')
+  if grep -q "^firmware=$want_fw secureboot=$want_sb\$" <<< "$info"; then ok "node $1 runs on the firmware asked for ($(sed -n 's/^firmware=//p' <<< "$info" | sed 's/ secureboot=/, Secure Boot variable /'))"
+  else bad "node $1: firmware $want_fw with Secure Boot variable $want_sb expected, found: $(sed -n 1p <<< "$info")"; fi
+  IVER=$(sed -n 's/^version=//p' <<< "$info"); failed=$(sed -n 's/^failed=//p' <<< "$info")
+  # a release before 1.2.0 came with the mail server that cron recommends: with IPv6 off its daemon gives up about
+  # five minutes after its start and its unit shows as failed from then on; 1.2.0 removes the mail server
+  if [ "$IVER" != "$V" ] && [ "$IVER" != "$NEXT" ]; then failed=${failed//exim4.service/}; fi
+  if [ -z "${failed// /}" ]; then ok "node $1: no failed unit"; else bad "node $1: failed units: $failed"; fi
+  echo "       $(sed -n 's/^detail: //p' <<< "$info")"
+  echo "       listening sockets: $(sed -n 's/^listens: //p' <<< "$info")"
+  # from 1.2.0 on no mail server comes with cron (an appliance of an earlier release still has it until its upgrade)
+  if [ "$IVER" = "$V" ] || [ "$IVER" = "$NEXT" ]; then
+    grep -q '^mailserver=$' <<< "$info" && ok "node $1: no mail server installed" || bad "node $1: a mail server is installed: $(sed -n 's/^mailserver=//p' <<< "$info")"
+  fi
+  # the packages of the installed appliance with their versions, as the first start took them from the mirrors
+  g "$1" 'dpkg-query -W -f="\${Package}\t\${Version}\n"' > "$OUT/appliance-$1.packages" 2>/dev/null
+}
+stream(){ # stream <what> <sender> <target> <marker> <rate> <seconds>: a stream with nothing breaking; sets LAST
+  # (a sender ends in order: it waits up to 300 s until the receiver has read everything, so every wait for a
+  # sender in this file is longer than that)
+  local out n
+  vm send "$2" "$3" "$4" --rate "$5" --seconds "$6" --ca /w/ca.pem --name syslog.vm.test
+  out=$(vm send-wait "$2" $(( $6 + 330 ))); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  for n in $NODES; do settled "$n" 180 || true; done
+  counted "$1" "$4" "$LAST"
+}
+hastate(){ # hastate <node>: paired, role, the other node's role, settings and certificate in step, as the state says
+  g "$1" 'esetlog status --json | jq -r ".collector_state | \"\(.ha_paired) \(.ha_role) \(.ha_peer_role) \(.ha_settings) \(.ha_certificate)\""' 2>/dev/null; }
+role(){ g "$1" 'esetlog ha role --short' 2>/dev/null; }
+connected(){ # connected <node> <seconds>: until the appliance's agent is connected to the manager
+  local t0; t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt "$2" ]; do
+    [ "$(g "$1" "grep -c \"^status='connected'\" /var/ossec/var/run/wazuh-agentd.state" 2>/dev/null)" != 1 ] || return 0; sleep 10; done
+  return 1; }
+upgrade_refused(){ # upgrade_refused <node> <package> <what> <words of the refusal>
+  local out
+  vm put "$1" "/pkg/$2.pgp" "$2.pgp" || { bad "$3: the package could not be copied to the appliance"; return; }
+  out=$(g "$1" "esetlog upgrade /home/vmadmin/$2.pgp; echo \"rc=\$?\"; rm -f /home/vmadmin/$2.pgp" 2>&1)
+  if grep -q '^rc=1$' <<< "$out" && grep -q -i -e "$4" <<< "$out" && [ "$(g "$1" 'cat /etc/esetlog/version; ls /var/lib/esetlog/upgrade/staged.pgp 2>/dev/null')" = "$IVER" ]; then
+    ok "$3: refused ($(grep -i -m 1 -e "$4" <<< "$out" | cut -c1-110))"
+  else bad "$3: not refused as expected"; sed 's/^/       /' <<< "$out"; fi
+}
+version_is(){ # version_is <node> <version> <seconds>: until the appliance runs that version
+  local t0 v=""; t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt "$3" ]; do v=$(g "$1" 'cat /etc/esetlog/version' 2>/dev/null); [ "$v" != "$2" ] || return 0; sleep 10; done
+  echo "       version ${v:-(no answer)} after $3 s, not $2; the end of the node's update log and of the pair's log:"
+  g "$1" 'tail -n 12 /var/log/esetlog/update.log 2>/dev/null; esetlog-ha log 12 2>/dev/null' 2>/dev/null | cut -c1-300 | sed 's/^/       /'
+  return 1; }
+kept(){ # kept <node> <seconds>: until the appliance has found itself healthy after the upgrade's restart and kept it
+  local n=0 t0; t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt "$2" ]; do
+    n=$(g "$1" 'grep -c "finished: healthy after the restart" /var/log/esetlog/upgrade.log' 2>/dev/null); [ "${n:-0}" = 0 ] || return 0; sleep 10; done
+  g "$1" 'tail -n 5 /var/log/esetlog/upgrade.log' 2>/dev/null | sed 's/^/       /'; return 1; }
+upgrade_under_stream(){ # upgrade_under_stream <package> <version> <sender> <marker>: node a, a stream of 10 events a second
+  local out boot now before
+  boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+  vm put a "/pkg/$1.pgp" "$1.pgp" || { bad "the package could not be copied to the appliance"; return; }
+  vm send "$3" "$WANA" "$4" --rate 10 --seconds 900 --ca /w/ca.pem --name syslog.vm.test
+  sleep 15; now=$(vm now); out=$(g a "esetlog upgrade /home/vmadmin/$1.pgp" 2>&1); echo "       $(head -n 1 <<< "$out")"
+  if version_is a "$2" 600 && vm wait-up a 300 "$boot"; then ok "version $2 installed, the appliance restarted"; else bad "version $2 was not installed"; fi
+  kept a 300 && ok "the upgrade was kept: healthy after the restart" || bad "the appliance did not find itself healthy after the upgrade"
+  vm send-stop "$3" >/dev/null; out=$(vm send-wait "$3" 330); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  before=$(vm sent-before "$3" $(( now - 2 )))
+  settled a 240 || true
+  after_break "upgrade" "$3" a "$4" "$LAST" "$before" 400
+  doctor a "after the upgrade"
+}
+
+# --- scenarios --------------------------------------------------------------------------------------------------
+single(){
+  local out boot now before s n
+
+  phase "installation from the ISO, unattended, and the first start (variant $VARIANT)"
+  vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
+  ok "installed and started"
+  installed a "$VARIANT"
+  [ "$IVER" = "$V" ] && ok "version $IVER" || bad "version $IVER installed, $V expected"
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true; settled a 300 || true
+  doctor a "after the first start"
+
+  phase "a stream: 10 events a second for 30 seconds, the certificate verified as ESET verifies it"
+  stream "stream" s1 "$WANA" "${R}A" 10 30
+  out=$(g a "esetlog trace-event '${R}A-0000150'" 2>&1)
+  grep -q 'confirmed by the manager' <<< "$out" && ok "trace-event finds an event of the stream: confirmed by the manager" || { bad "trace-event does not show the event as confirmed"; sed 's/^/       /' <<< "$out"; }
+  out=$(g a 'esetlog status --json | jq -r ".collector_state | \"version \(.version), agent \(.agent_status), feeding \(.feeding), store \(.store_mb) MB, warnings \(.warnings)\""' 2>&1)
+  case "$out" in "version $V, agent connected, feeding on, "*) ok "the state as JSON: $out" ;; *) bad "the state as JSON: $out" ;; esac
+  g a 'systemctl start esetlog-state.service' >/dev/null 2>&1; n=0
+  for _ in $(seq 1 12); do n=$(docker exec "$M" grep -c "\"id\":\"100627\"" /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
+  [ "${n:-0}" -gt 0 ] && ok "the state of the appliance arrived at the manager (rule 100627)" || bad "no state of the appliance at the manager (rule 100627)"
+  if out=$(vm bundle a 2>&1); then ok "support bundle without this run's passwords and without private keys ($(head -n 1 <<< "$out"))"
+  else bad "support bundle"; sed 's/^/       /' <<< "$out"; fi
+
+  phase "port scan: every TCP port, from the allowed test source, from a foreign source and from the LAN side"
+  s=$(vm scan "$WANA" "$SRC_OK"); [ "$s" = "open: 6514" ] && ok "WAN side, allowed source: only 6514 is open" || bad "WAN side, allowed source: $s (expected: open: 6514)"
+  s=$(vm scan "$WANA" "$SRC_FOREIGN"); [ "$s" = "open: none" ] && ok "WAN side, foreign source: nothing is open" || bad "WAN side, foreign source: $s (expected: open: none)"
+  s=$(vm scan "$LANA" "$LAN_HOST"); [ "$s" = "open: 22" ] && ok "LAN side, the SSH source: only 22 is open" || bad "LAN side, the SSH source: $s (expected: open: 22)"
+  doctor a "after the scans"
+
+  phase "restart under a stream"
+  boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+  vm send s2 "$WANA" "${R}B" --rate 10 --seconds 150 --ca /w/ca.pem --name syslog.vm.test
+  sleep 20; now=$(vm now); g a 'systemctl reboot' >/dev/null 2>&1
+  vm wait-up a 300 "$boot" && ok "up again after the restart" || bad "not up after the restart"
+  out=$(vm send-wait s2 480); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  before=$(vm sent-before s2 $(( now - 2 )))
+  settled a 240 || true
+  # an orderly stop waits for the manager to confirm what was fed: next to nothing comes a second time
+  after_break "restart" s2 a "${R}B" "$LAST" "$before" 50
+
+  phase "power cut under a stream"
+  vm send s3 "$WANA" "${R}C" --rate 10 --seconds 150 --ca /w/ca.pem --name syslog.vm.test
+  sleep 20; now=$(vm now); vm cut a
+  vm start a && vm wait-up a 300 && ok "up again after the power cut" || bad "not up after the power cut"
+  out=$(vm send-wait s3 480); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  before=$(vm sent-before s3 $(( now - 2 )))
+  settled a 240 || true
+  after_break "power cut" s3 a "${R}C" "$LAST" "$before" 400
+  out=$(g a 'for f in /var/log/eset/eset-*.json; do jq -c . "$f" > /dev/null 2>&1 || echo "$f"; done; grep -l -a -P "\x00" /var/log/eset/eset-*.json')
+  [ -z "$out" ] && ok "power cut: every line of the event files is whole" || bad "power cut: damaged event files: $out"
+  doctor a "after the power cut"
+
+  phase "the manager cut off for three minutes under a stream"
+  vm send s4 "$WANA" "${R}D" --rate 10 --seconds 240 --ca /w/ca.pem --name syslog.vm.test
+  sleep 20; vm manager-cut; sleep 60
+  out=$(g a 'esetlog status --json | jq -r ".collector_state | \"feeding \(.feeding), agent \(.agent_status), unfed \(.unfed_bytes) bytes, held: \(.held_reason)\""' 2>&1)
+  case "$out" in "feeding held, "*) ok "the guard holds the events back while the manager is away ($out)" ;; *) bad "the guard does not hold the events back: $out" ;; esac
+  sleep 120; vm manager-back
+  out=$(vm send-wait s4 400); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  settled a 300 && ok "everything fed and confirmed after the manager came back" || bad "not everything fed and confirmed after the manager came back"
+  after_break "manager cut off" s4 a "${R}D" "$LAST" "$LAST" 400
+
+  if [ -f "$B/update-next.pgp" ]; then
+    phase "upgrade packages the appliance must refuse"
+    upgrade_refused a update-other "a package signed with a foreign key" "does not verify"
+    upgrade_refused a update-broken "a signed package with one byte changed" "does not verify"
+    upgrade_refused a update-this "a package of the installed version" "nothing to do"
+
+    phase "upgrade to $NEXT under a stream"
+    upgrade_under_stream update-next "$NEXT" s5 "${R}E"
+
+    phase "rollback to $V"
+    boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+    out=$(g a 'esetlog upgrade rollback' 2>&1); echo "       $(grep . <<< "$out" | tail -n 1)"
+    if version_is a "$V" 300 && vm wait-up a 300 "$boot"; then ok "version $V is back, the appliance restarted"; else bad "version $V did not come back"; fi
+    settled a 240 || true
+    doctor a "after the rollback"
+    stream "stream after the rollback" s6 "$WANA" "${R}F" 10 20
+  fi
+
+  helpers a "at the end"
+
+  phase "the power button of the hypervisor"
+  out=$(vm powerdown a 180) && ok "${out#*] }" || bad "$out"
+}
+
+pair(){
+  local out now before act="" sby="" t0 ra="" rb="" n x
+  NODES="a b"
+
+  phase "installation of both nodes at the same time, unattended (variant $VARIANT); they pair at their first start"
+  vm install a "$VARIANT" a && vm install b "$VARIANT" b || { bad "the machines did not start"; return; }
+  vm wait-ready a 1800 || { bad "node a did not finish its first start"; return; }
+  vm wait-ready b 900 || { bad "node b did not finish its first start"; return; }
+  ok "both nodes installed and started"
+  installed a "$VARIANT"; installed b "$VARIANT"
+  t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt 600 ]; do
+    ra=$(hastate a); rb=$(hastate b)
+    case "$ra|$rb" in
+      "yes MASTER BACKUP same same|yes BACKUP MASTER same same") act=a; sby=b; break ;;
+      "yes BACKUP MASTER same same|yes MASTER BACKUP same same") act=b; sby=a; break ;;
+    esac
+    sleep 10
+  done
+  if [ -n "$act" ]; then ok "paired: node $act is active and holds the shared address, node $sby is standby, settings and certificate are in step"
+  else bad "the nodes did not pair as expected (node a: ${ra:-no answer}; node b: ${rb:-no answer})"; g a 'esetlog ha status' 2>&1 | sed 's/^/       /'; return; fi
+  vm ca a || { bad "node a showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 && connected b 300 && ok "the agents of both nodes are connected to the manager" || bad "an agent is not connected to the manager"
+  for n in a b; do settled "$n" 300 || true; doctor "$n" "node $n after the pairing"; done
+
+  phase "a stream to the shared address: 10 events a second for 30 seconds"
+  stream "stream to the shared address" s1 "$VIP" "${R}A" 10 30
+
+  phase "a setting changed on one node reaches the other"
+  g "$sby" 'esetlog set-test-sources "198.51.100.1 198.51.100.7"' >/dev/null 2>&1; x=""
+  for _ in $(seq 1 12); do x=$(g "$act" 'esetlog show-config | grep TEST_SOURCES' 2>/dev/null); case "$x" in *198.51.100.7*) break ;; esac; sleep 5; done
+  case "$x" in *198.51.100.7*) ok "set on the standby node, in the configuration of the active node: $x" ;; *) bad "a setting of the standby node did not reach the active node: ${x:-no answer}" ;; esac
+  g "$act" 'esetlog set-test-sources "198.51.100.1"' >/dev/null 2>&1; x=""
+  for _ in $(seq 1 12); do x=$(g "$sby" 'esetlog show-config | grep TEST_SOURCES' 2>/dev/null); case "$x" in *198.51.100.7*|"") ;; *) break ;; esac; sleep 5; done
+  case "$x" in *198.51.100.7*|"") bad "a setting of the active node did not reach the standby node: ${x:-no answer}" ;; *) ok "set back on the active node, in the configuration of the standby node: $x" ;; esac
+  g "$act" 'esetlog set-state-report off' >/dev/null 2>&1; x=""
+  for _ in $(seq 1 12); do x=$(g "$sby" 'esetlog show-config | grep STATE_REPORT' 2>/dev/null); case "$x" in *no*) break ;; esac; sleep 5; done
+  case "$x" in *no*) ok "the state report turned off on the active node is off on the standby node ($x)" ;; *) bad "the state report turned off on the active node: the standby node has ${x:-no answer}" ;; esac
+  g "$act" 'esetlog set-state-report on' >/dev/null 2>&1; x=""
+  for _ in $(seq 1 12); do x=$(g "$sby" 'esetlog show-config | grep STATE_REPORT' 2>/dev/null); case "$x" in *yes*) break ;; esac; sleep 5; done
+  case "$x" in *yes*) ok "and on again on both ($x)" ;; *) bad "the state report turned on again on the active node: the standby node has ${x:-no answer}" ;; esac
+
+  phase "power cut of the active node (node $act) under a stream of 20 events a second to the shared address"
+  vm send s2 "$VIP" "${R}B" --rate 20 --seconds 200 --ca /w/ca.pem --name syslog.vm.test
+  sleep 20; now=$(vm now); vm cut "$act"; t0=$(date +%s)
+  while [ "$(role "$sby")" != MASTER ] && [ $(( $(date +%s) - t0 )) -lt 60 ]; do sleep 1; done
+  if [ "$(role "$sby")" = MASTER ]; then ok "node $sby took the shared address (seen $(( $(date +%s) - t0 )) s after the cut)"; else bad "node $sby did not take the shared address within a minute"; fi
+  vm start "$act" && vm wait-up "$act" 300 && ok "node $act is up again" || bad "node $act is not up after the power cut"
+  out=$(vm send-wait s2 530); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  before=$(vm sent-before s2 $(( now - 2 )))
+  x=""; for _ in $(seq 1 12); do x="$(role "$act") $(role "$sby")"; [ "$x" != "BACKUP MASTER" ] || break; sleep 5; done
+  [ "$x" = "BACKUP MASTER" ] && ok "the node that came back stays standby" || bad "roles after the return of node $act: $x (node $act, node $sby)"
+  for n in a b; do connected "$n" 300 || true; settled "$n" 300 || true; done
+  after_break "power cut of the active node" s2 "a b" "${R}B" "$LAST" "$before" 800
+  x=$act; act=$sby; sby=$x
+
+  if [ -f "$B/update-next.pgp" ]; then
+    phase "upgrade of the pair to $NEXT under a stream of 20 events a second to the shared address"
+    vm put "$act" /pkg/update-next.pgp update-next.pgp || bad "the package could not be copied to node $act"
+    vm send s3 "$VIP" "${R}C" --rate 20 --seconds 2700 --ca /w/ca.pem --name syslog.vm.test
+    sleep 15; now=$(vm now); out=$(g "$act" 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1); sed 's/^/       /' <<< "$out"
+    if version_is "$sby" "$NEXT" 900 && kept "$sby" 600; then ok "the standby node (node $sby) runs $NEXT and found itself healthy"; else bad "the standby node (node $sby) was not upgraded"; fi
+    if version_is "$act" "$NEXT" 1200 && kept "$act" 600; then ok "the node that was active (node $act) runs $NEXT and found itself healthy"; else bad "the node that was active (node $act) was not upgraded"; fi
+    t0=$(date +%s); x=""
+    while [ $(( $(date +%s) - t0 )) -lt 300 ]; do
+      x="$(hastate a)|$(hastate b)"
+      case "$x" in "yes MASTER BACKUP same same|yes BACKUP MASTER same same"|"yes BACKUP MASTER same same|yes MASTER BACKUP same same") break ;; esac
+      sleep 10
+    done
+    case "$x" in "yes MASTER BACKUP same same|yes BACKUP MASTER same same"|"yes BACKUP MASTER same same|yes MASTER BACKUP same same") ok "after the upgrade one node is active, the other standby, settings and certificate in step" ;;
+      *) bad "the pair after the upgrade (node a|node b): $x" ;; esac
+    vm send-stop s3 >/dev/null; out=$(vm send-wait s3 330); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+    before=$(vm sent-before s3 $(( now - 2 )))
+    for n in a b; do connected "$n" 300 || true; settled "$n" 300 || true; done
+    after_break "upgrade of the pair" s3 "a b" "${R}C" "$LAST" "$before" 800
+    for n in a b; do doctor "$n" "node $n after the upgrade"; done
+  fi
+
+  for n in a b; do helpers "$n" "node $n at the end"; done
+
+  phase "the power button of the hypervisor, both nodes"
+  for n in a b; do out=$(vm powerdown "$n" 180) && ok "${out#*] }" || bad "$out"; done
+}
+
+store(){
+  local out cap=40 h i n w smb=0 scap=0 listen="" gone="" left=""
+
+  phase "installation with an event store of $cap MB (variant $VARIANT)"
+  # the update window lies an hour behind this run: the hours the run moves the clock over do not reach it
+  h=$(( (10#$(date -u +%H) + 23) % 24 ))
+  vm install a "$VARIANT" single "EVENTS_MAX_MB=\"$cap\"" "UPDATE_HOUR=\"$h\"" || { bad "the machine did not start"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
+  ok "installed and started"
+  installed a "$VARIANT"
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true; settled a 300 || true
+  doctor a "after the first start"
+
+  phase "the manager is cut off; events of four hours come in, 15 MB each (the appliance's clock moves on an hour between them)"
+  vm manager-cut
+  for i in 1 2 3 4; do
+    [ "$i" = 1 ] || g a 'date -u -s "$(date -u -d "+1 hour" "+%F %T")"' >/dev/null 2>&1
+    vm send "h$i" "$WANA" "${R}H$i" --rate 200 --count 2150 --size 7000 --ca /w/ca.pem --name syslog.vm.test
+    out=$(vm send-wait "h$i" 400); echo "       hour $i: $(tail -n 1 <<< "$out")"
+    # the receiver has read them all (the sender ended in order); the hour moves on once they are in its file
+    in_files a "${R}H$i" 2150 300 || bad "hour $i: only $IN_FILES of 2150 events are in the event files"
+  done
+  out=$(g a 'esetlog status --json | jq -r ".collector_state | \"\(.store_mb) MB in \(.store_files) files, limit \(.store_cap_mb) MB, feeding \(.feeding)\""' 2>&1)
+  echo "       the store before the retention runs: $out"
+
+  phase "the retention runs: the oldest hours go, the store is within its limit again, the appliance keeps receiving"
+  T=180 g a 'systemctl start esetlog-cleanup.service' >/dev/null 2>&1    # the retention's own unit, as its timer starts it every 15 minutes
+  n=$(g a 'journalctl -t esetlog-cleanup --no-pager -o cat | grep -c "deleting the oldest file"' 2>/dev/null)
+  [ "${n:-0}" -ge 1 ] && ok "the retention deleted $n of the oldest hour files early and logged a warning for each" || bad "the retention deleted nothing (journalctl -t esetlog-cleanup)"
+  read -r smb scap listen <<< "$(g a 'esetlog status --json | jq -r ".collector_state | \"\(.store_mb) \(.store_cap_mb) \(.receiver_listens)\""' 2>/dev/null)"
+  [ "${smb:-999999}" -le "${scap:-0}" ] && ok "the store holds $smb MB (limit $scap MB)" || bad "the store holds ${smb:-?} MB, above its limit of ${scap:-?} MB"
+  for i in 1 2 3 4; do
+    w=$(written a "${R}H$i" | LC_ALL=C sort -u | wc -l)
+    case "$w" in 0) gone="$gone $i"; [ -z "$left" ] || bad "hour $i is gone although an older hour is still there" ;; 2150) left="$left $i" ;; *) bad "hour $i: $w of 2150 events are in the event files" ;; esac
+  done
+  case "$gone" in " 1"*) ok "the oldest hours went first (gone:$gone; still there:${left:- none})" ;; *) bad "hour 1 is still there (gone:${gone:- none}; still there:$left)" ;; esac
+  case "$left" in *" 4") ;; *) bad "the events of the last hour are not in the event files" ;; esac
+  vm send h5 "$WANA" "${R}H5" --rate 20 --count 100 --ca /w/ca.pem --name syslog.vm.test
+  out=$(vm send-wait h5 400)
+  [ "$listen" = yes ] && in_files a "${R}H5" 100 60 && ok "the appliance keeps receiving: 100 more events written" || bad "the appliance does not receive as before (listens: ${listen:-?}; $IN_FILES of 100 more events written)"
+
+  phase "the manager is back: what the store still holds arrives"
+  vm manager-back
+  connected a 300 || true
+  settled a 900 && ok "everything fed and confirmed" || bad "not everything fed and confirmed"
+  for i in $left; do counted "hour $i" "${R}H$i" 2150 120 twice; done
+  counted "the events after the retention" "${R}H5" 100 120 twice
+  for i in $gone; do
+    n=$(arrived "${R}H$i" | wc -l)
+    [ "$n" = 0 ] && ok "hour $i never reached the manager: deleted before it was confirmed, as the warning said" || bad "hour $i: $n events at the manager although its file was deleted while the manager was away"
+  done
+  n=0; for _ in $(seq 1 12); do n=$(docker exec "$M" grep -c "\"id\":\"100594\"" /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
+  [ "${n:-0}" -gt 0 ] && ok "the manager shows the early deletion (rule 100594, $n alerts)" || bad "no alert of rule 100594 (early deletion) at the manager"
+  doctor a "at the end"
+
+  helpers a "at the end"
+
+  phase "the power button of the hypervisor"
+  out=$(vm powerdown a 180) && ok "${out#*] }" || bad "$out"
+}
+
+no_mail_server(){ # no_mail_server <node>: an upgrade to 1.2.0 or later removes the mail server that came with cron
+  local out; out=$(g "$1" 'dpkg-query -W -f "\${db:Status-Abbrev}\${Package}\n" "exim4*" bsd-mailx 2>/dev/null | sed -n "s/^ii *//p" | tr "\n" " "')
+  [ -z "$out" ] && ok "node $1: the mail server earlier versions installed with cron is gone" || bad "node $1: still installed after the upgrade: $out"; }
+released(){ # released <installed version>: the package that upgrades it and the version it brings (PKG, TARGET): this
+  # tree's version, or the later one when the release already is this version (the tree between two releases)
+  if [ "$1" = "$V" ]; then PKG=update-next; TARGET=$NEXT; else PKG=update-this; TARGET=$V; fi
+  [ -f "$B/$PKG.pgp" ] || { bad "$B holds no $PKG.pgp to upgrade version $1 with"; return 1; }; }
+test_key(){ # test_key <node>: the appliance trusts the test key from now on, when the directory holds one (a published
+  # release trusts the release keys only, and they sign releases only; without a test key the package must be signed
+  # with a release key)
+  [ -f "$B/test-key.pgp" ] || { echo "       no test key in $B: the package has to be signed with a key the installed release trusts"; return 0; }
+  vm put "$1" /pkg/test-key.pgp test-key.pgp && g "$1" 'install -m 0644 -o root -g root /home/vmadmin/test-key.pgp /usr/local/lib/esetlog/release-key.pgp && rm -f /home/vmadmin/test-key.pgp' \
+    && ok "node $1: release-key.pgp replaced by the test key" || { bad "node $1: the test key could not be put on the appliance"; return 1; }; }
+
+from_release(){
+  local out n prev
+
+  phase "installation of the published release from its ISO, unattended (variant $VARIANT)"
+  vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
+  installed a "$VARIANT"; prev=$IVER
+  [ -n "$prev" ] && ok "version $prev installed" || { bad "the installed version is not known"; return; }
+  released "$prev" || return
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true
+  doctor a "version $prev after the first start"
+  test_key a || return
+
+  phase "upgrade from $prev to $TARGET under a stream"
+  upgrade_under_stream "$PKG" "$TARGET" s1 "${R}A"
+  V=$TARGET
+
+  phase "what $V adds works on the upgraded appliance"
+  out=$(g a "esetlog trace-event '${R}A-0000020'" 2>&1)
+  grep -q 'confirmed by the manager' <<< "$out" && ok "trace-event finds an event sent before the upgrade: confirmed by the manager" || { bad "trace-event does not show the event as confirmed"; sed 's/^/       /' <<< "$out"; }
+  out=$(g a 'esetlog status --json | jq -r ".collector_state | \"version \(.version), agent \(.agent_status), feeding \(.feeding)\""' 2>&1)
+  [ "$out" = "version $V, agent connected, feeding on" ] && ok "the state as JSON: $out" || bad "the state as JSON: $out"
+  g a 'systemctl start esetlog-state.service' >/dev/null 2>&1; n=0
+  for _ in $(seq 1 12); do n=$(docker exec "$M" grep -c "\"id\":\"100627\"" /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
+  [ "${n:-0}" -gt 0 ] && ok "the state of the appliance arrived at the manager (rule 100627)" || bad "no state of the appliance at the manager (rule 100627)"
+  n=$(g a 'systemctl is-enabled esetlog-state.timer; systemctl is-active esetlog-state.timer' 2>/dev/null | tr '\n' ' ')
+  [ "$n" = "enabled active " ] && ok "the timer of the state report is enabled and active" || bad "the timer of the state report: $n"
+  no_mail_server a
+  stream "stream after the upgrade" s2 "$WANA" "${R}B" 10 30
+
+  helpers a "at the end"
+
+  phase "the power button of the hypervisor"
+  out=$(vm powerdown a 180) && ok "${out#*] }" || bad "$out"
+}
+
+sample(){ # sample <node>: "<unfed bytes> <unconfirmed bytes> <store MB> <memory available, kB>"
+  g "$1" 'esetlog status --json | jq -r ".collector_state | \"\(.unfed_bytes) \(.unconfirmed_bytes) \(.store_mb)\""; awk "/^MemAvailable:/ {print \$2}" /proc/meminfo' 2>/dev/null | tr '\n' ' '; }
+cpu(){ # cpu <node>: the processor's counters since the start, "<busy> <all>"
+  g "$1" 'awk "/^cpu / {print \$2 + \$3 + \$4 + \$7 + \$8 + \$9, \$2 + \$3 + \$4 + \$5 + \$6 + \$7 + \$8 + \$9}" /proc/stat' 2>/dev/null; }
+rq(){ # rq <node>: the receiver's queue by its own counters (written every 5 minutes, counted since its start)
+  g "$1" 'f=/var/log/esetlog/rsyslog-stats.log
+m=$(grep -a " eset: origin=core.queue" $f | tail -n 1); d=$(grep -a " eset.DA.: origin=core.queue" $f | tail -n 1)
+echo "at most $(printf "%s" "$m" | sed -n "s/.*maxqsize=\([0-9]*\).*/\1/p") events waiting in memory, $(printf "%s" "$d" | sed -n "s/.* enqueued=\([0-9]*\).*/\1/p") through its queue on the disk, $(printf "%s %s" "$m" "$d" | tr " " "\n" | awk -F= "/^discarded/ {s += \$2} END {print s + 0}") discarded"' 2>/dev/null; }
+busy(){ # busy "<busy> <all>" "<busy> <all>": the processor's share between two looks, in percent
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, " "); split(b, y, " "); d = y[2] - x[2]; if (d > 0) printf("%.0f", 100 * (y[1] - x[1]) / d); else printf("?") }'; }
+measure(){ # measure <sender> <marker> <what> <seconds to wait for the stream> <send.py arguments>: one line of the table
+  # ($OUT/load.txt): the stream runs, what waits and the memory left are looked at every 20 s; sets LAST
+  local name=$1 mark=$2 what=$3 wait=$4 out="" c0 c1 t0 lag wrote q peak=0 low=99999999 s n=0 rate; shift 4
+  c0=$(cpu a)
+  vm send "$name" "$WANA" "$mark" "$@" --ca /w/ca.pem --name syslog.vm.test
+  until out=$(vm send-wait "$name" 20 2>&1); do
+    n=$((n + 1)); [ "$n" -lt $(( wait / 20 + 30 )) ] || { bad "$what: the sender did not end in time"; out=$(vm send-stop "$name" 2>&1); break; }
+    s=$(sample a)
+    # shellcheck disable=SC2086  # four numbers
+    set -- $s
+    case "${1:-}" in ""|*[!0-9]*) ;; *) [ "$1" -le "$peak" ] || peak=$1 ;; esac
+    case "${4:-}" in ""|*[!0-9]*) ;; *) [ "$4" -ge "$low" ] || low=$4 ;; esac
+  done
+  c1=$(cpu a); LAST=$(sent "$out"); rate=$(sed -n 's/.* in [0-9]* s (\([0-9.]*\) a second).*/\1/p' <<< "$out" | tail -n 1)
+  t0=$(date +%s)
+  # what came faster than the disk takes it waits in the receiver's queue first: until all of it is in the event files
+  n=0; while [ "$(g a "cat /var/log/eset/eset-*.json 2>/dev/null | grep -c -a '$mark-'" 2>/dev/null)" != "$LAST" ]; do
+    n=$((n + 1)); [ "$n" -lt $(( LAST / 1000 + 120 )) ] || break; sleep 10; done
+  wrote=$(( $(date +%s) - t0 ))
+  [ "$MANAGER_AWAY" = no ] || { vm manager-back; connected a 900 || true; }
+  settled a $(( LAST / 200 + 900 )) || true; lag=$(( $(date +%s) - t0 ))
+  q=$(rq a); s=$(sample a)
+  # shellcheck disable=SC2086
+  set -- $s
+  printf '%s: %d events, %s a second taken, all in the event files %d s after the stream, most waiting to be fed %d KB, all confirmed %d s after the stream%s, processor %s %% during the stream, least memory available %d MB, event store %s MB; the receiver since its start: %s\n' \
+    "$what" "$LAST" "${rate:-?}" "$wrote" $(( peak / 1024 )) "$lag" "$([ "$MANAGER_AWAY" = no ] || echo " (the manager came back once they were in the files)")" "$(busy "$c0" "$c1")" $(( low / 1024 )) "${3:-?}" "$q" | tee -a "$OUT/load.txt" | sed 's/^/       /'
+  counted "$what" "$mark" "$LAST" 600 "$([ "$MANAGER_AWAY" = no ] || echo twice)"
+}
+load(){
+  local i=0 step rate secs size out
+  MANAGER_AWAY=no
+
+  phase "installation (variant $VARIANT, ${CPUS:-1} CPU, ${MEM:-1024} MB)"
+  vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
+  ok "installed and started"
+  installed a "$VARIANT"
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true; settled a 300 || true
+  doctor a "after the first start"
+  echo "variant $VARIANT, ${CPUS:-1} CPU, ${MEM:-1024} MB, version $V, run $RUN" > "$OUT/load.txt"
+
+  for step in ${LOAD:-10:1800:500 100:1800:500 250:1800:500 500:300:500 1000:300:500 100:600:7000}; do
+    i=$((i + 1)); IFS=: read -r rate secs size <<< "$step"
+    phase "$rate events a second for $secs seconds${size:+, $size bytes each}"
+    if [ -n "$size" ]; then measure "l$i" "${R}L$i" "$rate a second for $secs s, $size bytes each" "$secs" --rate "$rate" --seconds "$secs" --size "$size"
+    else measure "l$i" "${R}L$i" "$rate a second for $secs s" "$secs" --rate "$rate" --seconds "$secs"; fi
+  done
+
+  phase "${BACKLOG:-1000000} events sent as fast as the receiver takes them, the manager away"
+  vm manager-cut; sleep 30; MANAGER_AWAY=yes
+  measure lb "${R}LB" "${BACKLOG:-1000000} events of 500 bytes at once, the manager away" 7200 --rate 20000 --count "${BACKLOG:-1000000}" --size 500
+  doctor a "at the end"
+  echo; echo "the measurements ($OUT/load.txt):"; sed 's/^/  /' "$OUT/load.txt"
+
+  helpers a "at the end"
+
+  phase "the power button of the hypervisor"
+  out=$(vm powerdown a 180) && ok "${out#*] }" || bad "$out"
+}
+
+outage(){
+  local mins=${OUTAGE_MINUTES:-1440} rate=${OUTAGE_RATE:-5} out t0 t1 secs s
+
+  secs=$(( mins * 60 ))
+  if [ -z "${RESUME:-}" ]; then
+    phase "installation (variant $VARIANT)"
+    vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+    vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
+    ok "installed and started"
+    installed a "$VARIANT"
+    vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+    connected a 300 || true; settled a 300 || true
+    doctor a "after the first start"
+
+    phase "the manager away for $mins minutes under $rate events a second"
+    vm send o1 "$WANA" "${R}O" --rate "$rate" --seconds $(( secs + 900 )) --ca /w/ca.pem --name syslog.vm.test
+    sleep 60; vm manager-cut; docker exec "$C" sh -c 'date +%s > /w/outage-cut'
+    [ -z "${KEEP:-}" ] || echo "       should this script end early: RESUME=$RUN KEEP=1 $0 outage <directory> takes the run up again"
+  else
+    phase "the manager away for $mins minutes under $rate events a second (taken up again)"
+  fi
+  t0=$(docker exec "$C" cat /w/outage-cut)
+  while [ $(( $(vm now) - t0 )) -lt "$secs" ]; do
+    s=$(( secs - ($(vm now) - t0) )); [ "$s" -le 1800 ] || s=1800; [ "$s" -lt 1 ] || sleep "$s"
+    s=$(g a 'esetlog status --json | jq -r ".collector_state | \"store \(.store_mb) MB in \(.store_files) files, \(.unfed_bytes) bytes wait, feeding \(.feeding), agent \(.agent_status), receiver listens: \(.receiver_listens), warnings: \(.warning_keys)\""' 2>&1)
+    echo "       [$(date -u +%T)] after $(( ($(vm now) - t0) / 60 )) minutes: $s"
+  done
+  case "$s" in *"feeding held"*"receiver listens: yes"*) ok "at the end of the outage the events wait and the receiver listens" ;; *) bad "at the end of the outage: $s" ;; esac
+  out=$(g a 'journalctl --list-boots --no-pager | grep -c .' 2>/dev/null); echo "       starts of the appliance so far: ${out:-?}"
+
+  phase "the manager is back"
+  vm manager-back; t1=$(date +%s)
+  connected a 900 && ok "the agent is connected again $(( $(date +%s) - t1 )) s after the manager came back" || bad "the agent did not connect again within 15 minutes"
+  # the stream goes on, so something always waits for its turn: the backlog counts as fed once no more waits than
+  # half a minute of the stream brings
+  fed_up a $(( rate * 30 * 400 )) $(( secs * rate / 200 + 1800 )) && ok "the backlog of the outage was fed $(( $(date +%s) - t1 )) s after the manager came back" || bad "the backlog of the outage was not fed"
+  out=$(vm send-wait o1 1500); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  settled a 600 && ok "everything fed and confirmed" || bad "not everything fed and confirmed"
+  after_break "outage of $mins minutes" o1 a "${R}O" "$LAST" "$LAST" $(( rate * 40 + 50 ))
+  doctor a "after the outage"
+  s=$(g a 'esetlog status --json | jq -r ".collector_state | \"store \(.store_mb) MB in \(.store_files) files, warnings: \(.warning_keys)\""' 2>&1); echo "       $s"
+  helpers a "at the end"
+
+  phase "the power button of the hypervisor"
+  out=$(vm powerdown a 180) && ok "${out#*] }" || bad "$out"
+}
+
+pair_from_release(){
+  local out now before act="" sby="" t0 ra="" rb="" n x prev
+  NODES="a b"
+
+  phase "installation of both nodes from the ISO of the published release (variant $VARIANT)"
+  vm install a "$VARIANT" a && vm install b "$VARIANT" b || { bad "the machines did not start"; return; }
+  vm wait-ready a 1800 || { bad "node a did not finish its first start"; return; }
+  vm wait-ready b 900 || { bad "node b did not finish its first start"; return; }
+  installed a "$VARIANT"; prev=$IVER; installed b "$VARIANT"
+  [ -n "$prev" ] && [ "$prev" = "$IVER" ] && ok "version $prev on both nodes" || { bad "versions ${prev:-?} and ${IVER:-?} installed"; return; }
+  released "$prev" || return
+  # paired, by what every version shows: the mark of the pairing and the role of each node
+  t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt 600 ]; do
+    ra=$(g a 'test -f /var/lib/esetlog/ha/paired && esetlog ha role --short' 2>/dev/null); rb=$(g b 'test -f /var/lib/esetlog/ha/paired && esetlog ha role --short' 2>/dev/null)
+    case "$ra $rb" in "MASTER BACKUP") act=a; sby=b; break ;; "BACKUP MASTER") act=b; sby=a; break ;; esac
+    sleep 10
+  done
+  [ -n "$act" ] && ok "paired: node $act is active, node $sby is standby" || { bad "the nodes did not pair (node a: ${ra:-no answer}; node b: ${rb:-no answer})"; return; }
+  vm ca a || { bad "node a showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 && connected b 300 && ok "the agents of both nodes are connected to the manager" || bad "an agent is not connected to the manager"
+  for n in a b; do doctor "$n" "node $n, version $prev"; done
+  test_key a && test_key b || return
+
+  phase "upgrade of the pair from $prev to $TARGET under a stream of 20 events a second to the shared address"
+  vm put "$act" "/pkg/$PKG.pgp" "$PKG.pgp" || bad "the package could not be copied to node $act"
+  vm send s1 "$VIP" "${R}A" --rate 20 --seconds 2700 --ca /w/ca.pem --name syslog.vm.test
+  sleep 15; now=$(vm now); out=$(g "$act" "esetlog upgrade /home/vmadmin/$PKG.pgp" 2>&1); sed 's/^/       /' <<< "$out"
+  if version_is "$sby" "$TARGET" 900 && kept "$sby" 600; then ok "the standby node (node $sby) runs $TARGET and found itself healthy"; else bad "the standby node (node $sby) was not upgraded"; fi
+  if version_is "$act" "$TARGET" 1200 && kept "$act" 600; then ok "the node that was active (node $act) runs $TARGET and found itself healthy"; else bad "the node that was active (node $act) was not upgraded"; fi
+  t0=$(date +%s); x=""
+  while [ $(( $(date +%s) - t0 )) -lt 300 ]; do
+    x="$(hastate a)|$(hastate b)"
+    case "$x" in "yes MASTER BACKUP same same|yes BACKUP MASTER same same"|"yes BACKUP MASTER same same|yes MASTER BACKUP same same") break ;; esac
+    sleep 10
+  done
+  case "$x" in "yes MASTER BACKUP same same|yes BACKUP MASTER same same"|"yes BACKUP MASTER same same|yes MASTER BACKUP same same") ok "after the upgrade one node is active, the other standby, settings and certificate in step" ;;
+    *) bad "the pair after the upgrade (node a|node b): $x" ;; esac
+  vm send-stop s1 >/dev/null; out=$(vm send-wait s1 330); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  before=$(vm sent-before s1 $(( now - 2 )))
+  for n in a b; do connected "$n" 300 || true; settled "$n" 300 || true; done
+  after_break "upgrade of the pair" s1 "a b" "${R}A" "$LAST" "$before" 800
+  for n in a b; do doctor "$n" "node $n after the upgrade"; no_mail_server "$n"; done
+
+  phase "a setting the new version adds, changed on one node, reaches the other"
+  case "$(role a) $(role b)" in "MASTER BACKUP") act=a; sby=b ;; *) act=b; sby=a ;; esac
+  g "$act" 'esetlog set-state-report off' >/dev/null 2>&1; x=""
+  for _ in $(seq 1 12); do x=$(g "$sby" 'esetlog show-config | grep STATE_REPORT' 2>/dev/null); case "$x" in *no*) break ;; esac; sleep 5; done
+  case "$x" in *no*) ok "the state report turned off on the active node is off on the standby node ($x)" ;; *) bad "the state report turned off on the active node: the standby node has ${x:-no answer}" ;; esac
+  g "$sby" 'esetlog set-state-report on' >/dev/null 2>&1; x=""
+  for _ in $(seq 1 12); do x=$(g "$act" 'esetlog show-config | grep STATE_REPORT' 2>/dev/null); case "$x" in *yes*) break ;; esac; sleep 5; done
+  case "$x" in *yes*) ok "and turned on again on the standby node, on on the active node ($x)" ;; *) bad "the state report turned on again on the standby node: the active node has ${x:-no answer}" ;; esac
+  stream "stream to the shared address after the upgrade" s2 "$VIP" "${R}B" 10 30
+
+  if [ "$TARGET" != "$NEXT" ] && [ -f "$B/update-next.pgp" ]; then
+    phase "an upgrade of the pair that stopped half-way (to $NEXT) is finished by running it again, under a stream"
+    case "$(role a) $(role b)" in "MASTER BACKUP") act=a; sby=b ;; *) act=b; sby=a ;; esac
+    for n in a b; do vm put "$n" /pkg/update-next.pgp update-next.pgp || bad "the package could not be copied to node $n"; done
+    vm send s3 "$VIP" "${R}C" --rate 20 --seconds 2700 --ca /w/ca.pem --name syslog.vm.test
+    sleep 15; now=$(vm now); out=$(g "$act" 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1); sed 's/^/       /' <<< "$out"
+    # the window of the active node ends early, as a restart of the node or an administrator would end it, once it
+    # has asked the standby node to go first: the standby node upgrades, the active node does not
+    x=0; for _ in $(seq 1 30); do x=$(g "$act" "grep -c 'to upgrade to $NEXT first' /var/log/esetlog/update.log" 2>/dev/null); [ "${x:-0}" = 0 ] || break; sleep 2; done
+    g "$act" 'systemctl stop esetlog-update.service' >/dev/null 2>&1
+    if version_is "$sby" "$NEXT" 900 && kept "$sby" 600; then ok "the standby node (node $sby) runs $NEXT; the window of the active node was ended meanwhile"; else bad "the standby node (node $sby) was not upgraded"; fi
+    x=$(g "$act" 'cat /etc/esetlog/version; systemctl is-active esetlog-update.service' 2>/dev/null | tr '\n' ' ')
+    case "$x" in "$TARGET inactive "|"$TARGET failed ") ok "the active node (node $act) still runs $TARGET and its window has ended: the pair runs two versions" ;; *) bad "the active node after its window was ended: $x" ;; esac
+    # the node that runs the new version says where the command belongs, and its self-check warns once the two
+    # versions have lasted a quarter of an hour (the time is set back here)
+    out=$(g "$sby" 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1)
+    if grep -q "node $(tr ab AB <<< "$act") runs version $TARGET: run this command there" <<< "$out"; then ok "on the node that runs $NEXT the command names the node it belongs on"
+    else bad "the command on the node that runs $NEXT does not name the other node"; sed 's/^/       /' <<< "$out"; fi
+    out=$(g "$sby" 'echo $(( $(date +%s) - 1000 )) > /run/esetlog/ha-versions-since; /usr/local/sbin/esetlog-selfcheck; tail -n 3 /var/log/esetlog/selfcheck.log' 2>&1)
+    if grep -q "an upgrade of the pair stopped half-way" <<< "$out"; then ok "the self-check of that node warns of the two versions"
+    else bad "no warning of the two versions of the pair"; sed 's/^/       /' <<< "$out" | cut -c1-300; fi
+    # again, on the node with the older version
+    out=$(g "$act" 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1); sed 's/^/       /' <<< "$out"
+    grep -q "version $NEXT runs on this node already" <<< "$out" || bad "node $sby did not answer that it runs $NEXT already"
+    if version_is "$act" "$NEXT" 1200 && kept "$act" 600; then ok "run again on node $act, the upgrade finished: it runs $NEXT and found itself healthy"; else bad "the second run did not upgrade node $act"; fi
+    t0=$(date +%s); x=""
+    while [ $(( $(date +%s) - t0 )) -lt 300 ]; do
+      x="$(hastate a)|$(hastate b)"
+      case "$x" in "yes MASTER BACKUP same same|yes BACKUP MASTER same same"|"yes BACKUP MASTER same same|yes MASTER BACKUP same same") break ;; esac
+      sleep 10
+    done
+    case "$x" in "yes MASTER BACKUP same same|yes BACKUP MASTER same same"|"yes BACKUP MASTER same same|yes MASTER BACKUP same same") ok "after the second run one node is active, the other standby, settings and certificate in step" ;;
+      *) bad "the pair after the second run (node a|node b): $x" ;; esac
+    vm send-stop s3 >/dev/null; out=$(vm send-wait s3 330); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+    before=$(vm sent-before s3 $(( now - 2 )))
+    for n in a b; do connected "$n" 300 || true; settled "$n" 300 || true; done
+    after_break "upgrade of the pair in two runs" s3 "a b" "${R}C" "$LAST" "$before" 800
+    for n in a b; do doctor "$n" "node $n after the second run"; done
+    out=$(g "$sby" '/usr/local/sbin/esetlog-selfcheck; ls /run/esetlog/selfcheck/ha-version /run/esetlog/ha-versions-since 2>/dev/null')
+    [ -z "$out" ] && ok "the warning of the two versions is gone" || bad "the warning of the two versions stays: $out"
+  fi
+  for n in a b; do helpers "$n" "node $n at the end"; done
+
+  phase "the power button of the hypervisor, both nodes"
+  for n in a b; do out=$(vm powerdown "$n" 180) && ok "${out#*] }" || bad "$out"; done
+}
+
+NODES=a
+echo
+case "$SCEN" in
+  single) single ;;
+  pair) pair ;;
+  store) store ;;
+  from-release) from_release ;;
+  pair-from-release) pair_from_release ;;
+  load) load ;;
+  outage) outage ;;
+esac
+echo
+if [ "$fails" = 0 ]; then echo "===== $SCEN ($VARIANT): passed"; exit 0; fi
+echo "===== $SCEN ($VARIANT): FAILED ($fails checks)"; exit 1

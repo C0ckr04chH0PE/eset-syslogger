@@ -10,7 +10,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 in_container(){ [[ -f /.dockerenv ]] || grep -qE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; }
 
 echo "== shell syntax"
-SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/usr/local/lib/esetlog/*/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh tests/cli/*.sh tests/decide/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
+SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/usr/local/lib/esetlog/*/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh tests/cli/*.sh tests/decide/*.sh tests/ha/*.sh tests/vm/*.sh tests/load/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
 for f in "${SH_FILES[@]}"; do
   [[ -f "$f" ]] || { fail "not a file: $f (a pattern of the list matched nothing: is the source tree complete?)"; continue; }
   if head -1 "$f" | grep -q bash; then bash -n "$f" && ok "bash $f" || fail "$f"; else dash -n "$f" && ok "sh   $f" || fail "$f"; fi
@@ -98,6 +98,34 @@ out=$(dash -c '. rootfs/usr/local/lib/esetlog/nodes.sh; node_answers(){ [ "$1" !
 [[ "$out" == "10.10.20.6 10.10.20.8 10.10.20.5 10.10.20.7" ]] && ok "node helpers: nodes that answer go first" || fail "node helpers: nodes_live_first printed '$out'"
 dash -c '. rootfs/usr/local/lib/esetlog/nodes.sh; nodes_same_set "10.10.20.5 10.10.20.6" "10.10.20.6 10.10.20.5" && ! nodes_same_set "10.10.20.5 10.10.20.6" "10.10.20.5" && ! nodes_same_set "10.10.20.5" "10.10.20.6"' \
   && ok "node helpers: same set of nodes" || fail "node helpers: nodes_same_set"
+# address lists (addr.sh): an entry that lies inside another one is a conflict, the same entry twice is none. esetlog
+# refuses exactly the lists the firewall refuses: where nft is installed, it has to agree case by case
+acbad=0; acn=0
+while IFS='|' read -r list want; do
+  acn=$((acn + 1))
+  got=$(dash -c '. rootfs/usr/local/lib/esetlog/addr.sh; addr_conflict "$1"' sh "$list") || got=none
+  [[ "$got" == "$want" ]] || { fail "address lists: '$list' gave '$got', expected '$want'"; acbad=1; }
+  if command -v nft >/dev/null; then
+    printf 'table inet t {\n  set s { type ipv4_addr; flags interval; elements = { %s } }\n}\n' "${list// /, }" > "$T/ac.nft"
+    if nft -c -f "$T/ac.nft" 2>/dev/null; then nf=none; else nf=refused; fi
+    [[ ( "$want" == none && "$nf" == none ) || ( "$want" != none && "$nf" == refused ) ]] \
+      || { fail "address lists: '$list' is '$want' for esetlog, and nft says $nf"; acbad=1; }
+  fi
+done <<'CASES'
+192.0.2.1 192.0.2.1|none
+192.0.2.1 192.0.2.2|none
+192.0.2.0/24 192.0.2.0/24|none
+192.0.2.0/24 192.0.2.7/24|none
+192.0.2.1/32 192.0.2.1|none
+192.0.2.0/25 192.0.2.128/25|none
+192.0.2.0/24 192.0.3.0/24 198.51.100.7|none
+192.0.2.0/24 192.0.2.5|192.0.2.5 lies in 192.0.2.0/24
+192.0.2.5 192.0.2.0/24|192.0.2.5 lies in 192.0.2.0/24
+192.0.2.0/24 192.0.2.128/25|192.0.2.128/25 lies in 192.0.2.0/24
+192.0.2.0/23 192.0.3.9|192.0.3.9 lies in 192.0.2.0/23
+198.51.100.7 192.0.2.0/24 10.0.0.0/8 10.20.30.40|10.20.30.40 lies in 10.0.0.0/8
+CASES
+[[ "$acbad" == 0 ]] && ok "address lists: $acn cases, an entry inside another one is found$(command -v nft >/dev/null && echo ', as nft sees it')"
 
 echo "== nftables ruleset"
 if command -v nft >/dev/null; then

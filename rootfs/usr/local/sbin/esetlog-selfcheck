@@ -123,6 +123,15 @@ if ha_enabled; then
       clear ha-peer
       if [ "$(ha_peer idfp)" != "$(ha_identity_fp)" ]; then warn ha-cert "HA pair: the nodes present different certificates (esetlog ha status; esetlog ha sync)"; else clear ha-cert; fi
       if [ "$(ha_peer sdig)" != "$(ha_settings_digest)" ]; then warn ha-settings "HA pair: the shared settings differ between the nodes (esetlog ha status; esetlog ha sync)"; else clear ha-settings; fi
+      # two versions for more than a quarter of an hour: an upgrade of the pair that stopped half-way (the standby
+      # node upgrades first, so two versions for some minutes are as it should be)
+      pv=$(ha_peer version); mv=$(cat /etc/esetlog/version 2>/dev/null); vs=/run/esetlog/ha-versions-since
+      if [ -n "$pv" ] && [ -n "$mv" ] && [ "$pv" != "$mv" ]; then
+        [ -s "$vs" ] || date +%s > "$vs"
+        if [ $(( $(date +%s) - $(cat "$vs") )) -ge 900 ]; then
+          warn ha-version "HA pair: node $ot runs version $pv, this node $mv: an upgrade of the pair stopped half-way (esetlog upgrade status and esetlog ha log tell why); run it again on the node with the older version (docs/HA.md, Updates)"
+        fi
+      else rm -f "$vs"; clear ha-version; fi
     else warn ha-peer "HA pair: node $ot does not answer on the channel for $(ha_peer_age) s"; fi
     # who holds the shared address: this node per its interfaces, the other node per its published state while
     # recent, else (channel down, LAN cut) per an ARP duplicate address probe on the WAN side (answered when another

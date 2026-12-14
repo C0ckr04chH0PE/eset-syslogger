@@ -1,0 +1,38 @@
+# What the releases take from outside the repository, looked at once a week (scripts/check-stale.sh): the run fails
+# when the key of Wazuh's package repository that every appliance carries expires within 90 days (a release with the
+# renewed key has to reach the appliances before); its notes name a newer Wazuh agent, the age of the pinned Debian
+# image and package snapshot, and packages of the installer's live system that Debian has newer today. No secrets;
+# the token can only read.
+name: stale
+
+on:
+  schedule:
+    - cron: '29 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: debian:trixie
+    steps:
+      - name: tools
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends git ca-certificates curl gnupg
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: scripts/check-stale.sh
+        env:
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download
+        run: |
+          rc=0; bash scripts/check-stale.sh > stale.txt || rc=$?
+          cat stale.txt
+          # the notes and failures also on the run's summary page
+          sed -n 's/^note /::notice::/p; s/^FAIL /::error::/p' stale.txt
+          exit "$rc"

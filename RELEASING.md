@@ -1,23 +1,27 @@
 # Releasing
 
 Every release ships both: a new installer ISO for new installations and a signed upgrade package for the installed
-appliances. One build makes both from the same tree, with the same payload. Before publishing, both ways are tried:
-a fresh installation from the new ISO, and an upgrade with the package of an appliance that runs the previous
-release.
+appliances. One build makes both from the same tree, with the same payload. Before publishing, both ways are tried
+on virtual machines ([Tests before a release](#tests-before-a-release)): a fresh installation from the new ISO, and
+an upgrade with the package of an appliance that runs the previous release.
 
 1. Set the version in `VERSION` and describe the changes in `CHANGELOG.md`.
 2. Build on Linux, or anywhere with Docker: `./installer/build-iso.sh`. It writes
-   `out/eset-syslogger-installer-<version>.iso` with the package list of its live system (`.packages`) and
-   `out/eset-syslogger-update-<version>.tar.xz` (the upgrade package for installed appliances), each with a
-   `.sha256` file. The inputs of the build are pinned ([Pinned build inputs](#pinned-build-inputs)).
+   `out/eset-syslogger-installer-<version>.iso` with the package list of its live system (`.packages`) and what
+   the medium was built from (`.build-info`: the Debian image, the package snapshot, the build container, the
+   Wazuh agent), and `out/eset-syslogger-update-<version>.tar.xz` (the upgrade package for installed appliances).
+   The inputs of the build are pinned ([Pinned build inputs](#pinned-build-inputs)).
 3. Sign the upgrade package: `./installer/sign-update.sh <key id>`. It writes
    `out/eset-syslogger-update-<version>.pgp` and checks it against the keys the appliances trust.
-4. Sign the checksums of the release: `./installer/sign-release.sh <key id>`. It writes `out/SHA256SUMS` (the ISO
-   and its package list, the signed upgrade package, the files for the Wazuh manager) and its signature
-   `out/SHA256SUMS.asc`, and checks the signature the same way.
-5. Publish the ISO, its `.packages` list, the signed package, `wazuh/eset-syslogger-rules.xml`,
-   `wazuh/eset-syslogger-dedup.sh` with `wazuh/eset-syslogger-dedup-pipeline.json`, `SHA256SUMS` and
-   `SHA256SUMS.asc`.
+4. Sign the checksums of the release: `./installer/sign-release.sh <key id>`. It writes `out/SHA256SUMS` (the ISO,
+   its `.packages` and `.build-info` files, the package list of an installed appliance when
+   `out/eset-syslogger-appliance-<version>.packages` is there, the signed upgrade package, the files for the Wazuh
+   manager) and its signature `out/SHA256SUMS.asc`, and checks the signature the same way.
+5. Publish the ISO with its `.packages` and `.build-info` files, the package list of the installed appliance, the
+   signed package, `wazuh/eset-syslogger-rules.xml`, `wazuh/eset-syslogger-dedup.sh` with
+   `wazuh/eset-syslogger-dedup-pipeline.json`, `SHA256SUMS` and `SHA256SUMS.asc`.
+6. Start the workflow `rebuild` for the new tag (Actions, "Run workflow"): it builds the tag again and compares the
+   result with the published checksums ([Pinned build inputs](#pinned-build-inputs)).
 
 The signing scripts call `gpg`; `GPG` names another one, for example Gpg4win's from Git Bash on Windows:
 `GPG="/c/Program Files/GnuPG/bin/gpg.exe" ./installer/sign-release.sh <key id>`.
@@ -63,16 +67,50 @@ the same inputs and an input that changed stops the build instead of slipping in
 
 `SOURCE_DATE_EPOCH` (default: the snapshot time) dates every file the build writes into its archives and onto the
 medium. With these pins, two builds of the same tree give the same ISO, package list and upgrade package, bit for
-bit (checked for 1.0.1 and 1.1.0 by building them twice): a release can be built again from its tag, with
-`WAZUH_AGENT_VERSION` set to the agent version its release notes name, and compared with its `SHA256SUMS`. The
-packages the appliance installs at its first start come from the mirror chosen in the wizard, at that time: they are
-current security updates, not part of the build. A value set in the environment wins over the file;
-`DEBIAN_SNAPSHOT=none` builds from the current packages of deb.debian.org.
+bit: a release can be built again from its tag, with `WAZUH_AGENT_VERSION` set to the agent version it names (in
+its `.build-info` file; the releases before 1.2.0 in their notes), and compared with its `SHA256SUMS`. The host
+does not matter: the build sets the modes and the owner of everything it packs, and the same tree came out the same
+through a shared folder of Docker Desktop on Windows (every file executable, owned by root) and from a Linux file
+system with plain modes and another owner. `scripts/rebuild-release.sh <repository> <tag>` does all of it: it
+clones the tag, checks the signature of the release's checksums, builds, and compares the ISO, the package list and
+the content of the signed upgrade package (1.1.1 came out the same that way); the workflow `rebuild` runs it on
+GitHub, in this repository or in a fork. The releases before 1.2.0 were built through such a shared folder and
+their media kept some of its modes: for their tags the script makes every file of its clone executable before it
+builds. The packages the appliance installs at its first start come from the mirror chosen in the wizard, at that
+time: they are current security updates, not part of the build. A value set in the environment wins over the
+file; `DEBIAN_SNAPSHOT=none` builds from the current packages of deb.debian.org.
 
 To move the pins on for a release: the newest dated directory under `https://cloud.debian.org/images/cloud/trixie/`
 with the `SHA512SUMS` line of `debian-13-generic-amd64-<date>.qcow2`, a snapshot time that lies in the past,
 and the digest `docker pull debian:trixie` prints. cloud.debian.org keeps dated images for some months, so an old
 pin can stop working; the build then says so.
+
+## Tests before a release
+
+`tests/vm/` installs the appliance from the ISO on virtual machines (QEMU with KVM, in a container; a Wazuh manager
+with the rules in another one) and counts every test event at the manager. The release keys sign releases only, so
+the tests run on a test build of the same tree whose appliances trust a key made for the run:
+
+```
+tests/vm/build.sh <directory>                  # the ISO and upgrade packages, signed with a throwaway key
+tests/vm/run.sh single <directory>             # installation, streams, restart, power cut, port scan, upgrade, rollback
+VARIANT=pve-bios tests/vm/run.sh single <directory>
+tests/vm/run.sh pair <directory>               # an HA pair: pairing, power cut of the active node, upgrade of the pair
+tests/vm/run.sh store <directory>              # a full event store while the manager is away
+PREVIOUS=<ISO of the last release> tests/vm/run.sh from-release <directory>        # the upgrade from the last release
+PREVIOUS=<ISO of the last release> tests/vm/run.sh pair-from-release <directory>   # the same for an HA pair
+```
+
+Each run ends with `passed` or the checks that failed, and leaves its logs in a directory it names. The run of
+`single` also writes the package list of the installed appliance (`appliance-a.packages` in its logs): copy it to
+`out/eset-syslogger-appliance-<version>.packages` before signing. GitHub Actions runs the same scenarios every week
+and on request (workflow `vm`), the two upgrades from the latest published release.
+
+The signed files of the release are tried the same way before they are published. A directory with the release's
+ISO as `installer.iso`, its signed package as `update-this.pgp` and a file `versions` (the version on each of its
+two lines) holds no test key, so `single` and `pair` install the release itself and leave the upgrade steps out,
+and `from-release` and `pair-from-release` upgrade appliances of the last release with the signed package, as their
+administrators will.
 
 ## Upgrade packages
 

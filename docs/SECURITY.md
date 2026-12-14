@@ -5,6 +5,14 @@
 Please do not report a security problem in a public issue. Use "Report a vulnerability" on the Security tab of
 this repository (GitHub private vulnerability reporting): only the maintainers see the report.
 
+## Supported versions
+
+The newest release is the supported one. A fix comes as a new release: a new ISO and a signed upgrade package, which
+installed appliances take with `esetlog upgrade` ([OPERATIONS.md](OPERATIONS.md), "Upgrading the appliance"); older
+releases are not changed. A package upgrades an appliance of version 1.0.0 or later directly, unless its release
+notes name a version to pass through. Between releases the appliance installs Debian's updates itself, every day
+("Updates" there); the Wazuh agent keeps its version until `esetlog agent-upgrade`.
+
 ## Threat model
 
 The appliance sits between the internet (ESET's data centers) and the SIEM network. It is the only system that
@@ -53,7 +61,9 @@ connections from the allowed addresses are accepted and logged with their real s
 * SSH is off unless enabled (the server package stays installed, disabled and masked, so `esetlog ssh-enable`
   needs no download); then: LAN address only, the administrator account only, its key (or its password until a
   key is added with `ssh-copy-id`, then `esetlog ssh-keys-only`), no root login, no forwarding, limited retries,
-  firewall-restricted sources.
+  firewall-restricted sources. The key may be a hardware-backed one (`sk-ssh-ed25519@openssh.com`, a FIDO2 token).
+  With a key of their own for each administrator in the account's `authorized_keys`, the login record names the key
+  used (its fingerprint, in `/var/log/auth.log`, which reaches the manager).
 * nftables default-deny in both directions, drops logged (10 per minute, bursts of 20) and copied from the kernel log
   into `firewall.log` by `esetlog-fwlog` (the receiver cannot read kernel messages), update window with dynamic
   allow-list instead of a permanent exception for the CDN ranges.
@@ -65,6 +75,16 @@ connections from the allowed addresses are accepted and logged with their real s
   namespaces, no realtime, no writable executable memory), bounded disk-assisted queue; it starts only with the
   firewall up (`Requires=` and `After=nftables.service`, the same for SSH). Values taken from received messages
   are written with control characters removed and under fixed tags.
+* The appliance's own services. What reads from the network has no root rights and a full sandbox: the receiver
+  (above) and `esetlog-fwlog`, which copies the firewall's drops from the journal (the receiver's user, no network,
+  no capabilities). The helpers of the event store run as root, because they read the receiver's files and the
+  agent's processes and restart services, but they need nothing of the system itself: for the delivery guard
+  (`esetlog-watchdog`), the retention (`esetlog-cleanup`), the hourly files (`esetlog-precreate`), the self-check and
+  the state report, `/usr`, `/boot` and `/etc` are read-only and the home directories out of reach, their temporary
+  files are their own, and they cannot gain privileges, load kernel modules or read the kernel log. The helpers that
+  administer the system keep root's full rights by their task: the update window (packages), the upgrade and its
+  rollback (the appliance's code), the pair's daemon (the settings and the certificate the other node sends), the
+  console banner (`/etc/issue`). `systemd-analyze security <unit>` shows each unit's settings.
 * Root never writes through a path the receiver controls. The event store (`/var/log/eset`) belongs to root with
   the sticky bit: the receiver adds its files there but cannot rename or replace others, and the event files are
   created with the receiver's rights. The delivery guard's feed directory in it (`feed/`) is root's alone: the guard
@@ -124,8 +144,9 @@ it, and so does every upgrade; a second run changes nothing. It sets:
   `MaxStartups 10:30:60`.
 * sudo with its own log (`/var/log/sudo.log`) and a 15 minute timeout; `su` for root only (pam_wheel with an
   empty group); cron installed and running, as the benchmark asks (the appliance's own jobs are systemd timers),
-  crontab for root only; `grub.cfg` and the cron directories readable by root only (an apt hook keeps `grub.cfg` at
-  0600 after kernel updates); an idle shell ends after 15 minutes.
+  without the mail server Debian recommends with it, crontab for root only; `grub.cfg` and the cron directories
+  readable by root only (an apt hook keeps `grub.cfg` at 0600 after kernel updates); an idle shell ends after 15
+  minutes.
 * PAM: pam_faillock (5 failures, 15 minutes), the last 24 passwords remembered, pwquality (14 characters, every
   character class, no dictionary word, also for root), no empty passwords; at least one day between password
   changes and a warning 7 days before an expiry.
@@ -178,8 +199,14 @@ account names matched with a bracket expression the agent's regex engine lacks (
 
 ## Residual risks and recommendations
 
-* ESET does not buffer: an appliance outage loses events for its duration. Run the update window at a quiet time
-  and monitor heartbeats (rule 100598 and the audit log).
+* An outage of the appliance can lose events: ESET does not document what it does with events it cannot deliver.
+  In the tests it kept those of breaks of 2 to 22 minutes and delivered them afterwards ([ESET.md](ESET.md)); for
+  longer breaks count them as lost. What ESET's side had already handed to a connection that then ended is lost as
+  well, as with any Syslog over TCP, and so is what the receiver had read and not yet written to its files when the
+  power fails (nothing or a few events at the usual rates, up to some thousands while events arrive faster than the
+  disk takes them; [DESIGN.md](DESIGN.md), "Why files, not a socket into the agent"). Run the update window at a
+  quiet time and monitor heartbeats (rule 100598 and the audit log); an HA pair shortens the break to seconds
+  ([HA.md](HA.md)).
 * Delivery to the manager: Wazuh has no end-to-end acknowledgement per event; the appliance derives one from the
   manager's answers to the agent's keepalives and sends again whatever is not confirmed
   ([DESIGN.md](DESIGN.md), "Delivery to the manager"). What remains:
@@ -213,7 +240,8 @@ account names matched with a bracket expression the agent's regex engine lacks (
 * The Wazuh logcollector parses the event files as root (Wazuh design); the receiver that handled the bytes first
   runs unprivileged.
 * The appliance stores personal data (usernames, URLs, command lines). Apply your retention and access policies to
-  the appliance and to the Wazuh indexer.
+  the appliance and to the Wazuh indexer. On the appliance the event files are readable by root and by the
+  receiver's account only (the administrator reads them through sudo), for `RETENTION_DAYS` (7 to 14).
 * `TEST_SOURCES` is a convenience for commissioning; empty it in production builds.
 * Keep the Wazuh manager's agent key for the appliance unique; re-deployments under the same name require removing
   the old agent on the manager.

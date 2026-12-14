@@ -98,14 +98,18 @@ answering from two machines), node B gives way for five minutes and node A annou
 Events: each event reaches one node only, so the pair adds no duplicates. When the shared address moves, ESET's
 connection breaks and ESET connects again to the same address, now on the other node. What the failed node had
 received but the manager had not confirmed stays on its disk and is delivered when it comes back (delivery at least
-once, as on one appliance). What a sender writes into its connection while the address moves reaches neither node.
+once, as on one appliance). The nodes do not copy events to each other: a node that never comes back takes along
+what it had not delivered (seconds of events while the manager answers; everything it received since the manager
+stopped answering otherwise), so keep its disk when you replace a failed node. What a sender writes into its
+connection while the address moves reaches neither node.
 In the drills, at five test events a second: up to three events in a planned switchover, a WAN link failure or a
 stopped receiver, and the events of the 3.5 seconds until the standby node notices that the active node went down
 (19 events). In the release tests of 1.1.1, at twenty a second: 23 events (1.2 seconds) in the switchover of a pair
-upgrade, and 95 (4.8 seconds) when the active node lost its power. Whether ESET sends such an event again is not
-documented by ESET. Copies of events, sent again by the
-appliance or by ESET, can be stored only once in the Wazuh indexer ([wazuh/README.md](../wazuh/README.md), section
-6), and a copy of an alert that mails is not mailed again (section 1 there, repeat rules).
+upgrade, and 95 (4.8 seconds) when the active node lost its power; in the tests of 1.2.0 on virtual machines
+(`tests/vm`), at the same rate: 17 events (0.9 seconds) and 68 (3.4 seconds). Whether ESET sends such an event
+again is not documented by ESET. Copies of events, sent again by the appliance or by ESET, can be stored only once
+in the Wazuh indexer ([wazuh/README.md](../wazuh/README.md), section 6), and a copy of an alert that mails is not
+mailed again (section 1 there, repeat rules).
 
 ESET PROTECT does not connect again at once. Tests with ESET PROTECT in the cloud showed that it notices the broken
 connection only when it writes into it (the next heartbeat or event, which the other node refuses), and it opens a
@@ -153,6 +157,17 @@ An upgrade of the appliance itself (`esetlog upgrade <package>` on either node, 
 "Upgrading the appliance") goes the same way at once: the other node receives the package over the channel and
 checks its signature, the standby node upgrades and restarts, and the active node hands the shared address over and
 upgrades only when the standby node runs the new version and is healthy.
+
+An upgrade of the pair can stop half-way: the standby node runs the new version, the active node the old one. The
+upgraded node reports only after half a minute of passing checks, and from 1.2.0 on the active node asks it for
+five minutes to take the shared address before it gives up (a node of version 1.0 or 1.1 asks once, so an upgrade
+from these versions stops when the other node is not ready at that moment). The pair works on two versions, and
+nothing is lost. `esetlog ha status` shows the version of both nodes; the update log of the node that stopped
+says `UPDATE STOPPED` and why (rule 100659), and the self-check of the upgraded node warns once the two versions
+have lasted a quarter of an hour. To finish, run the upgrade again on the node that still runs the older version
+(`esetlog upgrade <package>`): the other node answers that it runs the version already, and the upgrade goes on
+from there. If the node with the older version is the standby one, hand the shared address to it first
+(`esetlog ha switchover` on the active node).
 
 `esetlog ha prefer a` (or `b`; `HA_PREFER` in an answers file) makes one node the preferred active node: after both
 nodes are updated, the role goes back to it. A node whose other node does not answer installs updates but does not

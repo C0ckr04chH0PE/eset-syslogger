@@ -10,7 +10,8 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   Command                              Description
   -----------------------------------  ------------------------------------------------------------------
   STATUS
-  status                               overview: services, agent, certificate, listener, tenants, files
+  status [--json]                      overview: services, agent, certificate, listener, tenants, files
+                                       (--json: the state as one JSON object, for scripts and monitoring)
   doctor                               pass/fail health check with hints
   selfcheck-now                        run the periodic self-check now and show its last warnings
   test-tls                             local TLS handshake against the receiver on port 6514
@@ -27,6 +28,9 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   fw                                   the active firewall ruleset
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
+  trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
+                                       no keys, no passwords)
 
   OPERATE
   fw-reload                            re-render the firewall from the configuration and load it
@@ -54,6 +58,8 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   set-delivery-guard auto|off          the delivery guard: auto (holds the events back while the manager does not
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
+  set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
+                                       (rule 100627): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)

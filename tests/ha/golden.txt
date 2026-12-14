@@ -926,7 +926,50 @@ systemctl stop keepalived
 sleep 1
 ssh state
 systemctl start keepalived
-### 57: node a: esetlog-ha [hold] [on]
+### 57: node a: esetlog-ha [switchover] [--wait] [10]
+case: role MASTER; vip; peer FAULT
+exit 1
+node B is not ready to take over (role: FAULT, health: ok): asked again for up to 10 s
+ERROR: node B is not ready to take over (role: FAULT, health: ok); --force hands over anyway
+-- files:
+-- calls:
+ssh state
+sleep 5
+ssh state
+sleep 5
+ssh state
+### 58: node a: esetlog-ha [switchover] [--wait] [10] [--reason] [a test]
+case: role MASTER; vip; peer FAULT; second BACKUP; after MASTER
+exit 0
+node B is not ready to take over (role: FAULT, health: ok): asked again for up to 10 s
+node B holds the shared address now; node A is standby
+-- files:
+  new /run/esetlog/ha/switchover-out (-rw-r--r-- root:root)
+    <empty>
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (a test)
+-- calls:
+ssh state
+sleep 5
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+systemctl start keepalived
+### 59: node a: esetlog-ha [switchover] [--wait] [5]
+case: role MASTER; vip; peer BACKUP; answer switchover "ERROR busy"
+exit 1
+node B did not accept the switchover: ERROR busy: asked again for up to 5 s
+ERROR: node B did not accept the switchover: ERROR busy
+-- files:
+-- calls:
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+### 60: node a: esetlog-ha [hold] [on]
 case: role MASTER; vip; peer BACKUP; after MASTER
 exit 0
 node B holds the shared address now; node A is standby
@@ -946,13 +989,13 @@ systemctl stop keepalived
 sleep 1
 ssh state
 systemctl start keepalived
-### 58: node a: esetlog-ha [push] [settings]
+### 61: node a: esetlog-ha [push] [settings]
 case: rm -f $V/paired
 exit 1
 ERROR: not paired yet
 -- files:
 -- calls:
-### 59: node a: esetlog-ha [push] [settings]
+### 62: node a: esetlog-ha [push] [settings]
 exit 0
 OK settings
 -- files:
@@ -989,7 +1032,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 60: node a: esetlog-ha [push] [settings] [--changed]
+### 63: node a: esetlog-ha [push] [settings] [--changed]
 exit 0
 OK settings
 -- files:
@@ -1027,7 +1070,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 61: node a: esetlog-ha [push] [settings]
+### 64: node a: esetlog-ha [push] [settings]
 case: answer settings "ERROR the settings of this node count"
 exit 1
 ERROR the settings of this node count
@@ -1065,7 +1108,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 62: node a: esetlog-ha [push] [identity]
+### 65: node a: esetlog-ha [push] [identity]
 exit 0
 OK identity
 -- files:
@@ -1073,25 +1116,25 @@ OK identity
 ssh request identity
   | <EPOCH>
   | (the certificate bundle)
-### 63: node b: esetlog-ha [push] [identity]
+### 66: node b: esetlog-ha [push] [identity]
 case: touch $V/identity-placeholder
 exit 1
 ERROR: this node holds no certificate of the pair yet
 -- files:
 -- calls:
-### 64: node a: esetlog-ha [push] [tasks]
+### 67: node a: esetlog-ha [push] [tasks]
 exit 0
 OK tasks
 -- files:
 -- calls:
 ssh request tasks
   | Weekly scan"On-demand scan"<DAY>
-### 65: node a: esetlog-ha [push] [nothing]
+### 68: node a: esetlog-ha [push] [nothing]
 exit 1
 ERROR: push settings|identity|tasks
 -- files:
 -- calls:
-### 66: node a: esetlog-ha [daemon]
+### 69: node a: esetlog-ha [daemon]
 exit 143
 -- files:
   changed /run/esetlog/ha/state.json
@@ -1099,7 +1142,7 @@ exit 143
     >   "t": "<EPOCH>",
 -- calls:
 ssh state
-### 67: node a: esetlog-ha [daemon]
+### 70: node a: esetlog-ha [daemon]
 case: nopeer; touch -d "-2 min" $R/peer.json
 exit 143
 -- files:
@@ -1110,7 +1153,7 @@ exit 143
     > <TIME> PEER UNREACHABLE: node B (192.0.2.11) has not answered on the channel for <N> s
 -- calls:
 ssh state
-### 68: node a: esetlog-ha [daemon]
+### 71: node a: esetlog-ha [daemon]
 case: nopeer; rm -f $R/peer.json
 exit 143
 -- files:
@@ -1121,7 +1164,7 @@ exit 143
     > <TIME> PEER UNREACHABLE: node B (192.0.2.11) does not answer on the channel (port 6515)
 -- calls:
 ssh state
-### 69: node a: esetlog-ha [daemon]
+### 72: node a: esetlog-ha [daemon]
 case: peer MASTER ".sdig=\"0000000000000000\" | .sver=\"1765000000\""
 exit 143
 -- files:
@@ -1165,7 +1208,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 70: node a: esetlog-ha [daemon]
+### 73: node a: esetlog-ha [daemon]
 case: peer MASTER ".sdig=\"0000000000000000\" | .sver=\"1765900000\""
 exit 143
 -- files:
@@ -1177,7 +1220,7 @@ exit 143
     >   "t": "<EPOCH>",
 -- calls:
 ssh state
-### 71: node a: esetlog-ha [daemon]
+### 74: node a: esetlog-ha [daemon]
 case: peer MASTER ".idfp=\"00000000000000000000000000000000\" | .idver=\"1765000000\""
 exit 143
 -- files:
@@ -1190,7 +1233,7 @@ ssh state
 ssh request identity
   | <EPOCH>
   | (the certificate bundle)
-### 72: node a: esetlog-ha [daemon]
+### 75: node a: esetlog-ha [daemon]
 case: role MASTER; vip; peer BACKUP ".tasks=\"0000000000000000\""
 exit 143
 -- files:
@@ -1212,7 +1255,7 @@ exit 143
 ssh state
 ssh request tasks
   | Weekly scan"On-demand scan"<DAY>
-### 73: node a: esetlog-ha [daemon]
+### 76: node a: esetlog-ha [daemon]
 case: role MASTER; vip; peer MASTER ".vip=\"yes\""
 exit 143
 -- files:
@@ -1225,7 +1268,7 @@ exit 143
     >   "vip": "yes",
 -- calls:
 ssh state
-### 74: node a: esetlog-ha [daemon]
+### 77: node a: esetlog-ha [daemon]
 case: echo "198.51.100.54 198.51.100.55" > $V/eth0-dns
 exit 143
 -- files:
@@ -1243,7 +1286,7 @@ exit 143
 resolvectl dns eth0 198.51.100.54 198.51.100.55
 networkctl reload
 ssh state
-### 75: node a: esetlog-ha [daemon]
+### 78: node a: esetlog-ha [daemon]
 case: echo "198.51.100.54 198.51.100.55" > $V/eth0-dns; role MASTER; vip; peer BACKUP
 exit 143
 -- files:
@@ -1262,7 +1305,7 @@ exit 143
 -- calls:
 resolvectl dns eth0 198.51.100.54 198.51.100.55
 ssh state
-### 76: node a: esetlog-ha [daemon]
+### 79: node a: esetlog-ha [daemon]
 case: touch $V/update-verify
 exit 143
 -- files:
@@ -1271,13 +1314,25 @@ exit 143
     >   "t": "<EPOCH>",
 -- calls:
 ssh state
-### 77: node a: esetlog-ha [daemon]
+### 80: node a: esetlog-ha [daemon]
 case: touch -d "@$(( $(booted) - 10 ))" $V/update-verify
 exit 143
 -- files:
   changed /run/esetlog/ha/state.json
     <   "t": "4102444800",
     >   "t": "<EPOCH>",
+  new /run/esetlog/ha/update-ready (-rw-r--r-- root:root)
+    1
+-- calls:
+ssh state
+### 81: node a: esetlog-ha [daemon]
+case: echo 14 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-verify
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /run/esetlog/ha/update-ready
   removed /var/lib/esetlog/ha/update-verify
   new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
     done-ok <DAY> <EPOCH> after restart
@@ -1285,7 +1340,26 @@ exit 143
     > <TIME> update of node A finished: restarted and healthy (role standby)
 -- calls:
 ssh state
-### 78: node a: esetlog-ha [daemon]
+### 82: node a: esetlog-ha [daemon]
+case: touch $V/hold; echo 7 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-verify
+exit 143
+-- files:
+  new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)
+    held as standby (esetlog ha hold off)
+  changed /run/esetlog/ha/state.json
+    <   "hold": "no",
+    >   "hold": "yes",
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /run/esetlog/ha/update-ready
+  removed /var/lib/esetlog/ha/update-verify
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    failed <DAY> <EPOCH> not healthy after restart: held as standby (esetlog ha hold off)
+  changed /var/log/esetlog/ha.log
+    > <TIME> UPDATE STOPPED: node A is not healthy 15 minutes after the update restart (held as standby (esetlog ha hold off)); the other node does not update today
+-- calls:
+ssh state
+### 83: node a: esetlog-ha [daemon]
 case: touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason
   touch -d "@$(( $(booted) - 1000 ))" $V/update-verify
 exit 143
@@ -1304,7 +1378,7 @@ exit 143
     > <TIME> UPDATE STOPPED: node A is not healthy 15 minutes after the update restart (held as standby (esetlog ha hold off)); the other node does not update today
 -- calls:
 ssh state
-### 79: node a: esetlog-ha [daemon]
+### 84: node a: esetlog-ha [daemon]
 case: cfg HA_PREFER b; role MASTER; vip; printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
   peer BACKUP ".upd=\"done-ok $(date +%F) 1765400000 after restart\" | .sdig=\"$(sdig_now)\""; after MASTER
 exit 143
@@ -1341,7 +1415,7 @@ systemctl stop keepalived
 sleep 1
 ssh state
 systemctl start keepalived
-### 80: node a: esetlog-ha [daemon]
+### 85: node a: esetlog-ha [daemon]
 case: inbox 100 ping; inbox 101 tasks "Monthly scan\"Run command\"2026-12-03\n"; inbox 102 bogus; inbox abc ping
   inbox 103 switchover; inbox 104 update-start; inbox 105 upgrade-start; inbox 106.hello part
 exit 143
@@ -1378,7 +1452,7 @@ systemctl -q is-active esetlog-update.service
 systemctl start --no-block esetlog-update.service
 systemctl -q is-active esetlog-update.service
 systemctl start --no-block esetlog-update.service
-### 81: node a: esetlog-ha [daemon]
+### 86: node a: esetlog-ha [daemon]
 case: role MASTER; vip; peer BACKUP; inbox 107 update-start; echo esetlog-update.service >> $SIM/active; inbox 108 upgrade-start
 exit 143
 -- files:
@@ -1403,7 +1477,7 @@ exit 143
 -- calls:
 ssh state
 systemctl -q is-active esetlog-update.service
-### 82: node a: esetlog-ha [daemon]
+### 87: node a: esetlog-ha [daemon]
 case: settings_from 1765500000 RETENTION_DAYS=9 > $V/inbox/109.settings; chown esetlog-peer $V/inbox/109.settings
 exit 143
 -- files:
@@ -1434,7 +1508,7 @@ systemctl daemon-reload
 keepalived -t -f /etc/keepalived/keepalived.conf.new
 systemctl reset-failed rsyslog
 systemctl restart rsyslog
-### 83: node a: esetlog-ha [daemon]
+### 88: node a: esetlog-ha [daemon]
 case: settings_from 1765000000 RETENTION_DAYS=9 > $V/inbox/110.settings; chown esetlog-peer $V/inbox/110.settings
 exit 143
 -- files:
@@ -1446,7 +1520,7 @@ exit 143
     OK not applied: the settings of this node count (version <EPOCH>, sent <EPOCH>)
 -- calls:
 ssh state
-### 84: node a: esetlog-ha [daemon]
+### 89: node a: esetlog-ha [daemon]
 case: identity_from 1765600000 > $V/inbox/111.identity; inbox 112 identity "1765600000\nnot a bundle"
 exit 143
 -- files:
@@ -1466,19 +1540,47 @@ exit 143
 ssh state
 systemctl reset-failed rsyslog
 systemctl restart rsyslog
-### 85: node a: esetlog-ha [pair]
+### 90: node a: esetlog-ha [daemon]
+case: inbox 113 upgrade-stage "a package"
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  new /run/esetlog/ha/upgrade-runs-here (-rw-r--r-- root:root)
+    <empty>
+  removed /var/lib/esetlog/ha/inbox/113.upgrade-stage
+  new /var/lib/esetlog/ha/outbox/113.resp (-rw-r----- root:esetlog-peer)
+    OK version 0.0.0-test runs on this node already
+-- calls:
+ssh state
+esetlog-upgrade stage /var/lib/esetlog/ha/work.113 (HA_FROM_PEER=1)
+### 91: node a: esetlog-ha [daemon]
+case: touch $R/upgrade-runs-here; inbox 114 upgrade-stage "a package"
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /run/esetlog/ha/upgrade-runs-here
+  removed /var/lib/esetlog/ha/inbox/114.upgrade-stage
+  new /var/lib/esetlog/ha/outbox/114.resp (-rw-r----- root:esetlog-peer)
+    ERROR: the signature does not verify with the release key of this appliance, or the package is damaged
+-- calls:
+ssh state
+### 92: node a: esetlog-ha [pair]
 exit 0
 already paired
 -- files:
 -- calls:
-### 86: node a: esetlog-ha [pair]
+### 93: node a: esetlog-ha [pair]
 case: rm -f $V/paired
 exit 1
 -- files:
   changed /var/log/esetlog/ha.log
     > <TIME> pairing: no pairing password in the configuration (esetlog ha pair asks for it)
 -- calls:
-### 87: node a: esetlog-ha [unpair]
+### 94: node a: esetlog-ha [unpair]
 exit 0
 -- files:
   changed /etc/esetlog/ha/known_hosts
@@ -1494,11 +1596,11 @@ exit 0
   changed /var/log/esetlog/ha.log
     > <TIME> unpaired: the keys of node B are removed (esetlog ha pair pairs again)
 -- calls:
-### 88: node a: esetlog-ha [keys]
+### 95: node a: esetlog-ha [keys]
 exit 0
 -- files:
 -- calls:
-### 89: node a: esetlog-ha [keys]
+### 96: node a: esetlog-ha [keys]
 case: rm -f $E/*_ed25519* $E/known_hosts /etc/ssh/esetlog-peer.authorized_keys
 exit 0
 -- files:
@@ -1517,7 +1619,7 @@ exit 0
 -- calls:
 ssh-keygen -q -t ed25519 -N  -C esetlog-ha-a-host -f /etc/esetlog/ha/ssh_host_ed25519_key
 ssh-keygen -q -t ed25519 -N  -C esetlog-ha-a -f /etc/esetlog/ha/peer_ed25519
-### 90: node b: esetlog-ha [placeholder]
+### 97: node b: esetlog-ha [placeholder]
 case: rm -f /etc/esetlog/tls/server.* /etc/esetlog/tls/ca.pem $V/identity-ok
 exit 0
 -- files:
@@ -1533,11 +1635,11 @@ exit 0
   new /var/lib/esetlog/ha/identity-placeholder (-rw-r--r-- root:root)
     <empty>
 -- calls:
-### 91: node b: esetlog-ha [placeholder]
+### 98: node b: esetlog-ha [placeholder]
 exit 0
 -- files:
 -- calls:
-### 92: node a: esetlog-ha [setup]
+### 99: node a: esetlog-ha [setup]
 case: arping_free
 exit 0
 -- files:
@@ -1549,7 +1651,7 @@ systemctl daemon-reload
 systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
 systemctl restart esetlog-peer-sshd.service esetlog-ha.service
 systemctl restart keepalived.service
-### 93: node a: esetlog-ha [setup] [--firstboot]
+### 100: node a: esetlog-ha [setup] [--firstboot]
 case: arping_free; rm -f $V/settings.version $V/identity.version
 exit 0
 -- files:
@@ -1565,7 +1667,7 @@ exit 0
 keepalived -t -f /etc/keepalived/keepalived.conf.new
 systemctl daemon-reload
 systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
-### 94: node b: esetlog-ha [setup]
+### 101: node b: esetlog-ha [setup]
 case: arping_free; rm -f $V/identity-ok
 exit 0
 -- files:
@@ -1579,13 +1681,13 @@ systemctl daemon-reload
 systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
 systemctl restart esetlog-peer-sshd.service esetlog-ha.service
 systemctl restart keepalived.service
-### 95: node a: esetlog-ha [setup]
+### 102: node a: esetlog-ha [setup]
 case: arping_free; rm -f /etc/esetlog/tls/server.crt
 exit 1
 ERROR: node a needs the certificate of the pair (/etc/esetlog/tls)
 -- files:
 -- calls:
-### 96: node a: esetlog [set-retention] [9]
+### 103: node a: esetlog [set-retention] [9]
 exit 0
 [1mretention: 9 days[0m
 [1mthe other node of the HA pair took the change too[0m
@@ -1627,7 +1729,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 97: node a: esetlog [set-retention] [10]
+### 104: node a: esetlog [set-retention] [10]
 case: answer settings "ERROR the settings of this node count"
 exit 0
 [1mretention: 10 days[0m
@@ -1670,7 +1772,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 98: node a: esetlog [ssh-keys-only]
+### 105: node a: esetlog [ssh-keys-only]
 exit 0
 SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
 [1mSSH accepts keys only from now on[0m
@@ -1719,7 +1821,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 99: node a: esetlog [ssh-enable]
+### 106: node a: esetlog [ssh-enable]
 exit 0
 SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
 rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
@@ -1781,7 +1883,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 100: node a: esetlog [ssh-disable]
+### 107: node a: esetlog [ssh-disable]
 exit 0
 rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
 [1mSSH disabled (server stopped and masked; esetlog ssh-enable turns it on again) and the administrator's key removed[0m
@@ -1839,7 +1941,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 101: node a: esetlog [ssh-keys-only]
+### 108: node a: esetlog [ssh-keys-only]
 case: touch $SIM/no-openssh $SIM/apt-fails
 exit 1
 ERROR: the SSH setup failed: the configuration is unchanged
@@ -1848,3 +1950,59 @@ ERROR: the SSH setup failed: the configuration is unchanged
 -- calls:
 dpkg-query --status -- openssh-server
 apt-get -y -q install openssh-server
+### 109: node a: esetlog-state, its HA part
+{"ha_mode":"a","ha_role":"BACKUP","ha_role_since":"<TIME>","ha_hold":"no","ha_paired":"yes","ha_peer_role":"MASTER","ha_peer_age_s":"under 15","ha_settings":"same","ha_certificate":"same"}
+### 110: node a: esetlog [set-state-report] [off]
+exit 0
+[1mstate report off: nothing is written for the Wazuh manager (esetlog status --json still shows the state)[0m
+[1mthe other node of the HA pair took the change too[0m
+-- files:
+  changed /etc/esetlog/config
+    > STATE_REPORT='no'
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	Nw==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | STATE_REPORT	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 111: node a: esetlog-ha [daemon]
+case: settings_from 1765500000 TEST_SOURCES=20.170.0.0/16 > $V/inbox/113.settings; chown esetlog-peer $V/inbox/113.settings
+exit 143
+-- files:
+  changed /run/esetlog/ha/state.json
+    <   "t": "4102444800",
+    >   "t": "<EPOCH>",
+  removed /var/lib/esetlog/ha/inbox/113.settings
+  new /var/lib/esetlog/ha/outbox/113.resp (-rw-r----- root:esetlog-peer)
+    ERROR the source lists from the other node do not fit the firewall (20.170.86.116 lies in 20.170.0.0/16): nothing applied
+-- calls:
+ssh state

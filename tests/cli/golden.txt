@@ -5,7 +5,8 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   Command                              Description
   -----------------------------------  ------------------------------------------------------------------
   STATUS
-  status                               overview: services, agent, certificate, listener, tenants, files
+  status [--json]                      overview: services, agent, certificate, listener, tenants, files
+                                       (--json: the state as one JSON object, for scripts and monitoring)
   doctor                               pass/fail health check with hints
   selfcheck-now                        run the periodic self-check now and show its last warnings
   test-tls                             local TLS handshake against the receiver on port 6514
@@ -22,6 +23,9 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   fw                                   the active firewall ruleset
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
+  trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
+                                       no keys, no passwords)
 
   OPERATE
   fw-reload                            re-render the firewall from the configuration and load it
@@ -49,6 +53,8 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   set-delivery-guard auto|off          the delivery guard: auto (holds the events back while the manager does not
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
+  set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
+                                       (rule 100627): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)
@@ -98,7 +104,8 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   Command                              Description
   -----------------------------------  ------------------------------------------------------------------
   STATUS
-  status                               overview: services, agent, certificate, listener, tenants, files
+  status [--json]                      overview: services, agent, certificate, listener, tenants, files
+                                       (--json: the state as one JSON object, for scripts and monitoring)
   doctor                               pass/fail health check with hints
   selfcheck-now                        run the periodic self-check now and show its last warnings
   test-tls                             local TLS handshake against the receiver on port 6514
@@ -115,6 +122,9 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   fw                                   the active firewall ruleset
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
+  trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
+                                       no keys, no passwords)
 
   OPERATE
   fw-reload                            re-render the firewall from the configuration and load it
@@ -142,6 +152,8 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   set-delivery-guard auto|off          the delivery guard: auto (holds the events back while the manager does not
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
+  set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
+                                       (rule 100627): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)
@@ -1016,7 +1028,8 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   Command                              Description
   -----------------------------------  ------------------------------------------------------------------
   STATUS
-  status                               overview: services, agent, certificate, listener, tenants, files
+  status [--json]                      overview: services, agent, certificate, listener, tenants, files
+                                       (--json: the state as one JSON object, for scripts and monitoring)
   doctor                               pass/fail health check with hints
   selfcheck-now                        run the periodic self-check now and show its last warnings
   test-tls                             local TLS handshake against the receiver on port 6514
@@ -1033,6 +1046,9 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   fw                                   the active firewall ruleset
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
+  trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
+                                       no keys, no passwords)
 
   OPERATE
   fw-reload                            re-render the firewall from the configuration and load it
@@ -1060,6 +1076,8 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   set-delivery-guard auto|off          the delivery guard: auto (holds the events back while the manager does not
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
+  set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
+                                       (rule 100627): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)
@@ -1102,3 +1120,208 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
 -- agent configuration:
 -- network files:
 -- calls:
+### 63: esetlog [set-test-sources] [198.51.100.0/24 198.51.100.77]
+exit 1
+198.51.100.77 lies in 198.51.100.0/24: the sources of ESET PROTECT, of ESET Cloud Office Security and of the tests are one list in the firewall, where no entry may lie inside another. Leave one of them out; nothing was changed.
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 64: esetlog [set-test-sources] [20.170.0.0/16]
+exit 1
+20.170.86.116 lies in 20.170.0.0/16: the sources of ESET PROTECT, of ESET Cloud Office Security and of the tests are one list in the firewall, where no entry may lie inside another. Leave one of them out; nothing was changed.
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 65: esetlog [set-sources] [203.0.113.0/24 203.0.113.9]
+exit 1
+203.0.113.9 lies in 203.0.113.0/24: the sources of ESET PROTECT, of ESET Cloud Office Security and of the tests are one list in the firewall, where no entry may lie inside another. Leave one of them out; nothing was changed.
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 66: esetlog [ssh-enable] [192.0.2.0/24 192.0.2.99]
+exit 1
+192.0.2.99 lies in 192.0.2.0/24: the SSH sources are one list in the firewall, where no entry may lie inside another. Leave one of them out; nothing was changed.
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 67: esetlog [set-test-sources] [198.51.100.77 198.51.100.77]
+exit 0
+rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133,51.144.165.221,198.51.100.77,198.51.100.77; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
+[1mtest sources: 198.51.100.77 198.51.100.77[0m
+-- configuration:
+< TEST_SOURCES='198.51.100.50'
+> TEST_SOURCES='198.51.100.77 198.51.100.77'
+-- agent configuration:
+-- network files:
+-- calls:
+nft -c -f /etc/nftables.conf.new
+systemctl daemon-reload
+nft -f /etc/nftables.conf
+systemctl reset-failed rsyslog
+systemctl restart rsyslog
+### 68: esetlog [status] [--json]
+exit 0
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"events_last_hour":<n>,"store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active wazuh-agent
+wazuh-control info -v
+### 69: esetlog [set-state-report] [off]
+exit 0
+[1mstate report off: nothing is written for the Wazuh manager (esetlog status --json still shows the state)[0m
+-- configuration:
+> STATE_REPORT='no'
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+lines reported with the report off: 0
+### 70: esetlog [set-state-report] [on]
+exit 0
+[1mstate report on: every 15 minutes the appliance writes its state for the Wazuh manager (esetlog status --json shows it)[0m
+-- configuration:
+> STATE_REPORT='yes'
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+lines reported: 1, as state, file 640 root:adm
+### 71: esetlog [set-state-report] [maybe]
+exit 1
+usage: esetlog set-state-report on|off   (now: on; every 15 minutes the state of the appliance for the Wazuh manager, rule 100627)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 72: esetlog [trace-event] [trace-mark]
+exit 0
+[1meset-20261210-09.json.gz  (packed)  collector_id 0000: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-0","object_uri":"trace-mark.exe","collector_id":"0000"}
+[1meset-20261211-10.json  byte 0  collector_id 1111: confirmed by the manager[0m
+    {"event_type":"Threat_Event","hostname":"pc-1","object_uri":"file:///C:/x/trace-mark.exe","collector_id":"1111"}
+[1meset-20261211-10.json  byte 113  collector_id 2222: fed to the agent, not confirmed yet[0m
+    {"event_type":"Threat_Event","hostname":"pc-2","object_uri":"file:///C:/x/trace-mark.exe","collector_id":"2222"}
+[1meset-20261211-10.json  byte 226  collector_id 3333: written by the receiver, not fed to the agent yet[0m
+    {"event_type":"Audit_Event","detail":"trace-mark of an audit entry","collector_id":"3333"}
+confirmed positions as of <TIME>; a confirmation follows about ten seconds after the agent has read an event
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 73: esetlog [trace-event] [pc-2]
+exit 0
+[1meset-20261211-10.json  byte 113  collector_id 2222: fed to the agent, not confirmed yet[0m
+    {"event_type":"Threat_Event","hostname":"pc-2","object_uri":"file:///C:/x/trace-mark.exe","collector_id":"2222"}
+confirmed positions as of <TIME>; a confirmation follows about ten seconds after the agent has read an event
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 74: esetlog [trace-event] [no such text anywhere]
+exit 1
+no event in /var/log/eset holds this text (the receiver keeps 7 days)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 75: esetlog [trace-event]
+exit 1
+usage: esetlog trace-event "<text>"   (text the event holds, on one line: a file name, a hash, a user, the uuid of a detection)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 76: esetlog [support-bundle]
+exit 0
+[<n>msupport bundle: /var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz (<n>K, <n> files)[<n>m
+  not in it: events, keys, passwords. It names addresses, host names and ESET tenants: read it before you pass it on
+  fetch it over the administrative SSH: scp sysadmin@<n>.<n>.<n>.<n>:/var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz .
+  the next bundle replaces it; to remove it now: sudo rm /var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz
+-- configuration:
+> WAZUH_ENROLL_PASSWORD='SECRETMARK-01'
+> HA_PAIR_PASSWORD='SECRETMARK-02'
+> EDR_INSTALL_LINK='https://example.test/SECRETMARK-03'
+> EDR_MOK_PASSWORD='SECRETMARK-04'
+> SSH_ADMIN_PUBKEY='ssh-ed25519 SECRETMARK05 x'
+-- agent configuration:
+< enroll-password
+> SECRETMARK-06
+Only in /var/ossec/etc: client.keys
+-- network files:
+-- calls:
+systemctl is-active rsyslog
+systemctl is-enabled rsyslog
+systemctl is-active wazuh-agent
+systemctl is-enabled wazuh-agent
+systemctl is-active nftables
+systemctl is-enabled nftables
+systemctl is-active chrony
+systemctl is-enabled chrony
+systemctl is-active ssh
+systemctl is-enabled ssh
+systemctl is-active esetlog-fwlog
+systemctl is-enabled esetlog-fwlog
+systemctl is-active esetlog-watchdog
+systemctl is-enabled esetlog-watchdog
+systemctl is-active esetlog-cleanup.timer
+systemctl is-enabled esetlog-cleanup.timer
+systemctl is-active esetlog-update.timer
+systemctl is-enabled esetlog-update.timer
+systemctl is-active esetlog-precreate.timer
+systemctl is-enabled esetlog-precreate.timer
+systemctl is-active esetlog-rotate.timer
+systemctl is-enabled esetlog-rotate.timer
+systemctl is-active esetlog-selfcheck.timer
+systemctl is-enabled esetlog-selfcheck.timer
+wazuh-control info -v
+wazuh-control info -v
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+systemctl list-unit-files --no-legend
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+nft list chain inet filter input
+systemctl is-active wazuh-agent
+wazuh-control info -v
+systemctl is-active rsyslog
+systemctl is-active wazuh-agent
+-- looked at:
+rights: the bundle 640 root:sysadmin, its directory 711 root:root
+./README.txt
+./agent-local_internal_options.conf
+./agent-ossec.conf
+./config.txt
+./doctor.txt
+./edr.txt
+./files.sha256
+./firewall.txt
+./logs/agent.log
+./logs/eset-rejected.log
+./logs/heartbeat.log
+./logs/journal-tools.log
+./logs/selfcheck.log
+./network.txt
+./packages.txt
+./state.json
+./state/run_esetlog/motd
+./state/var_lib_esetlog_ha/settings.version
+./status.txt
+./storage.txt
+./units.txt
+./upgrade.txt
+files of the bundle holding a mark: 0
+where the status showed the one-time password of the signing key: MOK password (removed)
+the shared settings' version went along (state of the pair): 1

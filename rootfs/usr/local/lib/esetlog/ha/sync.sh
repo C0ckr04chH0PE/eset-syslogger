@@ -103,7 +103,10 @@ handle(){ # handle <verb> <file>: prints the answer
       elif systemctl -q is-active esetlog-update.service; then echo "OK the update is already running"
       else touch "$RUN/update-requested"; systemctl start --no-block esetlog-update.service && echo "OK update started on node $ME"; fi ;;
     # an upgrade package: checked with this node's own release key before it is kept
-    upgrade-stage) /usr/local/sbin/esetlog-upgrade stage "$2" 2>&1 | tail -n 1 ;;
+    upgrade-stage)
+      _o=$(HA_FROM_PEER=1 /usr/local/sbin/esetlog-upgrade stage "$2" 2>&1 | tail -n 1); printf '%s\n' "$_o"
+      # the other node upgrades to the version this node runs already: said in the window it starts next
+      case "$_o" in "OK version "*" runs on this node already") touch "$RUN/upgrade-runs-here" ;; *) rm -f "$RUN/upgrade-runs-here" ;; esac ;;
     upgrade-start)
       if systemctl -q is-active esetlog-update.service; then echo "OK the update window is already running"
       else systemctl start --no-block esetlog-update.service && echo "OK update window started on node $ME"; fi ;;

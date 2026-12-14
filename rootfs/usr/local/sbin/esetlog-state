@@ -1,0 +1,101 @@
+#!/bin/sh
+# esetlog-state - the state of the appliance as one JSON object (docs/OPERATIONS.md, "The state as JSON")
+#   esetlog-state            prints it (esetlog status --json)
+#   esetlog-state --report   (esetlog-state.timer, every 15 minutes) appends it to /var/log/esetlog/state.log, which
+#                            the Wazuh agent reads (rule 100627): the backlog and the confirmations over time on the
+#                            manager, without any access to the appliance. STATE_REPORT=no: nothing is written
+# The object is {"collector_event":"state","collector_state":{...}}. Every key is always there; a value is a string
+# or a number (-1: not known). This script only looks: it changes and restarts nothing (the self-check does that).
+# shellcheck disable=SC2154  # the S_ names come from agent_state_read (delivery.sh)
+set -u
+. /etc/esetlog/config 2>/dev/null || true
+. /usr/local/lib/esetlog/outage.sh
+. /usr/local/lib/esetlog/delivery.sh
+. /usr/local/lib/esetlog/guard.sh
+. /usr/local/lib/esetlog/nodes.sh
+. /usr/local/lib/esetlog/ha.sh
+LOG=/var/log/esetlog/state.log; META=/var/log/esetlog; LOGD=/var/log/eset; WARN=/run/esetlog/selfcheck
+num(){ case "${1:-}" in ''|*[!0-9]*) echo "${2:--1}" ;; *) echo "$1" ;; esac; }   # num <value> [default -1]: the value when it is a number
+as_receiver(){ setpriv --reuid=esetlog --regid=esetlog --clear-groups -- "$@"; }  # the event store is the receiver's: read with its rights
+
+if [ "${1:-}" = --report ] && [ "${STATE_REPORT:-yes}" = no ]; then exit 0; fi
+now=$(date +%s)
+
+# the agent and the feed
+S_status=""; agent_state_read || true
+svc=$(systemctl is-active wazuh-agent 2>/dev/null); node=$(agent_active_node 2>/dev/null)
+if feed_reader; then reader=yes; else reader=no; fi
+held=no; reason=""; since=""
+if [ -f "$ESETLOG_PAUSE_FLAG" ]; then
+  held=yes; reason=$(cat "$ESETLOG_PAUSE_REASON" 2>/dev/null); since=$(cat "$ESETLOG_PAUSE_FLAG" 2>/dev/null); fi
+u=$(unfed); c=$(unconfirmed)
+
+# the receiver: its port, the last heartbeat of ESET, the events of the last full hour (the lines of its file)
+if ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then listen=yes; else listen=no; fi
+hb=$(tail -n 1 "$META/heartbeat.log" 2>/dev/null | cut -d' ' -f1); hba=-1
+if [ -n "$hb" ] && t=$(date -d "$hb" +%s 2>/dev/null); then hba=$(( now - t )); else hb=""; fi
+prev="$LOGD/eset-$(date -u -d "@$(( now - 3600 ))" +%Y%m%d-%H).json"; hour=0
+if event_files | grep -qF " $prev"; then hour=$(as_receiver wc -l -- "$prev" 2>/dev/null | cut -d' ' -f1); fi
+
+# the event store
+files=$(find "$LOGD" -maxdepth 1 -type f -name 'eset-*.json*' -printf '%f\n' 2>/dev/null | sort)
+oldest=$(printf '%s\n' "$files" | head -n 1 | sed 's/^eset-//; s/\.json.*$//')
+nfiles=$(printf '%s\n' "$files" | grep -c .)
+disk=$(df --output=pcent "$LOGD" 2>/dev/null | tail -n 1 | tr -dc '0-9')
+
+# the HA pair
+mode=single; role=""; rsince=""; hold=no; paired=no; prole=""; page=-1; settings=""; cert=""
+if ha_enabled; then
+  mode=$HA_MODE; role=$(ha_role); s=$(ha_role_since)
+  [ -z "$s" ] || rsince=$(date -u -d "@$s" +%FT%TZ 2>/dev/null)
+  [ ! -f "$ESETLOG_HA_VAR/hold" ] || hold=yes
+  if ha_paired; then
+    paired=yes; page=$(ha_peer_age); prole=$(ha_peer role)
+    if [ "$(ha_peer sdig)" = "$(ha_settings_digest)" ]; then settings=same; else settings=differ; fi
+    if [ "$(ha_peer idfp)" = "$(ha_identity_fp)" ]; then cert=same; else cert=differ; fi
+  fi
+fi
+
+# what the self-check has found and not seen gone yet, a restart the update window still owes, a staged upgrade
+keys=$(find "$WARN" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//')
+nkeys=$(printf '%s' "$keys" | wc -w)
+if [ -f /run/esetlog/reboot-due ]; then due=yes; else due=no; fi
+staged=$(cat /var/lib/esetlog/upgrade/staged.version 2>/dev/null)
+
+json=$(jq -cn \
+  --arg time "$(date -u -d "@$now" +%FT%TZ)" --arg version "$(cat /etc/esetlog/version 2>/dev/null)" \
+  --argjson uptime_s "$(num "$(cut -d. -f1 /proc/uptime 2>/dev/null)")" \
+  --arg agent_version "$(agent_version)" --arg agent_service "${svc:-unknown}" --arg agent_status "${S_status:-unknown}" \
+  --arg agent_node "$node" --arg agent_reads_feed "$reader" \
+  --arg guard "$(guard_mode)" --arg feeding "$([ "$held" = yes ] && echo held || echo on)" \
+  --arg held_reason "$reason" --arg held_since "$since" \
+  --argjson unfed_bytes "$(num "${u%% *}" 0)" --argjson unfed_files "$(num "${u##* }" 0)" \
+  --argjson unconfirmed_bytes "$(num "${c%% *}" 0)" --argjson unconfirmed_files "$(num "${c##* }" 0)" \
+  --arg confirmed_time "$(delivered_time)" --argjson confirmed_age_s "$(num "$(delivered_age)")" \
+  --arg receiver_listens "$listen" --arg heartbeat_time "$hb" --argjson heartbeat_age_s "$(num "$hba")" \
+  --argjson events_last_hour "$(num "$hour" 0)" \
+  --argjson store_mb "$(num "$(event_store_mb)" 0)" --argjson store_cap_mb "$(num "${EVENTS_MAX_MB:-4096}" 4096)" \
+  --argjson store_files "$(num "$nfiles" 0)" --arg store_oldest "$oldest" --argjson disk_pct "$(num "$disk")" \
+  --arg ha_mode "$mode" --arg ha_role "$role" --arg ha_role_since "$rsince" --arg ha_hold "$hold" \
+  --arg ha_paired "$paired" --arg ha_peer_role "$prole" --argjson ha_peer_age_s "$(num "$page")" \
+  --arg ha_settings "$settings" --arg ha_certificate "$cert" \
+  --argjson warnings "$(num "$nkeys" 0)" --arg warning_keys "$keys" --arg restart_due "$due" --arg upgrade_staged "$staged" \
+  '{collector_event: "state", collector_state: {time: $time, version: $version, uptime_s: $uptime_s,
+     agent_version: $agent_version, agent_service: $agent_service, agent_status: $agent_status, agent_node: $agent_node,
+     agent_reads_feed: $agent_reads_feed, guard: $guard, feeding: $feeding, held_reason: $held_reason,
+     held_since: $held_since, unfed_bytes: $unfed_bytes, unfed_files: $unfed_files,
+     unconfirmed_bytes: $unconfirmed_bytes, unconfirmed_files: $unconfirmed_files, confirmed_time: $confirmed_time,
+     confirmed_age_s: $confirmed_age_s, receiver_listens: $receiver_listens, heartbeat_time: $heartbeat_time,
+     heartbeat_age_s: $heartbeat_age_s, events_last_hour: $events_last_hour, store_mb: $store_mb,
+     store_cap_mb: $store_cap_mb, store_files: $store_files, store_oldest: $store_oldest, disk_pct: $disk_pct,
+     ha_mode: $ha_mode, ha_role: $ha_role, ha_role_since: $ha_role_since, ha_hold: $ha_hold, ha_paired: $ha_paired,
+     ha_peer_role: $ha_peer_role, ha_peer_age_s: $ha_peer_age_s, ha_settings: $ha_settings,
+     ha_certificate: $ha_certificate, warnings: $warnings, warning_keys: $warning_keys, restart_due: $restart_due,
+     upgrade_staged: $upgrade_staged}}') || { echo "esetlog-state: the state could not be put together" >&2; exit 1; }
+
+if [ "${1:-}" = --report ]; then
+  [ ! -L "$LOG" ] || exit 1
+  ( umask 027; printf '%s\n' "$json" >> "$LOG" ) && chgrp adm "$LOG" 2>/dev/null
+  exit 0
+fi
+printf '%s\n' "$json"

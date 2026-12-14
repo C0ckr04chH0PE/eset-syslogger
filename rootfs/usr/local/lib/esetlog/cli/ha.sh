@@ -30,6 +30,8 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
   _tab=$(printf '\t'); _ver=""; _from=""; _sfr=""; _authd=""; _taught=$(mktemp); _new=$(mktemp); _skeys=$(mktemp)
   trap 'rm -f "$_taught" "$_new" "$_skeys"' EXIT
   _have_taught=no; _have_keys=no
+  # the source lists as they would be after this change (the ones not sent stay as they are)
+  _ls_eset=${ESET_SYSLOG_SOURCES:-}; _ls_ecos=${ECOS_SOURCES:-}; _ls_test=${TEST_SOURCES:-}; _ls_ssh=${SSH_ALLOWED_FROM:-}
   while IFS="$_tab" read -r _sk _sv; do
     case "$_sk" in
       __VERSION) _ver=$_sv; continue ;;
@@ -64,6 +66,7 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
       HA_PREFER) re "$_sx" '^(a|b)?$' || _sok=no ;;
       EDR_RECOMMEND) re "$_sx" '^(yes|no)?$' || _sok=no ;;
       DELIVERY_GUARD) re "$_sx" '^(auto|off)?$' || _sok=no ;;
+      STATE_REPORT) re "$_sx" '^(yes|no)?$' || _sok=no ;;
       TIMEZONE) valid_tz "$_sx" || _sok=no ;;
       DNS_SERVERS) valid_ip_list "$_sx" 1 2 || _sok=no ;;
       NTP_SERVERS) valid_ip_list "$_sx" 0 2 || _sok=no ;;
@@ -74,8 +77,15 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
           for _sa in $_sx; do node_on_lan "${_sa%/*}" "$LAN_ADDR" || [ -n "${LAN_GW:-}" ] || _sok=no; done; fi ;;
     esac
     [ "$_sok" = yes ] || { echo "ERROR $_sk: the value from the other node is not valid here: nothing applied"; exit 1; }
+    case "$_sk" in
+      ESET_SYSLOG_SOURCES) _ls_eset=$_sx ;; ECOS_SOURCES) _ls_ecos=$_sx ;; TEST_SOURCES) _ls_test=$_sx ;;
+      SSH_ALLOWED_FROM) _ls_ssh=$_sx ;;
+    esac
     printf '%s\t%s\n' "$_sk" "$_sv" >> "$_new"
   done < "$_sf"
+  # the firewall takes no list in which an entry lies inside another one (addr.sh): refused as a whole
+  _lc=$(addr_conflict "$_ls_eset $_ls_ecos $_ls_test") || _lc=$(addr_conflict "$_ls_ssh") || _lc=""
+  [ -z "$_lc" ] || { echo "ERROR the source lists from the other node do not fit the firewall ($_lc): nothing applied"; exit 1; }
   # a send that crossed a newer change of this node (the sender judged by this node's state of a moment before):
   # this node's settings stay and go to the sender instead. Precedence: a node that kept running over a fresh one
   # (installed from scratch), then the newer version, on a tie node A's

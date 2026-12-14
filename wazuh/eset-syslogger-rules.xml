@@ -1546,6 +1546,15 @@
     <match>goes by the system's view</match>
     <description>eset-syslogger: a statistics file of the installed Wazuh agent does not fit; the delivery guard confirms deliveries from the system's view of the agent (later, nothing is lost)</description>
   </rule>
+  <!-- the state the appliance reports every 15 minutes (esetlog-state: JSON read from its own file): version, agent,
+       delivery guard, what is not fed and not confirmed yet, the event store, the HA role. Not an alarm: the values
+       over time, for searches and charts (data.collector_state.*) -->
+  <rule id="100627" level="3">
+    <decoded_as>json</decoded_as>
+    <location>/var/log/esetlog/state.log</location>
+    <field name="collector_event">^state$</field>
+    <description>eset-syslogger: state of the appliance (every 15 minutes: agent, delivery guard, backlog, confirmations, event store, HA role)</description>
+  </rule>
   <rule id="100617" level="3">
     <program_name>^esetlog-agent$</program_name>
     <description>eset-syslogger: start or stop of the Wazuh agent on the appliance (the message is in the full log)</description>

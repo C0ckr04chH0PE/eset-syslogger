@@ -26,9 +26,13 @@ the agent can be done through files (read by the agent's logcollector) or by inj
 socket. The socket path was tested and discarded: rsyslog's `omuxsock` does not retry when the agent is down, so
 events would be lost during agent restarts, and the socket is internal to the agent. Files are durable, inspectable,
 give the operator a local copy for `RETENTION_DAYS`, and every agent version reads them. The receiver syncs every
-batch of events to the disk before it takes the next one: a machine that loses its power (a node of an HA pair that
-fails hard, too) keeps what it had received, and it is delivered when the machine is back. Without the sync the last
-half minute of events could be only in the page cache, and the file would end in zeros after the restart.
+batch of events to the disk before it writes the next one: a machine that loses its power (a node of an HA pair that
+fails hard, too) keeps what it had written, and it is delivered when the machine is back. Without the sync the last
+half minute of events could be only in the page cache, and the file would end in zeros after the restart. What the
+receiver has read from a connection and not written yet waits in its queue, up to 5000 events in memory and more on
+the disk: at the usual rates that is nothing or the last few events, but while events arrive faster than the disk
+takes them, a power loss costs what waits there, although ESET has sent it ([DEPLOYMENT.md](DEPLOYMENT.md),
+"Sizing", has the rates).
 
 ## Why the appliance feeds the agent
 

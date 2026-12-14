@@ -105,6 +105,7 @@ cmd_ssh_enable(){ # esetlog ssh-enable
       elif valid_list "$a"; then from="$a"
       else echo "usage: esetlog ssh-enable [\"<public key line>\"] [allowed-from]   (without a key the administrator logs in with the account password until a key is added with ssh-copy-id; then: esetlog ssh-keys-only)"; exit 1; fi
     done
+    no_conflict "$from" "the SSH sources are one list in the firewall" || exit 1
     # saved only after the SSH setup worked: a failed or interrupted setup leaves the configuration as it was
     stage; setcfg SSH_ALLOWED_FROM "$from" "$N"; setcfg SSH_ADMIN_USER "${ADMIN_USER:-admin}" "$N"
     if [ -n "$key" ]; then setcfg SSH_ADMIN_PUBKEY "$key" "$N"; setcfg SSH_PASSWORD_LOGIN no "$N"; else setcfg SSH_PASSWORD_LOGIN yes "$N"; fi

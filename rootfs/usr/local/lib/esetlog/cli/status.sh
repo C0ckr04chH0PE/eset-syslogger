@@ -4,6 +4,8 @@
 # and VERSION, reads the configuration and the libraries first and runs as root (POSIX sh).
 
 cmd_status(){ # esetlog status
+    # --json: the state as one JSON object, for scripts and monitoring (esetlog-state; docs/OPERATIONS.md)
+    if [ "${2:-}" = --json ]; then /usr/local/sbin/esetlog-state; exit $?; fi
     c "== eset-syslogger $VERSION =="; hostname -f; uptime
     [ -f /etc/esetlog/state/firstboot.failed ] && c "FIRST BOOT FAILED at $(cat /etc/esetlog/state/firstboot.failed): see $META/firstboot.log"
     ha_units=""; [ -z "${HA_MODE:-}" ] || ha_units="keepalived esetlog-ha esetlog-peer-sshd"
@@ -62,7 +64,8 @@ cmd_status(){ # esetlog status
     t=$(grep -a 'tenant=' $META/eset-audit.log 2>/dev/null | { if [ -n "$ex" ]; then grep -avE "peer=($ex) "; else cat; fi; } | grep -ao 'tenant=[^ ]*' | sort | uniq -c | sort -rn | head -n 3 | awk '{printf "%s (%s msgs) ", substr($2,8), $1}')
     [ -n "$t" ] && echo "ESET PROTECT tenants seen in the audit log: $t"
     c "-- last HEARTBEAT from ESET"; tail -1 $META/heartbeat.log 2>/dev/null || echo "none yet"
-    c "-- last events (audit)"; tail -3 $META/eset-audit.log 2>/dev/null || echo "none yet"
+    # not in a support bundle: these lines name the computers of single events
+    [ -n "${ESETLOG_BUNDLE:-}" ] || { c "-- last events (audit)"; tail -3 $META/eset-audit.log 2>/dev/null || echo "none yet"; }
     c "-- client task types (esetlog task-types)"
     n1=$(as_receiver cut -d'"' -f1 $TASKD/learned 2>/dev/null | sort -u | wc -l); n2=$(grep -c . $TAUGHT 2>/dev/null); n3=$(as_receiver grep -c . $TASKD/unknown 2>/dev/null)
     echo "learned from the console: ${n1:-0}, set by hand: ${n2:-0}, runs written without a type: ${n3:-0}"

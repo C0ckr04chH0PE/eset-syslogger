@@ -144,6 +144,7 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | [docs/HA.md](docs/HA.md) | the HA pair |
 | [docs/EDR.md](docs/EDR.md) | ESET's own products on the appliance |
 | [docs/SECURITY.md](docs/SECURITY.md) | threat model, hardening, CIS, residual risks |
+| [docs/AUDIT.md](docs/AUDIT.md) | for an audit: the controls, where each is described and how to check it, the evidence about a release |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | the build-host workflow with a cloud-init seed |
 | [docs/DESIGN.md](docs/DESIGN.md) | design decisions, delivery to the manager, agent versions |
 
@@ -155,9 +156,9 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | `rootfs/` | files installed on the appliance: rsyslog, the firewall and Wazuh agent templates, systemd units, the `esetlog` tools |
 | `wazuh/` | manager rules, the optional indexer pipeline and their guide |
 | `deploy/` | Hyper-V and Proxmox helpers, notes for other hypervisors |
-| `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`) |
-| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`) |
-| `.github/workflows/` | the checks GitHub Actions runs on every push: `scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/` |
+| `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`), a published release built again from its tag (`scripts/rebuild-release.sh`), what moved on outside the repository (`scripts/check-stale.sh`) |
+| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`), the appliance installed from its ISO on virtual machines and put through streams, breaks, scans and upgrades (`tests/vm/`), a sender of numbered test events and their counter (`tests/load/`) |
+| `.github/workflows/` | the checks GitHub Actions runs on every push (`scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/`), for every tested agent version (`tests/agent-contract/`), every week (`tests/vm/` on virtual machines, `scripts/check-stale.sh`) and by hand (`scripts/rebuild-release.sh`) |
 | `docs/` | the documentation listed above |
 
 ## License

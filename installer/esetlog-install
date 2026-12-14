@@ -20,6 +20,8 @@ TITLE="eset-syslogger installer $VERSION"
 . "$LIB/regions.env"
 # shellcheck source=/dev/null
 . "$LIB/pki.sh"
+# shellcheck source=/dev/null
+. "$LIB/addr.sh"
 
 SERIAL=""; if [[ -z "${ESETLOG_NO_SERIAL:-}" && -c /dev/ttyS0 ]] && echo > /dev/ttyS0 2>/dev/null; then SERIAL=/dev/ttyS0; fi   # progress copy on the serial console (no secrets are logged)
 log(){ printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; [[ -n "$SERIAL" ]] && printf 'installer: %s\n' "$*" > "$SERIAL" 2>/dev/null; return 0; }
@@ -548,6 +550,8 @@ s_ssh(){
   (( rc == 255 )) && return 1
   if (( rc == 1 )); then SSH_ALLOWED_FROM=""; SSH_ADMIN_PUBKEY=""; [[ -n "$(off_lan "${NODE[*]}")" ]] || LAN_GW=""; return 0; fi
   step_ask SSH_ALLOWED_FROM "Network or address allowed to SSH (e.g. 10.10.20.0/24; more can be added later with 'esetlog ssh-enable'):" "${SSH_ALLOWED_FROM:-$(net_of "$LAN_ADDR")}" valid_net_list "Enter an IPv4 address or a network (a.b.c.d/nn)."; rc=$?; (( rc == 0 )) || return 2
+  # the firewall keeps the sources as one set and takes none in which an entry lies inside another one
+  local cf; if cf=$(addr_conflict "$SSH_ALLOWED_FROM"); then invalid "$cf: no entry may lie inside another one. Leave one of them out."; return 2; fi
   # sources outside the LAN subnet go through the LAN-side router (the same one as Wazuh nodes outside it)
   local offs; offs=$(off_lan "$SSH_ALLOWED_FROM")
   if [[ -n "$offs" ]] && ! { valid_ip "$LAN_GW" && gw_ok "$LAN_GW" "$LAN_ADDR"; }; then
@@ -711,6 +715,7 @@ is_b || [[ -n "$ESET_SYSLOG_SOURCES$ECOS_SOURCES" ]] || die "no ESET cloud servi
 if [[ -n "$SSH_ALLOWED_FROM" && -z "$SSH_ADMIN_PUBKEY" ]]; then SSH_PASSWORD_LOGIN=yes; else SSH_PASSWORD_LOGIN=no; fi
 [[ -z "$SSH_ADMIN_PUBKEY" ]] || valid_pubkey "$SSH_ADMIN_PUBKEY" || die "the SSH public key does not look valid"
 [[ -z "$SSH_ALLOWED_FROM" ]] || valid_net_list "$SSH_ALLOWED_FROM" || die "SSH_ALLOWED_FROM is not a list of IPv4 addresses or networks"
+if cf=$(addr_conflict "$SSH_ALLOWED_FROM"); then die "SSH_ALLOWED_FROM: $cf (no entry may lie inside another one)"; fi
 [[ -n "$TARGET_DISK" && -n "$WAN_IF" && -n "$LAN_IF" && -n "$WAN_ADDR" && -n "$WAN_GW" && -n "$LAN_ADDR" && -n "$WAZUH_MANAGER" && -n "$DNS_SERVERS" && -n "$ADMIN_USER" && -n "$ADMIN_PASSWORD" ]] || die "incomplete configuration (missing answers?)"
 is_b || [[ -n "$WAZUH_ENROLL_PASSWORD" && -n "$FQDN" && -n "$CA_YEARS" && -n "$CERT_YEARS" && -n "$CA_PASSPHRASE" ]] || die "incomplete configuration (missing answers?)"
 [[ -b "/dev/$TARGET_DISK" ]] || die "TARGET_DISK /dev/$TARGET_DISK does not exist"

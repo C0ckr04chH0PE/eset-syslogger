@@ -5,15 +5,30 @@
 # (POSIX sh).
 
 # --- planned switchover and hold -------------------------------------------------------------------------------
-switchover(){ # switchover [--force] [--reason <text>]
-  _force=no; _why="requested by the administrator"
-  while [ $# -gt 0 ]; do case "$1" in --force) _force=yes ;; --reason) shift; _why="${1:-}" ;; esac; shift; done
+switchover(){ # switchover [--force] [--wait <seconds>] [--reason <text>]
+  _force=no; _why="requested by the administrator"; _wait=0
+  while [ $# -gt 0 ]; do
+    case "$1" in --force) _force=yes ;; --wait) shift; _wait="${1:-0}" ;; --reason) shift; _why="${1:-}" ;; esac; shift; done
+  case "$_wait" in ''|*[!0-9]*) _wait=0 ;; esac
   [ "$(ha_role)" = MASTER ] || die "node $ME is not the active node (role $(ha_role_word "$(ha_role)"))"
-  _s=$(ha_peer_state) || _s=""
-  _pr=$(printf '%s' "$_s" | jq -r '.role // empty' 2>/dev/null); _pc=$(printf '%s' "$_s" | jq -r '.check // empty' 2>/dev/null)
-  if [ "$_force" = no ] && { [ "$_pr" != BACKUP ] || [ "$_pc" != ok ]; }; then
-    die "node $OT is not ready to take over (role: ${_pr:-no answer}, health: ${_pc:-?}); --force hands over anyway"; fi
-  _a=$(ha_request switchover); case "$_a" in OK*) ;; *) [ "$_force" = yes ] || die "node $OT did not accept the switchover: $_a" ;; esac
+  # the other node has to be standby and healthy, and to accept. One look can meet it at a bad moment (it has just
+  # restarted, one of its checks took too long): with --wait it is asked again every 5 s for that long, as the
+  # update window does before it gives up
+  _n=0
+  while :; do
+    _s=$(ha_peer_state) || _s=""
+    _pr=$(printf '%s' "$_s" | jq -r '.role // empty' 2>/dev/null); _pc=$(printf '%s' "$_s" | jq -r '.check // empty' 2>/dev/null)
+    if [ "$_force" = no ] && { [ "$_pr" != BACKUP ] || [ "$_pc" != ok ]; }; then
+      _e="node $OT is not ready to take over (role: ${_pr:-no answer}, health: ${_pc:-?})"; _h="; --force hands over anyway"
+    else
+      _a=$(ha_request switchover); case "$_a" in OK*) break ;; esac
+      [ "$_force" = no ] || break
+      _e="node $OT did not accept the switchover: $_a"; _h=""
+    fi
+    [ $((_n * 5)) -lt "$_wait" ] || die "$_e$_h"
+    [ "$_n" -gt 0 ] || echo "$_e: asked again for up to $_wait s"
+    _n=$((_n + 1)); sleep 5
+  done
   ha_log "planned switchover: node $ME hands the shared address $(ha_vip_ip) to node $OT ($_why)"
   touch "$RUN/switchover-out"
   systemctl stop keepalived

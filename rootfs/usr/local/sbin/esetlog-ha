@@ -8,7 +8,8 @@
 #   check                keepalived health check (exit 0: may hold the shared address)
 #   notify ...           keepalived reports a role change
 #   stopped              from keepalived's unit (before start, after stop): end a role keepalived did not end
-#   switchover [--force] [--reason <text>]   the active node hands the shared address to the other node
+#   switchover [--force] [--wait <seconds>] [--reason <text>]   the active node hands the shared address to the
+#                        other node (--wait: asks again for that long while the other node is not ready)
 #   hold on|off          keep this node standby (maintenance), or make it eligible again
 #   push settings|identity|tasks [--changed]   send to the other node now (--changed: changed on this node)
 #   render               keepalived.conf and the channel's sshd_config from /etc/esetlog/config
@@ -66,12 +67,20 @@ update_verify(){ # after a restart of the update window: the node must come back
   fi
   # an appliance upgrade is judged by esetlog-upgrade within 10 minutes of the start: its verdict comes first
   if [ -s /var/lib/esetlog/upgrade/verify ] && [ $(( $(now) - _s )) -lt 900 ]; then return 0; fi
+  # healthy in fifteen rounds in a row (half a minute) before it says so: the other node hands the shared address
+  # over as soon as it reads the result, and a version before 1.2.0 asks for that only once, so a node that still
+  # fails a check now and then after its start must not report yet
   if check && [ "$(agent_status)" = connected ] && { [ "$_r" = BACKUP ] || [ "$_r" = MASTER ]; }; then
-    rm -f "$VAR/update-verify"; ha_upd_set done-ok "after restart"
+    _k=$(cat "$RUN/update-ready" 2>/dev/null); case "$_k" in ''|*[!0-9]*) _k=0 ;; esac
+    _k=$((_k + 1)); if [ "$_k" -lt 15 ]; then echo "$_k" > "$RUN/update-ready"; return 0; fi
+    rm -f "$VAR/update-verify" "$RUN/update-ready"; ha_upd_set done-ok "after restart"
     ha_log "update of node $ME finished: restarted and healthy (role $(ha_role_word "$_r"))"
-  elif [ $(( $(now) - _s )) -ge 900 ]; then
-    rm -f "$VAR/update-verify"; ha_upd_set failed "not healthy after restart: $(cat "$RUN/check-reason" 2>/dev/null || echo "agent $(agent_status)")"
-    ha_log "UPDATE STOPPED: node $ME is not healthy 15 minutes after the update restart ($(cat "$RUN/check-reason" 2>/dev/null || echo "Wazuh agent $(agent_status)")); the other node does not update today"
+  else
+    rm -f "$RUN/update-ready"
+    if [ $(( $(now) - _s )) -ge 900 ]; then
+      rm -f "$VAR/update-verify"; ha_upd_set failed "not healthy after restart: $(cat "$RUN/check-reason" 2>/dev/null || echo "agent $(agent_status)")"
+      ha_log "UPDATE STOPPED: node $ME is not healthy 15 minutes after the update restart ($(cat "$RUN/check-reason" 2>/dev/null || echo "Wazuh agent $(agent_status)")); the other node does not update today"
+    fi
   fi
 }
 # daemon: esetlog-ha.service: every 2 s publish, poll the other node, keep in step, answer its

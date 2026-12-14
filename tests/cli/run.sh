@@ -111,14 +111,18 @@ normalize(){ # what differs from run to run: times, dates, durations, fingerprin
 }
 mask_digits(){ sed -E 's/[0-9]+/<n>/g'; }
 case_n=0
-run(){ # run [--digits] <arguments...>: one command from the baseline state; --digits masks every number of its output
+PREP=""; POST=""
+run(){ # run [--digits] <arguments...>: one command from the baseline state; --digits masks every number of its output.
+  # PREP: shell code run once the baseline is back (what the case is about); POST: shell code whose output is noted
+  # after the command (what to look at afterwards). Both hold for the next run only
   local masked=0 out rc
   if [ "${1:-}" = --digits ]; then masked=1; shift; fi
   case_n=$((case_n + 1))
   rm -rf /etc/esetlog /var/ossec/etc /etc/systemd/network; cp -a "$BASE/esetlog" /etc/esetlog; cp -a "$BASE/etc" /var/ossec/etc
   cp -a "$BASE/network" /etc/systemd/network; [ ! -f "$BASE/nftables.conf" ] || cp -a "$BASE/nftables.conf" /etc/nftables.conf
+  [ -z "$PREP" ] || eval "$PREP"
   : > "$CALLS"
-  out=$(cd / && timeout 30 /usr/local/sbin/esetlog "$@" < /dev/null 2>&1); rc=$?
+  out=$(cd / && timeout 60 /usr/local/sbin/esetlog "$@" < /dev/null 2>&1); rc=$?
   {
     printf '### %s: esetlog' "$case_n"; printf ' [%s]' "$@"; printf '\n'
     echo "exit $rc"
@@ -127,7 +131,9 @@ run(){ # run [--digits] <arguments...>: one command from the baseline state; --d
     echo "-- agent configuration:"; diff -r "$BASE/etc" /var/ossec/etc 2>&1 | grep -E '^[<>]|^Only' | normalize | head -n 40 || true
     echo "-- network files:"; diff -r "$BASE/network" /etc/systemd/network 2>&1 | grep -E '^[<>]|^Only' | normalize | head -n 20 || true
     echo "-- calls:"; normalize < "$CALLS" | sed -E 's/^(apt-get|systemd-run) .*/\1 .../' | head -n 40
+    [ -z "$POST" ] || { echo "-- looked at:"; eval "$POST" 2>&1 | normalize; }
   } >> "$OUT"
+  PREP=""; POST=""
 }
 
 : > "$OUT"
@@ -193,6 +199,77 @@ run nonjson 5
 run rejected 5
 run selfcheck-now
 run no-such-command
+# source lists the firewall would refuse (an entry that lies inside another one; addr.sh), and one it takes
+run set-test-sources "198.51.100.0/24 198.51.100.77"
+run set-test-sources "20.170.0.0/16"
+run set-sources "203.0.113.0/24 203.0.113.9"
+run ssh-enable "192.0.2.0/24 192.0.2.99"
+run set-test-sources "198.51.100.77 198.51.100.77"
+
+# --- the state as JSON, the report switch ----------------------------------------------------------------------------------
+# every number is masked: they belong to the machine the test runs on (uptime, disk, sizes)
+run --digits status --json
+POST='rm -f /var/log/esetlog/state.log; /usr/local/sbin/esetlog-state --report; echo "lines reported with the report off: $(cat /var/log/esetlog/state.log 2>/dev/null | wc -l)"'
+run set-state-report off
+POST='rm -f /var/log/esetlog/state.log; /usr/local/sbin/esetlog-state --report; echo "lines reported: $(wc -l < /var/log/esetlog/state.log), as $(jq -r .collector_event /var/log/esetlog/state.log), file $(stat -c "%a %U:%G" /var/log/esetlog/state.log)"; rm -f /var/log/esetlog/state.log'
+run set-state-report on
+run set-state-report maybe
+
+# --- where an event is: three events of one hour (the first confirmed, the second fed, the third only written) and one
+# in a packed file of the day before
+TRACE=/var/log/eset/eset-20261211-10.json
+trace_fixture(){
+  local l1='{"event_type":"Threat_Event","hostname":"pc-1","object_uri":"file:///C:/x/trace-mark.exe","collector_id":"1111"}'
+  local l2='{"event_type":"Threat_Event","hostname":"pc-2","object_uri":"file:///C:/x/trace-mark.exe","collector_id":"2222"}'
+  local l3='{"event_type":"Audit_Event","detail":"trace-mark of an audit entry","collector_id":"3333"}'
+  printf '%s\n' "$l1" "$l2" "$l3" > "$TRACE"; chown esetlog:esetlog "$TRACE"; chmod 0640 "$TRACE"
+  printf '%s\n' '{"event_type":"Threat_Event","hostname":"pc-0","object_uri":"trace-mark.exe","collector_id":"0000"}' | gzip > /var/log/eset/eset-20261210-09.json.gz
+  chown esetlog:esetlog /var/log/eset/eset-20261210-09.json.gz
+  local ino; ino=$(stat -c %i "$TRACE"); mkdir -p /run/esetlog /var/lib/esetlog
+  jq -cn --arg p "$TRACE" --argjson o $(( ${#l1} + 1 )) --argjson i "$ino" '{time: "2026-12-11T10:00:05Z", files: [{path: $p, offset: $o, ino: $i}]}' \
+    > /var/lib/esetlog/delivered.json
+  echo "$(( ${#l1} + ${#l2} + 2 )) $ino $TRACE" > /run/esetlog/fed
+}
+trace_clean(){ rm -f "$TRACE" /var/log/eset/eset-20261210-09.json.gz /var/lib/esetlog/delivered.json /run/esetlog/fed; }
+PREP=trace_fixture; POST=trace_clean
+run trace-event trace-mark
+PREP=trace_fixture; POST=trace_clean
+run trace-event "pc-2"
+PREP=trace_fixture; POST=trace_clean
+run trace-event "no such text anywhere"
+run trace-event
+
+# --- the support bundle: a mark is planted in every secret and in every record of single events; none may be in the
+# bundle (its files are listed, and those holding a mark)
+bundle_fixture(){
+  local m=SECRETMARK
+  printf "WAZUH_ENROLL_PASSWORD='%s-01'\nHA_PAIR_PASSWORD='%s-02'\nEDR_INSTALL_LINK='https://example.test/%s-03'\nEDR_MOK_PASSWORD='%s-04'\nSSH_ADMIN_PUBKEY='ssh-ed25519 %s05 x'\n" \
+    "$m" "$m" "$m" "$m" "$m" >> /etc/esetlog/config
+  printf '%s-06' "$m" > /var/ossec/etc/authd.pass; printf '001 x any %s-07\n' "$m" > /var/ossec/etc/client.keys
+  printf '%s-08\n' "$m" >> /etc/esetlog/tls/server.key
+  mkdir -p /etc/esetlog/pki /etc/esetlog/ha /var/lib/esetlog/ha/inbox /var/lib/esetlog/upgrade/rollback /var/lib/esetlog/edr
+  printf '%s-09\n' "$m" > /etc/esetlog/pki/ca.key.enc; printf '%s-10\n' "$m" > /etc/esetlog/ha/peer_ed25519
+  printf '%s-11\n' "$m" > /var/lib/esetlog/ha/inbox/1.settings; printf '%s-12\n' "$m" > /var/lib/esetlog/ha/work.5
+  printf '%s-13\n' "$m" > /var/lib/esetlog/upgrade/rollback/config; printf 'MOK password %s-14\n' "$m" > /var/lib/esetlog/edr/mok-pending
+  echo 1765400000 > /var/lib/esetlog/ha/settings.version
+  printf '{"event_type":"Threat_Event","hostname":"%s-15"}\n' "$m" > "$TRACE"; chown esetlog:esetlog "$TRACE"
+  printf '2026-12-11T10:00:00Z peer=198.51.100.9 %s-16\n' "$m" >> /var/log/esetlog/eset-nonjson.log
+  printf '2026-12-11T10:00:00Z peer=198.51.100.9 tenant=t status=ok bytes=1 type=Threat_Event host=%s-17 sev=Warning\n' "$m" >> /var/log/esetlog/eset-audit.log
+}
+bundle_look(){
+  local b; b=$(find /var/lib/esetlog/support -maxdepth 1 -name '*.tar.gz' | head -n 1)
+  rm -rf /tmp/cli-bundle; mkdir -p /tmp/cli-bundle; tar -C /tmp/cli-bundle -xzf "$b"
+  echo "rights: the bundle $(stat -c '%a %U:%G' "$b"), its directory $(stat -c '%a %U:%G' /var/lib/esetlog/support)"
+  (cd /tmp/cli-bundle/*/ && find . -type f | LC_ALL=C sort)
+  echo "files of the bundle holding a mark: $(grep -rl SECRETMARK /tmp/cli-bundle | wc -l)"
+  grep -rl SECRETMARK /tmp/cli-bundle | sed 's|^/tmp/cli-bundle/[^/]*/|  |'
+  echo "where the status showed the one-time password of the signing key: $(grep -h 'waits for confirmation' /tmp/cli-bundle/*/edr.txt | sed 's/.*next start: //')"
+  echo "the shared settings' version went along (state of the pair): $(find /tmp/cli-bundle -name settings.version | wc -l)"
+  rm -rf /tmp/cli-bundle /var/lib/esetlog/support /var/lib/esetlog/ha /var/lib/esetlog/upgrade /var/lib/esetlog/edr "$TRACE"
+  sed -i '/SECRETMARK/d' /var/log/esetlog/eset-nonjson.log /var/log/esetlog/eset-audit.log
+}
+PREP=bundle_fixture; POST=bundle_look
+run --digits support-bundle
 
 if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "cli: $case_n commands, golden file written ($GOLD)"; exit 0; fi
 if diff -u "$GOLD" "$OUT" > /tmp/cli.diff; then echo "cli: $case_n commands, all as in the golden file"; exit 0; fi

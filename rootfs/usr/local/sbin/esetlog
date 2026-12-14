@@ -27,6 +27,8 @@ VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
 # shellcheck source=/dev/null
 [ -f "$LIB/nodes.sh" ] && . "$LIB/nodes.sh"
 # shellcheck source=/dev/null
+[ -f "$LIB/addr.sh" ] && . "$LIB/addr.sh"
+# shellcheck source=/dev/null
 [ -f "$LIB/agentconf.sh" ] && . "$LIB/agentconf.sh"
 # shellcheck source=/dev/null
 [ -f "$LIB/ha.sh" ] && . "$LIB/ha.sh"
@@ -52,9 +54,11 @@ VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
 # shellcheck source=/dev/null
 . "$LIB/cli/edr.sh"
 # shellcheck source=/dev/null
+. "$LIB/cli/diag.sh"
+# shellcheck source=/dev/null
 . "$LIB/cli/help.sh"
 case "${1:-help}" in
-  set-region|set-ecos-region|set-sources|set-test-sources|set-tenant|set-retention|set-wazuh|set-enroll-password|set-task-type|del-task-type|set-update-hour|edr-recommend|set-dns|set-ntp|set-timezone|ssh-enable|ssh-keys-only|ssh-disable|set-delivery-guard)
+  set-region|set-ecos-region|set-sources|set-test-sources|set-tenant|set-retention|set-wazuh|set-enroll-password|set-task-type|del-task-type|set-update-hour|edr-recommend|set-dns|set-ntp|set-timezone|ssh-enable|ssh-keys-only|ssh-disable|set-delivery-guard|set-state-report)
     EXIT_HOOK=ha_after_change; trap 'ha_after_change' EXIT   # stage() keeps it (cli/common.sh)
     # bump the version of the shared settings before the change: otherwise the pair's daemon could see the change
     # first and take it for one made by hand
@@ -78,6 +82,8 @@ case "${1:-help}" in
   update-now) cmd_update_now "$@" ;;
   upgrade) cmd_upgrade "$@" ;;
   selfcheck-now) cmd_selfcheck_now "$@" ;;
+  trace-event) cmd_trace_event "$@" ;;
+  support-bundle) cmd_support_bundle "$@" ;;
   wazuh-log) cmd_wazuh_log "$@" ;;
   wazuh-restart) cmd_wazuh_restart "$@" ;;
   cert-renew) cmd_cert_renew "$@" ;;
@@ -100,6 +106,7 @@ case "${1:-help}" in
   set-enroll-password) cmd_set_enroll_password "$@" ;;
   set-manager-ca) cmd_set_manager_ca "$@" ;;
   set-delivery-guard) cmd_set_delivery_guard "$@" ;;
+  set-state-report) cmd_set_state_report "$@" ;;
   agent-upgrade) cmd_agent_upgrade "$@" ;;
   ssh-enable) cmd_ssh_enable "$@" ;;
   ssh-keys-only) cmd_ssh_keys_only "$@" ;;

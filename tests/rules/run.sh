@@ -85,6 +85,9 @@ CHECK_LOC=/var/log/syslog check "fed again after a failure" 100614 7 "$(syslog e
 CHECK_LOC=/var/log/syslog check "the agent does not read the feed (mailed)" 100616 12 "$(syslog esetlog-watchdog "ERROR: the feed file /var/log/eset/feed/eset-20261211T120000-000007.json has not been opened by the agent's reader in 65 s: the Wazuh agent does not read the feed; restarting it")"
 CHECK_LOC=/var/log/syslog check "after the agent's start the unconfirmed events are fed again" 100618 5 "$(syslog esetlog-agent "agent start: 2048 bytes in 1 event file(s) the manager has not confirmed (2026-12-11T00:59:50Z) are fed again")"
 CHECK_LOC=/var/log/syslog check "another self-check warning" 100597 7 "$(syslog esetlog-selfcheck "WARNING: event store at 3900 MB of the 4096 MB cap")"
+# the state the appliance reports every 15 minutes (esetlog-state): JSON from a file of its own, not an alarm
+STATE='{"collector_event":"state","collector_state":{"time":"2026-01-01T12:00:00Z","version":"1.2.0","agent_status":"connected","guard":"on","feeding":"on","unfed_bytes":0,"unconfirmed_bytes":2048,"confirmed_age_s":12,"ha_mode":"single","warnings":0}}'
+CHECK_LOC=/var/log/esetlog/state.log check "the state report of the appliance" 100627 3 "$STATE"
 
 echo
 if [ "$fails" = 0 ]; then echo "rules: $cases cases, all passed"; else echo "rules: $cases cases, $fails FAILED"; fi

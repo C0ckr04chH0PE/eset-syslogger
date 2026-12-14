@@ -72,6 +72,8 @@
   <!-- the kernel's audit records (auditd, CIS rules: what people do on the appliance, sudo, account changes) -->
   <localfile><log_format>audit</log_format><location>/var/log/audit/audit.log</location><only-future-events max-size="2GB">no</only-future-events></localfile>
   <localfile><log_format>syslog</log_format><location>/var/log/esetlog/trim.log</location><only-future-events max-size="2GB">no</only-future-events></localfile>
+  <!-- the state the appliance reports every 15 minutes (esetlog-state, rule 100627): one JSON object a line -->
+  <localfile><log_format>json</log_format><location>/var/log/esetlog/state.log</location></localfile>
 
   <!-- file integrity monitoring: configuration and tooling of the appliance -->
   <syscheck>

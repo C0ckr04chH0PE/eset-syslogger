@@ -1,5 +1,64 @@
 # Changelog
 
+## 1.2.0 (2026-12-14)
+
+* The state of the appliance as JSON and at the manager. `esetlog status --json` prints one object: agent, delivery
+  guard, what waits to be fed and to be confirmed, the last confirmation, the receiver, the event store, the HA
+  role, warnings (docs/OPERATIONS.md, "The state as JSON"). Every 15 minutes the same object goes to the Wazuh
+  manager through the agent (`/var/log/esetlog/state.log`, rule 100627, level 3): the backlog and the confirmations
+  can be followed there over time without access to the appliance. `esetlog set-state-report off` turns the report
+  off (a shared setting on a pair). The agent's configuration is written again for the new log.
+* `esetlog trace-event "<text>"` says where the events holding a text are: written by the receiver, fed to the
+  agent, confirmed by the manager (also in the packed files of earlier days).
+* `esetlog support-bundle` writes one archive for whoever helps: the output of the tools, the appliance's logs, the
+  positions of the delivery, the agent's configuration, the firewall, the units. It holds no events, no keys and no
+  passwords; a test fills every secret of an appliance with marks and searches the archive for them.
+* Source lists whose entries overlap are refused with a plain message that names the entry (an address inside a
+  listed network, a network inside a wider one): `set-region`, `set-ecos-region`, `set-sources`,
+  `set-test-sources` and `ssh-enable`, the settings a pair's other node sends, and the installer. The firewall
+  keeps these lists as sets of ranges and refused such a list with a message of its own; the change was taken back
+  then as now.
+* Fixed: a restart or shutdown of the appliance while events come in took up to 45 seconds longer than needed and
+  delivered the events of the last 10 to 25 seconds a second time. The agent's stop waits for the manager's
+  confirmation of what was fed, the delivery guard records it, and the guard was stopped at the same moment. The
+  guard now stops after the agent. Found by the new tests on virtual machines.
+* Fixed: the upgrade of an HA pair could stop half-way, with the standby node on the new version and the active
+  node on the old one. The upgraded node reported itself healthy seconds after its restart, and the active node
+  asked it once to take the shared address: when it was not ready at that moment, the active node gave up
+  (`UPDATE STOPPED`, rule 100659), and running the upgrade again was refused because the other node already ran
+  the version. Now the upgraded node reports only after half a minute of passing checks, the active node asks for
+  five minutes before it gives up, the self-check warns of a pair that has run two versions for a quarter of an
+  hour, and the upgrade run again on the node with the older version finishes it (docs/HA.md, "Updates"). While
+  a pair upgrades from 1.0 or 1.1 its active node still runs the old code and asks once, so look at
+  `esetlog ha status` after that upgrade. No event was lost in either case. Found by the tests on virtual machines.
+* Services: the helpers of the event store (the delivery guard, the retention, the hourly files, the self-check,
+  the state report) run with `/usr`, `/boot` and `/etc` read-only, without the home directories, with temporary
+  files of their own and without a way to gain privileges or load kernel modules (docs/SECURITY.md, "Hardening
+  measures").
+* No mail server on the appliance any more. Since 1.0.0 the CIS settings installed cron, and Debian installed a mail
+  server with it (exim4 and bsd-mailx, for the output of cron jobs; it listened on the loopback address only). cron
+  now comes without it, and an upgrade removes it from installed appliances; nothing on the appliance sends mail.
+  Found by the package list of an installed appliance, which a release now carries.
+* Tests on virtual machines (`tests/vm`, the workflow `vm` weekly and on request): a test build of the tree, signed
+  with a key made for the run, is installed from its ISO in QEMU with KVM, with a real Wazuh manager that counts
+  every event: installation on UEFI with Secure Boot and on BIOS, streams, a restart, a power cut and a manager
+  cut off under a stream, a port scan from an allowed and from a foreign source, upgrade packages that must be
+  refused, an upgrade and a rollback, an HA pair (pairing, the active node's power cut, the pair's upgrade), a full
+  event store, and the upgrade of an appliance and of a pair from the last published release, with an upgrade of the
+  pair that is stopped half-way and run again. `tests/load` holds the sender of numbered test events and their
+  counter; wazuh/README.md, section 5, uses them for a counted check of an installation of your own.
+* Releases: a published release can be built again from its tag and compared with its signed checksums by one
+  script (`scripts/rebuild-release.sh`, the workflow `rebuild`; 1.1.1 came out bit for bit). A release now carries
+  what its ISO was built from (`.build-info`) and the package list of an appliance installed from it.
+  `scripts/check-stale.sh` (the workflow `stale`, weekly) fails when the key of Wazuh's package repository that the
+  appliances carry expires within 90 days, and notes a newer agent, the age of the pinned build inputs and newer
+  packages for the installer's live system.
+* Documentation: docs/AUDIT.md collects, for an audit, the controls, where each is described and how to check it,
+  and the evidence about a release. docs/SECURITY.md states which versions are supported; docs/OPERATIONS.md how
+  to bring an appliance back after a loss; docs/DEPLOYMENT.md, "Sizing", the measured rates.
+* On the manager: install the new `eset-syslogger-rules.xml` (rule 100627 for the state report; the other rules are
+  unchanged). Without it the state lines arrive and match no rule.
+
 ## 1.1.1 (2026-12-12)
 
 * The code of the appliance's tools is built from parts (docs/INTERNALS.md, "Code layout"). The administration tool

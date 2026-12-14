@@ -175,10 +175,12 @@ Details:
 * ESET PROTECT's own notifications: rules 100780-100784 stand for those of its default ones that the syslog export
   can stand for (all mailed but the new computer, 100784); the others stay ESET's mail, and 100785 shows each notification that fired, without a mail
   (wazuh/README.md, "ESET's notifications in Wazuh").
-* ESET does not buffer: events generated while the appliance is unreachable are lost. Keep restarts short (the
-  update window reboots in well under a minute) and monitor the heartbeat (rule 100598). After the receiver
-  closed its connection (a restart), ESET PROTECT was seen to connect again only about 6 minutes later, with the
-  next event it had to send; the heartbeats of that time do not arrive.
+* ESET does not document what it does with events it cannot deliver. In the tests ESET PROTECT in the cloud kept
+  the events of breaks of 2 to 22 minutes and delivered them once it had connected again ([HA.md](HA.md),
+  "Roles"); for longer breaks nothing is known, so count them as lost. Keep restarts short (the update window
+  reboots in well under a minute) and monitor the heartbeat (rule 100598). After the receiver closed its
+  connection (a restart), ESET PROTECT connects again only with the next event it has to send, minutes later; the
+  heartbeats of that time do not arrive.
 * Duplicate deliveries by ESET have been observed (identical events milliseconds apart), and the appliance itself
   sends an event again when its arrival at the manager is not confirmed
   ([OPERATIONS.md](OPERATIONS.md), "Delivery to the manager"). De-duplicate by `detection_uuid` where it matters.

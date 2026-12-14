@@ -1,0 +1,93 @@
+# The appliance on virtual machines (tests/vm/run.sh): a test build of this tree, signed with a key made for the run
+# and thrown away with it (tests/vm/build.sh), is installed from its ISO in QEMU with KVM and put through streams of
+# counted events, a restart, a power cut, port scans, an upgrade and a rollback; as a single appliance on UEFI with
+# Secure Boot and on BIOS, as an HA pair, and with a full event store. A single appliance and a pair installed from
+# the ISO of the latest release are upgraded to this tree. Started by hand and once a week, not on every push: a
+# run takes about an hour on seven runners. On a runner without KVM a job ends with a notice and tests nothing. No
+# secrets; the token can only read.
+name: vm
+
+on:
+  schedule:
+    - cron: '41 3 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/vm/build.sh
+        run: |
+          bash tests/vm/build.sh "$RUNNER_TEMP/vmbuild"
+          sudo rm -rf "$RUNNER_TEMP/vmbuild/tree"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vmbuild
+          path: ${{ runner.temp }}/vmbuild
+          retention-days: 1
+          compression-level: 0
+
+  machines:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: single
+            variant: pve-uefi-sb
+          - scenario: single
+            variant: pve-bios
+          - scenario: pair
+            variant: pve-uefi-sb
+          - scenario: store
+            variant: pve-bios
+          - scenario: from-release
+            variant: pve-uefi-sb
+          - scenario: pair-from-release
+            variant: pve-bios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vmbuild
+          path: ${{ runner.temp }}/vmbuild
+      - name: the installer ISO of the latest release
+        if: endsWith(matrix.scenario, 'from-release')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/previous" \
+            --pattern 'eset-syslogger-installer-*.iso' --pattern SHA256SUMS
+          ( cd "$RUNNER_TEMP/previous" && sha256sum --check --ignore-missing SHA256SUMS )
+          echo "PREVIOUS=$(ls "$RUNNER_TEMP"/previous/*.iso)" >> "$GITHUB_ENV"
+      - name: tests/vm/run.sh
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          VARIANT: ${{ matrix.variant }}
+          OUT: ${{ runner.temp }}/vm-out
+        run: |
+          # the machines' network adapters are tap devices of the test container, which also forwards their way
+          # out with nftables: the kernel modules are loaded here, a container may not load them
+          sudo modprobe -a tun nf_tables nft_chain_nat nft_masq 2>/dev/null || true
+          # ended by its own clock before the job's: the run then still saves the machines' logs for the next step
+          rc=0; timeout -s TERM -k 3m 105m bash tests/vm/run.sh "$SCENARIO" "$RUNNER_TEMP/vmbuild" || rc=$?
+          if [ "$rc" = 77 ]; then echo "::notice::no KVM for containers on this runner: the machine tests did not run"; exit 0; fi
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: logs-${{ matrix.scenario }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/vm-out
+          retention-days: 14
+          if-no-files-found: ignore

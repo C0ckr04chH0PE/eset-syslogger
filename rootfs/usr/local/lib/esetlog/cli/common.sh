@@ -43,6 +43,10 @@ valid_net(){ case "$1" in */*) valid_ip "${1%/*}" && re "${1#*/}" '^([89]|[12][0
 valid_list(){ re "$1" '^ *[0-9./]+( +[0-9./]+)* *$' || return 1; for _x in $1; do valid_net "$_x" || return 1; done; }
 # valid_name <value>: a DNS name of at most 253 characters whose last label is not all digits
 valid_name(){ [ "${#1}" -le 253 ] && re "$1" '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$' && re "${1##*.}" '[^0-9]'; }
+no_conflict(){ # no_conflict "<list>" "<what the list is>": false, naming the entry that lies inside another one,
+  # when the list has one (the firewall keeps the list as one set and refuses such a set; addr.sh)
+  _nc=$(addr_conflict "$1") || return 0
+  echo "$_nc: $2, where no entry may lie inside another. Leave one of them out; nothing was changed."; return 1; }
 read_secret(){ # read_secret VAR "prompt"
   printf '%s: ' "$2"; stty -echo 2>/dev/null; IFS= read -r _s; stty echo 2>/dev/null; echo; eval "$1=\$_s"; unset _s
 }

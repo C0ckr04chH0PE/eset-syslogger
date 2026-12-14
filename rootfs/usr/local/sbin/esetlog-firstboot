@@ -264,7 +264,7 @@ log "console: status banner"
 log "timers and services"
 sed -i "s/^OnCalendar=.*/OnCalendar=*-*-* $(printf '%02d' "${UPDATE_HOUR:-4}"):00:00/" /etc/systemd/system/esetlog-update.timer
 systemctl daemon-reload
-systemctl enable esetlog-precreate.service esetlog-precreate.timer esetlog-cleanup.timer esetlog-update.timer esetlog-banner.service esetlog-banner.timer esetlog-watchdog.service esetlog-selfcheck.timer esetlog-rotate.timer esetlog-trim.service esetlog-fwlog.service esetlog-upgrade-verify.timer
+systemctl enable esetlog-precreate.service esetlog-precreate.timer esetlog-cleanup.timer esetlog-update.timer esetlog-banner.service esetlog-banner.timer esetlog-watchdog.service esetlog-selfcheck.timer esetlog-state.timer esetlog-rotate.timer esetlog-trim.service esetlog-fwlog.service esetlog-upgrade-verify.timer
 systemctl disable esetlog-firstboot-console.service >/dev/null 2>&1 || true     # its job ended with the package stage
 /usr/local/sbin/esetlog-precreate
 touch "$STATE/trim-pending"

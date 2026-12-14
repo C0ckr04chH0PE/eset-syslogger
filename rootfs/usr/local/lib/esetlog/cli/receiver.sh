@@ -8,6 +8,8 @@
 restart_receiver(){ systemctl reset-failed rsyslog 2>/dev/null; systemctl restart rsyslog; }
 # the receiver restarts too: its own peer list changes with the sources
 reload_receiver(){ reload_fw; restart_receiver || { echo "ERROR: rsyslog did not restart (esetlog doctor)"; exit 1; }; }
+# what no_conflict says of the sources: the three lists are one set of the firewall (eset_src)
+SRC_SET="the sources of ESET PROTECT, of ESET Cloud Office Security and of the tests are one list in the firewall"
 tkey(){ printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '"' "'"; }   # a task name as esetlog-tasks keys it
 task_type_of(){ # the listed type (task-types.txt) matching a type entered by hand, ignoring case
   grep -v '^#' "$LIB/task-types.txt" | while IFS= read -r _t; do
@@ -42,7 +44,8 @@ cmd_set_region(){ # esetlog set-region
     else
       v=""; for x in ${REGIONS:-}; do [ "$x" = "$r" ] && eval "v=\${REGION_$x:-}"; done    # eval only for a listed code
       [ -n "$v" ] || { echo "unknown region $r (one of: ${REGIONS:-} none)"; exit 1; }
-      ips="${v##*|}"; setcfg ESET_REGION "$r"; setcfg ESET_SYSLOG_SOURCES "$ips"; reload_receiver && c "ESET PROTECT sources set to: $ips"
+      ips="${v##*|}"; no_conflict "$ips ${ECOS_SOURCES:-} ${TEST_SOURCES:-}" "$SRC_SET" || exit 1
+      setcfg ESET_REGION "$r"; setcfg ESET_SYSLOG_SOURCES "$ips"; reload_receiver && c "ESET PROTECT sources set to: $ips"
     fi
 }
 
@@ -54,17 +57,20 @@ cmd_set_ecos_region(){ # esetlog set-ecos-region
     else
       v=""; for x in ${ECOS_REGIONS:-}; do [ "$x" = "$r" ] && eval "v=\${ECOS_REGION_$x:-}"; done
       [ -n "$v" ] || { echo "unknown ECOS region $r (one of: ${ECOS_REGIONS:-} none)"; exit 1; }
-      ips="${v##*|}"; setcfg ECOS_REGION "$r"; setcfg ECOS_SOURCES "$ips"; reload_receiver && c "ESET Cloud Office Security sources set to: $ips (the certificate chain for its console: esetlog show-chain)"
+      ips="${v##*|}"; no_conflict "${ESET_SYSLOG_SOURCES:-} $ips ${TEST_SOURCES:-}" "$SRC_SET" || exit 1
+      setcfg ECOS_REGION "$r"; setcfg ECOS_SOURCES "$ips"; reload_receiver && c "ESET Cloud Office Security sources set to: $ips (the certificate chain for its console: esetlog show-chain)"
     fi
 }
 
 cmd_set_sources(){ # esetlog set-sources
     valid_list "${2:-}" || { echo "usage: esetlog set-sources \"ip ip ...\"   (addresses or networks /8 to /32)"; exit 1; }
+    no_conflict "$2 ${ECOS_SOURCES:-} ${TEST_SOURCES:-}" "$SRC_SET" || exit 1
     setcfg ESET_REGION custom; setcfg ESET_SYSLOG_SOURCES "$2"; reload_receiver && c "ESET PROTECT sources set"
 }
 
 cmd_set_test_sources(){ # esetlog set-test-sources
     [ -z "${2:-}" ] || valid_list "$2" || { echo "usage: esetlog set-test-sources \"ip ...\"   (\"\" = none; addresses or networks /8 to /32)"; exit 1; }
+    no_conflict "${ESET_SYSLOG_SOURCES:-} ${ECOS_SOURCES:-} ${2:-}" "$SRC_SET" || exit 1
     setcfg TEST_SOURCES "${2:-}"; reload_receiver && c "test sources: ${2:-none}"
 }
 

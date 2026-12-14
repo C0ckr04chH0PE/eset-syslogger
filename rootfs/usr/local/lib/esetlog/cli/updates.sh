@@ -20,7 +20,15 @@ cmd_upgrade(){ # esetlog upgrade
       *)
         f="$2"; [ -f "$f" ] || { echo "usage: esetlog upgrade <eset-syslogger-update-<version>.pgp> | status | rollback"; exit 1; }
         a=$(/usr/local/sbin/esetlog-upgrade stage "$f"); printf '%s\n' "$a"
-        case "$a" in OK*) ;; *) exit 1 ;; esac
+        case "$a" in OK*) ;;
+          *"holds version $VERSION, installed is $VERSION: nothing to do")
+            # a pair on two versions (an upgrade that stopped half-way): the command belongs on the other node
+            if ha_enabled && ha_paired; then
+              pv=$(ha_peer version)
+              [ -z "$pv" ] || [ "$pv" = "$VERSION" ] || echo "node $(ha_other | tr 'ab' 'AB') runs version $pv: run this command there (docs/HA.md, Updates)"
+            fi
+            exit 1 ;;
+          *) exit 1 ;; esac
         if ha_enabled && ha_paired; then
           o=$(ha_other | tr 'ab' 'AB')
           a=$(ha_request upgrade-stage "$f" | tail -n 1)

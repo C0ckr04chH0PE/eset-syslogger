@@ -30,10 +30,12 @@ accounts(){
 }
 
 packages(){ # libpam-pwquality, auditd, acl (the audit rules watch setfacl and chacl) and cron (CIS 2.4.1; the
-  # appliance's own jobs are systemd timers); opens the mirrors only when no other job has them open
+  # appliance's own jobs are systemd timers); opens the mirrors only when no other job has them open. cron comes
+  # without what it recommends: a mail server (exim4) for the output of its jobs, and nothing here sends mail
   _all="libpam-pwquality auditd audispd-plugins acl cron"
-  _miss=""; for _p in $_all; do installed "$_p" || _miss="$_miss $_p"; done
-  if [ -n "$_miss" ]; then
+  _miss=""; for _p in libpam-pwquality auditd audispd-plugins acl; do installed "$_p" || _miss="$_miss $_p"; done
+  _cron=""; installed cron || _cron=cron
+  if [ -n "$_miss$_cron" ]; then
     _opened=0
     if ! nft list set inet filter mirror 2>/dev/null | grep -q 'elements = '; then
       _opened=1   # closed again below, also when only some of the names resolved
@@ -41,10 +43,12 @@ packages(){ # libpam-pwquality, auditd, acl (the audit rules watch setfacl and c
       /usr/local/sbin/esetlog-open-mirrors 1 ${APT_MIRRORS:-deb.debian.org security.debian.org} >/dev/null 2>&1 || true
     fi
     # shellcheck disable=SC2086
-    if apt-get -q -o APT::Update::Error-Mode=any update >/dev/null 2>&1 && $APT install $_miss >> "$LOG" 2>&1; then
-      log "installed:$_miss"
+    if apt-get -q -o APT::Update::Error-Mode=any update >/dev/null 2>&1 &&
+       { [ -z "$_miss" ] || $APT install $_miss >> "$LOG" 2>&1; } &&
+       { [ -z "$_cron" ] || $APT install --no-install-recommends cron >> "$LOG" 2>&1; }; then
+      log "installed:$_miss${_cron:+ $_cron}"
     else
-      log "WARNING: could not install$_miss (mirrors not reachable?): the settings that need them follow at the next run"
+      log "WARNING: could not install$_miss${_cron:+ $_cron} (mirrors not reachable?): the settings that need them follow at the next run"
     fi
     [ "$_opened" = 0 ] || /usr/local/sbin/esetlog-open-mirrors --close >/dev/null 2>&1 || true
   fi
@@ -52,6 +56,16 @@ packages(){ # libpam-pwquality, auditd, acl (the audit rules watch setfacl and c
   # of the update window would take them (the audit rules name setfacl and chacl)
   for _p in $_all; do ! installed "$_p" || apt-mark manual "$_p" >/dev/null 2>&1 || true; done
   ! installed cron || systemctl enable --now cron >/dev/null 2>&1 || true
+  # appliances installed before 1.2.0 got the mail server with cron: it goes, when nothing else goes with it (the
+  # libraries only it used leave with the next update window)
+  if installed exim4-base || installed bsd-mailx; then
+    _mta=$(apt-get -s purge exim4-base exim4-config exim4-daemon-light bsd-mailx 2>/dev/null | awk '/^Purg/ {print $2}' | tr '\n' ' ')
+    if [ -n "$_mta" ] && ! printf '%s' "$_mta" | tr ' ' '\n' | grep -v -E '^(exim4-.*|bsd-mailx|)$' | grep -q .; then
+      # shellcheck disable=SC2086
+      if $APT purge $_mta >> "$LOG" 2>&1; then log "removed the mail server that came with cron (nothing on the appliance sends mail): $_mta"
+      else log "WARNING: the mail server that came with cron could not be removed (see $LOG)"; fi
+    else log "the mail server that came with cron stays: its removal would take along: ${_mta:-nothing apt names}"; fi
+  fi
 }
 
 set_fstab(){ # set_fstab <mount point> <line>: one line for the mount point

@@ -226,7 +226,7 @@ chmod 0755 config/hooks/normal/9000-esetlog-boot-menu.hook.binary
 # efibootmgr: the wizard registers the installed disk as the first UEFI boot entry
 echo "whiptail openssl qemu-utils parted util-linux e2fsprogs dosfstools iproute2 ethtool nftables jq ca-certificates kbd console-setup whois eject efibootmgr" > config/package-lists/esetlog.list.chroot
 cp "$REPO/installer/esetlog-install" config/includes.chroot/usr/local/sbin/esetlog-install; chmod 0755 config/includes.chroot/usr/local/sbin/esetlog-install
-cp "$REPO/rootfs/usr/local/lib/esetlog/regions.env" "$REPO/rootfs/usr/local/lib/esetlog/pki.sh" config/includes.chroot/usr/local/lib/esetlog/
+for f in regions.env pki.sh addr.sh; do cp "$REPO/rootfs/usr/local/lib/esetlog/$f" config/includes.chroot/usr/local/lib/esetlog/; done
 cp "$REPO/VERSION" config/includes.chroot/usr/local/lib/esetlog/VERSION
 # the wizard replaces the login prompt on tty1; no other getty, no ssh, no network configuration in the live system
 cat > config/includes.chroot/etc/systemd/system/esetlog-installer.service <<'UNIT'
@@ -290,7 +290,12 @@ wazuh agent:   $WAZUH_VERSION (sha256 $WAZUH_DEB_SHA256)
 INFO
 ( cd config/includes.binary/appliance && sha256sum appliance.qcow2 rootfs.tar VERSION WAZUH_VERSION wazuh-agent.deb BUILD-INFO > SHA256SUMS )
 [[ -n "$ANSWERS" ]] && cp "$ANSWERS" config/includes.binary/answers.env
-# the files put on the medium and into the live system carry the source date, not the time of the copy
+# the files put on the medium and into the live system carry the same modes wherever the tree lies (a folder that
+# Docker Desktop shares into the container shows every file as executable, a checkout on Linux does not) and the
+# source date, not the time of the copy
+find config/includes.binary config/includes.chroot -type d -exec chmod 0755 {} +
+find config/includes.binary config/includes.chroot -type f -exec chmod 0644 {} +
+chmod 0755 config/includes.chroot/usr/local/sbin/esetlog-install
 find config/includes.binary config/includes.chroot -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
 echo "== [4/5] live-build (downloads the live packages; several minutes)"
@@ -301,6 +306,8 @@ cd "$REPO"
 OUT="out/eset-syslogger-installer-$VERSION${ANSWERS:+-unattended}.iso"; mv "$LB/$ISO" "$OUT"
 # the packages of the live system and their versions, for comparing two builds
 [[ ! -f "$LB/live-image-amd64.packages" ]] || cp "$LB/live-image-amd64.packages" "${OUT%.iso}.packages"
+# what the medium was built from, as its BUILD-INFO says: a release publishes it next to the ISO
+cp "$LB/config/includes.binary/appliance/BUILD-INFO" "${OUT%.iso}.build-info"
 rm -rf --one-file-system "$LB"
 echo "== [5/5] done: $OUT ($(du -h "$OUT" | cut -f1)), Wazuh agent $WAZUH_VERSION"
 ( cd out && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" )

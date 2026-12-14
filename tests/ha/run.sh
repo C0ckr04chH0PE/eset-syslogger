@@ -89,14 +89,16 @@ stub sleep '
 case "$(tr "\0" " " < /proc/$PPID/cmdline 2>/dev/null)" in *"esetlog-ha daemon"*) kill -TERM "$PPID"; exit 0 ;; esac
 '"$note"'
 exit 0'
-# the channel: the other node's state ($SIM/peer-state; $SIM/peer-after once it accepted a switchover) and its answers
-# to requests ($SIM/answer-<verb>, else OK <verb>)
+# the channel: the other node's state ($SIM/peer-state; $SIM/peer-second from the second time it is asked;
+# $SIM/peer-after once it accepted a switchover) and its answers to requests ($SIM/answer-<verb>, else OK <verb>)
 stub ssh '
 for last; do :; done
 case "$last" in
   state)
     echo "ssh state" >> '"$CALLS"'
     if [ -f '"$SIM"'/switched ] && [ -f '"$SIM"'/peer-after ]; then cat '"$SIM"'/peer-after; exit 0; fi
+    if [ -f '"$SIM"'/asked ] && [ -f '"$SIM"'/peer-second ]; then cat '"$SIM"'/peer-second; exit 0; fi
+    touch '"$SIM"'/asked
     [ -f '"$SIM"'/peer-state ] || exit 255; cat '"$SIM"'/peer-state ;;
   "request "*)
     v=${last#request }; echo "ssh request $v" >> '"$CALLS"'
@@ -215,6 +217,7 @@ defaults(){ # a healthy node and the other node active; the stand-ins report so 
 role(){ printf '%s\n' "$1" > "$R/role"; }                                 # this node's role (keepalived's last report)
 vip(){ echo "2: eth0    inet 198.51.100.20/24 scope global secondary eth0" >> "$SIM/ip-eth0"; }   # this node holds it
 peer(){ peer_json "$OTHER" "$1" "${2:-.}" > "$SIM/peer-state"; }       # what the other node answers now
+second(){ peer_json "$OTHER" "$1" "${2:-.}" > "$SIM/peer-second"; }    # ... from the second time it is asked
 after(){ peer_json "$OTHER" "$1" "${2:-.}" > "$SIM/peer-after"; }      # ... once it accepted a switchover
 nopeer(){ rm -f "$SIM/peer-state"; }                                    # the other node does not answer
 stored(){ peer_json "$OTHER" "$1" "${2:-.}" > "$R/peer.json"; }        # what it answered last (the daemon's copy)
@@ -355,6 +358,10 @@ run a 'role MASTER; vip; peer BACKUP; after MASTER' switchover
 run a 'role MASTER; vip; peer BACKUP' switchover
 run a 'role MASTER; vip; peer BACKUP; answer switchover "ERROR busy"' switchover
 run a 'role MASTER; vip; peer FAULT; answer switchover "ERROR busy"; after MASTER' switchover --force --reason "a test"
+# ... that waits for the other node, as the update window does: not ready at all, ready the second time, never accepted
+run a 'role MASTER; vip; peer FAULT' switchover --wait 10
+run a 'role MASTER; vip; peer FAULT; second BACKUP; after MASTER' switchover --wait 10 --reason "a test"
+run a 'role MASTER; vip; peer BACKUP; answer switchover "ERROR busy"' switchover --wait 5
 run a 'role MASTER; vip; peer BACKUP; after MASTER' hold on
 # sending to the other node
 run a 'rm -f $V/paired' push settings
@@ -378,6 +385,8 @@ run a 'echo "198.51.100.54 198.51.100.55" > $V/eth0-dns' daemon
 run a 'echo "198.51.100.54 198.51.100.55" > $V/eth0-dns; role MASTER; vip; peer BACKUP' daemon
 run a 'touch $V/update-verify' daemon
 run a 'touch -d "@$(( $(booted) - 10 ))" $V/update-verify' daemon
+run a 'echo 14 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-verify' daemon
+run a 'touch $V/hold; echo 7 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-verify' daemon
 run a 'touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason
   touch -d "@$(( $(booted) - 1000 ))" $V/update-verify' daemon
 run a 'cfg HA_PREFER b; role MASTER; vip; printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
@@ -388,6 +397,14 @@ run a 'role MASTER; vip; peer BACKUP; inbox 107 update-start; echo esetlog-updat
 run a 'settings_from 1765500000 RETENTION_DAYS=9 > $V/inbox/109.settings; chown esetlog-peer $V/inbox/109.settings' daemon
 run a 'settings_from 1765000000 RETENTION_DAYS=9 > $V/inbox/110.settings; chown esetlog-peer $V/inbox/110.settings' daemon
 run a 'identity_from 1765600000 > $V/inbox/111.identity; inbox 112 identity "1765600000\nnot a bundle"' daemon
+# a package the other node sends: esetlog-upgrade checks it (a signed package: tests/vm) and answers; the version this
+# node runs already is remembered for the update window the other node starts next, any other answer forgets it
+cp /usr/local/sbin/esetlog-upgrade /tmp/esetlog-upgrade.real
+printf '#!/bin/sh\necho "esetlog-upgrade $* (HA_FROM_PEER=${HA_FROM_PEER:-})" >> %s\necho "OK version 0.0.0-test runs on this node already"\n' "$CALLS" > /usr/local/sbin/esetlog-upgrade
+run a 'inbox 113 upgrade-stage "a package"' daemon
+printf '#!/bin/sh\necho "ERROR: the signature does not verify with the release key of this appliance, or the package is damaged"\nexit 1\n' > /usr/local/sbin/esetlog-upgrade
+run a 'touch $R/upgrade-runs-here; inbox 114 upgrade-stage "a package"' daemon
+cp /tmp/esetlog-upgrade.real /usr/local/sbin/esetlog-upgrade
 # pairing, keys, the placeholder certificate, setting a node up
 run a '' pair
 run a 'rm -f $V/paired' pair
@@ -407,6 +424,15 @@ run_cli a '' ssh-keys-only
 run_cli a '' ssh-enable
 run_cli a '' ssh-disable
 run_cli a 'touch $SIM/no-openssh $SIM/apt-fails' ssh-keys-only
+# the state as JSON on a node of the pair (its HA part: the rest belongs to the machine the test runs on), and the
+# switch of the state report, a shared setting
+restore a; NODE=a; OTHER=b; rm -rf "$SIM"; mkdir -p "$SIM"; defaults; touch "$R/peer.json"; case_n=$((case_n + 1))
+{ echo "### $case_n: node a: esetlog-state, its HA part"
+  PATH="$STUB:$PATH" /usr/local/sbin/esetlog-state 2>&1 | jq -c '.collector_state | with_entries(select(.key | startswith("ha_"))) | .ha_peer_age_s |= (if . >= 0 and . < 15 then "under 15" else . end)' | normalize
+} >> "$OUT"
+run_cli a '' set-state-report off
+# settings from the other node with a source list the firewall would refuse: nothing is applied
+run a 'settings_from 1765500000 TEST_SOURCES=20.170.0.0/16 > $V/inbox/113.settings; chown esetlog-peer $V/inbox/113.settings' daemon
 server_stop
 
 if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "ha: $case_n commands, golden file written ($GOLD)"; exit 0; fi

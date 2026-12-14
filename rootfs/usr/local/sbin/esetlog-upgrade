@@ -36,6 +36,9 @@ stage(){
   unpack "$1" "$T" || { rm -rf "$T"; die "the signature does not verify with the release key of this appliance, or the package is damaged"; }
   v=$(meta "$T" version); mf=$(meta "$T" min_from); cur=$(installed); rm -rf "$T"
   case "$v" in ''|*[!0-9A-Za-z.+~-]*) die "the package names no valid version" ;; esac
+  # the other node of a pair upgrades to the version this node runs already (an upgrade of the pair that stopped
+  # half-way): nothing to keep here, and the other node goes on
+  if [ "${HA_FROM_PEER:-}" = 1 ] && [ "$v" = "$cur" ]; then echo "OK version $v runs on this node already"; exit 0; fi
   newer "$v" "$cur" || die "the package holds version $v, installed is $cur: nothing to do"
   if [ -n "$mf" ] && newer "$mf" "$cur"; then die "version $v upgrades from $mf or later, installed is $cur"; fi
   cp -f "$1" "$DIR/staged.pgp.new" && mv -f "$DIR/staged.pgp.new" "$DIR/staged.pgp" && printf '%s\n' "$v" > "$DIR/staged.version" \
