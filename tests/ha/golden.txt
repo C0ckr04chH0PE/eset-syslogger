@@ -1341,7 +1341,7 @@ exit 143
 -- calls:
 ssh state
 ### 82: node a: esetlog-ha [daemon]
-case: touch $V/hold; echo 7 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-verify
+case: touch $V/hold; echo 7 > $R/update-ready; touch -d "@$(( $(booted) - 1000 ))" $V/update-verify
 exit 143
 -- files:
   new /run/esetlog/ha/check-reason (-rw-r--r-- root:root)

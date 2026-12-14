@@ -386,7 +386,9 @@ run a 'echo "198.51.100.54 198.51.100.55" > $V/eth0-dns; role MASTER; vip; peer 
 run a 'touch $V/update-verify' daemon
 run a 'touch -d "@$(( $(booted) - 10 ))" $V/update-verify' daemon
 run a 'echo 14 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-verify' daemon
-run a 'touch $V/hold; echo 7 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-verify' daemon
+# (a node that is not healthy is judged after 15 minutes, counted from before the machine's start: the marker lies
+# 1000 s before it, so that the case does not depend on how long the host of the test has been running)
+run a 'touch $V/hold; echo 7 > $R/update-ready; touch -d "@$(( $(booted) - 1000 ))" $V/update-verify' daemon
 run a 'touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason
   touch -d "@$(( $(booted) - 1000 ))" $V/update-verify' daemon
 run a 'cfg HA_PREFER b; role MASTER; vip; printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
