@@ -23,6 +23,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # the runner's AppArmor profile of rsyslogd binds that path also in the privileged build container, where the
+      # validation of the releases up to 1.2.0 checks a configuration in /tmp with it
+      - name: AppArmor profile of rsyslogd unloaded
+        run: for f in /etc/apparmor.d/*rsyslog*; do [ ! -f "$f" ] || sudo apparmor_parser -R "$f" || true; done
       - name: tests/vm/build.sh
         run: |
           bash tests/vm/build.sh "$RUNNER_TEMP/vmbuild"

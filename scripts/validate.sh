@@ -151,7 +151,10 @@ if command -v rsyslogd >/dev/null; then
       -e "s|/etc/esetlog/rsyslog-tenant.conf|$T/tenant.conf|" -e '/imuxsock\|imklog/d' rootfs/etc/rsyslog.conf > "$T/rsyslog.conf"
   # the tenant filter include as rendered by esetlog-render with a pinned tenant: it must parse inside the ruleset
   printf 'if $.envten != "00000000-0000-4000-8000-000000000001" and $.ten != "00000000-0000-4000-8000-000000000001" then {\n  action(type="omfile" file="%s/esetlog/eset-rejected.log" template="eset_rejected" fileOwner="root" fileGroup="root" fileCreateMode="0640")\n  stop\n}\n' "$T" > "$T/tenant.conf"
-  if rsyslogd -N1 -f "$T/rsyslog.conf" >"$T/rs.out" 2>&1 && ! grep -qiE 'error|not known|unknown|invalid' "$T/rs.out"; then ok "rsyslogd -N1"; else fail "rsyslogd -N1"; cat "$T/rs.out"; fi
+  # a copy under another name: a host's AppArmor profile for /usr/sbin/rsyslogd (Ubuntu) also binds that path in a
+  # privileged build container and lets it read its configuration from /etc only
+  cp "$(command -v rsyslogd)" "$T/rsyslogd-check"
+  if "$T/rsyslogd-check" -N1 -f "$T/rsyslog.conf" >"$T/rs.out" 2>&1 && ! grep -qiE 'error|not known|unknown|invalid' "$T/rs.out"; then ok "rsyslogd -N1"; else fail "rsyslogd -N1"; cat "$T/rs.out"; fi
 else echo "SKIP rsyslogd (not installed)"; fi
 
 echo "== systemd units"

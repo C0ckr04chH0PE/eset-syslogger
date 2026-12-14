@@ -76,8 +76,11 @@ clones the tag, checks the signature of the release's checksums, builds, and com
 the content of the signed upgrade package (1.1.1 came out the same that way); the workflow `rebuild` runs it on
 GitHub, in this repository or in a fork. The releases before 1.2.0 were built through such a shared folder and
 their media kept some of its modes: for their tags the script makes every file of its clone executable before it
-builds. The packages the appliance installs at its first start come from the mirror chosen in the wizard, at that
-time: they are current security updates, not part of the build. A value set in the environment wins over the
+builds. On a host whose AppArmor confines `/usr/sbin/rsyslogd` (Ubuntu with rsyslog), that profile also binds the
+program at this path in the privileged build container, and the validation of the tags up to v1.2.0 then fails at
+`rsyslogd -N1`: unload the profile first (`sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.rsyslogd`), as the
+workflows do. The packages the appliance installs at its first start come from the mirror chosen in the wizard, at
+that time: they are current security updates, not part of the build. A value set in the environment wins over the
 file; `DEBIAN_SNAPSHOT=none` builds from the current packages of deb.debian.org.
 
 To move the pins on for a release: the newest dated directory under `https://cloud.debian.org/images/cloud/trixie/`
