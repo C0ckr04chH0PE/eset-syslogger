@@ -309,9 +309,11 @@ not known is -1.
 | `guard`, `feeding`, `held_reason`, `held_since` | the delivery guard `on` or `off`; feeding `on` or `held`, then why (`outage`: the manager does not answer; `buffer`: the agent sends a backlog) and since when |
 | `unfed_bytes`, `unfed_files` | what the receiver wrote and the guard has not fed to the agent yet |
 | `unconfirmed_bytes`, `unconfirmed_files` | what the manager has not confirmed yet (fed again after a failure) |
+| `oldest_unconfirmed`, `oldest_unconfirmed_age_s` | the hour the oldest event that is not confirmed yet was written in, and the seconds since the start of that hour (empty and -1: nothing waits) |
 | `confirmed_time`, `confirmed_age_s` | the last confirmation and its age |
 | `receiver_listens`, `heartbeat_time`, `heartbeat_age_s` | the receiver's port 6514; the last heartbeat of ESET and its age |
-| `events_last_hour` | the lines the receiver wrote in the last full hour |
+| `events_last_hour` | the ESET events the receiver wrote in the last full hour, without heartbeats and without the appliance's own objects (`task_run`) |
+| `heartbeats_last_hour`, `truncated_last_hour`, `unparsed_last_hour` | in the same hour: ESET's heartbeats; the events ESET cut short (`collector_truncated`); the messages in another format than JSON (`collector_event` `unparsed`) |
 | `store_mb`, `store_cap_mb`, `store_files`, `store_oldest`, `disk_pct` | the event store: its size and cap, its files, the hour of the oldest one; use of the disk |
 | `ha_mode`, `ha_role`, `ha_role_since`, `ha_hold`, `ha_paired` | `single`, or node `a` or `b` of a pair with its role (`MASTER`, `BACKUP`, `FAULT`, ...), since when, held as standby, paired |
 | `ha_peer_role`, `ha_peer_age_s`, `ha_settings`, `ha_certificate` | the other node: its role when it last answered and how long ago; shared settings and certificate `same` or `differ` |
@@ -326,9 +328,15 @@ a chart of a number needs that field mapped as a number in the index template of
 `esetlog trace-event "<text>"` looks for the text (a file name, a hash, a user, the uuid of a detection) in the
 event files of the retention and says for each event that holds it where it is on its way: `written by the
 receiver, not fed to the agent yet`, `fed to the agent, not confirmed yet` or `confirmed by the manager`, with its
-hourly file, its position there and its `collector_id` (the value to search for on the manager). At most 20 events
-are shown. An event that is not found is not in the event files: it is older than the retention, or it never
-reached the receiver (`eset-rejected.log` tells of the tenant filter, `esetlog fw` shows the firewall counters).
+hourly file, its position there and its `collector_id`. At most 20 events are shown. An event that is not found is
+not in the event files: it is older than the retention, or it never reached the receiver (`eset-rejected.log`
+tells of the tenant filter, `esetlog fw` shows the firewall counters).
+
+Confirmed means that the Wazuh manager received the event. Whether its rules made an alert of it, and the alert
+reached the indexer, shows a search in the Wazuh dashboard for `data.collector_id:<its collector_id>`: every ESET
+event in JSON raises an alert (rule 100500 and the rules after it), a copy that arrived twice has the same value.
+A packed file (`.gz`, after `COMPRESS_AFTER_DAYS`) holds only what the manager confirmed; one packed while the
+delivery guard was off holds what was fed to the agent, and `trace-event` says so.
 
 ## Support bundle
 

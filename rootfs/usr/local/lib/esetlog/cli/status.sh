@@ -36,7 +36,8 @@ cmd_status(){ # esetlog status
     echo "feed file: ${ff:-none yet} ($D_bytes bytes, $D_lines events fed into it; $rd)"
     u=$(unfed); [ "${u%% *}" = 0 ] && echo "not fed yet: nothing" || echo "not fed yet: ${u%% *} bytes in ${u##* } event file(s)"
     dt=$(delivered_time); da=$(delivered_age); u=$(unconfirmed)
-    if [ -n "$dt" ]; then echo "confirmed by the manager: what was fed up to $dt (${da:-?} s ago); not confirmed yet: ${u%% *} bytes in ${u##* } event file(s), fed again after a failure"
+    ou=$(oldest_unconfirmed); [ -z "$ou" ] || ou=", the oldest written in the hour from $(event_file_hour "$ou")"
+    if [ -n "$dt" ]; then echo "confirmed by the manager: what was fed up to $dt (${da:-?} s ago); not confirmed yet: ${u%% *} bytes in ${u##* } event file(s)$ou, fed again after a failure"
     else echo "confirmed by the manager: nothing yet (the first confirmation follows within a minute of the agent's connection)"; fi
     nt=$(guard_agent_note); [ -z "$nt" ] || echo "note: $nt"
     if [ -n "${HA_MODE:-}" ]; then c "-- HA pair (esetlog ha status)"; /usr/local/sbin/esetlog-ha status 2>/dev/null | head -n 9; fi

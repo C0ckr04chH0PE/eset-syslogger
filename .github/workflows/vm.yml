@@ -3,8 +3,8 @@
 # counted events, a restart, a power cut, port scans, an upgrade and a rollback; as a single appliance on UEFI with
 # Secure Boot and on BIOS, as an HA pair, and with a full event store. A single appliance and a pair installed from
 # the ISO of the latest release are upgraded to this tree. Started by hand and once a week, not on every push: a
-# run takes about an hour on seven runners. On a runner without KVM a job ends with a notice and tests nothing. No
-# secrets; the token can only read.
+# run takes about an hour on seven runners. On a runner without KVM a job fails: it tested nothing. No secrets; the
+# token can only read.
 name: vm
 
 on:
@@ -86,7 +86,8 @@ jobs:
           sudo modprobe -a tun nf_tables nft_chain_nat nft_masq 2>/dev/null || true
           # ended by its own clock before the job's: the run then still saves the machines' logs for the next step
           rc=0; timeout -s TERM -k 3m 105m bash tests/vm/run.sh "$SCENARIO" "$RUNNER_TEMP/vmbuild" || rc=$?
-          if [ "$rc" = 77 ]; then echo "::notice::no KVM for containers on this runner: the machine tests did not run"; exit 0; fi
+          # without KVM nothing was tested: a failure, not a pass
+          if [ "$rc" = 77 ]; then echo "::error::no KVM for containers on this runner: the machine tests did not run"; exit 1; fi
           exit "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

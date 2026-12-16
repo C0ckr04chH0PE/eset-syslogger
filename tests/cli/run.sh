@@ -215,6 +215,28 @@ POST='rm -f /var/log/esetlog/state.log; /usr/local/sbin/esetlog-state --report; 
 run set-state-report on
 run set-state-report maybe
 
+# --- the counts of the last full hour (esetlog-state): two ESET events, one of them cut short, a message in another
+# format, two heartbeats and a task_run object of the appliance; nothing confirmed, so the oldest event that waits
+# is of that hour. Not within the last ten seconds of an hour: the state counts the hour before its own start
+state_fixture(){
+  while [ "$(date -u +%M%S)" -ge 5950 ]; do sleep 1; done
+  STATE_HOUR=/var/log/eset/eset-$(date -u -d "@$(( $(date +%s) - 3600 ))" +%Y%m%d-%H).json
+  printf '%s\n' \
+    '{"event_type":"Threat_Event","hostname":"pc-1","collector_id":"aaaa"}' \
+    '{"event_type":"Audit_Event","detail":"cut","collector_truncated":"yes","collector_rest":"x","collector_id":"bbbb"}' \
+    '{"collector_event":"unparsed","received":"2026-12-11T10:00:00Z","srcip":"198.51.100.1","format":"cef","message":"CEF:0|ESET|x"}' \
+    '{"collector_event":"heartbeat","received":"2026-12-11T10:00:00Z","srcip":"198.51.100.1","tenant":"","message":"HEARTBEAT"}' \
+    '{"collector_event":"heartbeat","received":"2026-12-11T10:05:00Z","srcip":"198.51.100.1","tenant":"","message":"HEARTBEAT"}' \
+    '{"collector_event":"task_run","occured":"2026-12-11T10:01:00Z","user":"admin","collector_id":"cccc"}' > "$STATE_HOUR"
+  chown esetlog:esetlog "$STATE_HOUR"; chmod 0640 "$STATE_HOUR"; rm -f /run/esetlog/hour-counts /var/lib/esetlog/delivered.json
+}
+PREP=state_fixture
+POST='h=$(date -u -d "$(basename "$STATE_HOUR" .json | sed -E "s/^eset-([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})/\\1-\\2-\\3 \\4:00/")" +%Y-%m-%dT%H:00:00Z)
+  /usr/local/sbin/esetlog-state | jq -c --arg h "$h" ".collector_state | {events_last_hour, heartbeats_last_hour,
+    truncated_last_hour, unparsed_last_hour, oldest_is_that_hour: (.oldest_unconfirmed == \$h), age_known: (.oldest_unconfirmed_age_s >= 0)}"
+  echo "counted once: $(cut -d" " -f3- /run/esetlog/hour-counts)"; rm -f "$STATE_HOUR" /run/esetlog/hour-counts'
+run --digits status --json
+
 # --- where an event is: three events of one hour (the first confirmed, the second fed, the third only written) and one
 # in a packed file of the day before
 TRACE=/var/log/eset/eset-20261211-10.json
@@ -237,6 +259,10 @@ PREP=trace_fixture; POST=trace_clean
 run trace-event "pc-2"
 PREP=trace_fixture; POST=trace_clean
 run trace-event "no such text anywhere"
+# ... and the packed file was packed while the delivery guard was off: what it holds was fed, not confirmed
+PREP='trace_fixture; echo eset-20261210-09.json.gz > /var/lib/esetlog/packed-fed'
+POST='trace_clean; rm -f /var/lib/esetlog/packed-fed'
+run trace-event trace-mark
 run trace-event
 
 # --- the support bundle: a mark is planted in every secret and in every record of single events; none may be in the

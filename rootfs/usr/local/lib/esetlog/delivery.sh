@@ -55,6 +55,7 @@ ESETLOG_DOSE=/run/esetlog/feed-dose                   # "<bytes> <lines> <epoch>
 ESETLOG_READ=/run/esetlog/feed-read                   # "<bytes> <epoch>": the reader seen at that position since
 ESETLOG_READ_PREV=/run/esetlog/feed-read-prev         # "<bytes> <epoch>": the reader's position at the guard's last look
 ESETLOG_DELIVERED=/var/lib/esetlog/delivered.json     # confirmed: {time, confirmed, files: [{path, offset, ino}]}
+ESETLOG_PACKED_FED=/var/lib/esetlog/packed-fed         # the packed event files packed with the guard off: fed, not confirmed
 ESETLOG_CAND=/run/esetlog/checkpoint-candidate        # the positions of the candidate (as ESETLOG_FED)
 ESETLOG_CAND_ST=/run/esetlog/checkpoint-candidate.state  # "<connection> <tp> <ts> <sent> <buffer> <ready> <ka1> <how>"
 ESETLOG_CONN=/run/esetlog/agent-connection            # "<agentd pid>|<connection>": the connection the guard follows

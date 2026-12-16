@@ -59,3 +59,12 @@ unconfirmed(){ # "<bytes> <files>" written to the event files and not confirmed 
     { o = ($3 in f && (fi[$3] == 0 || fi[$3] == $2)) ? f[$3] : 0; if ($1 > o) { b += $1 - o; n++ } } END { printf "%d %d\n", b, n }'
 }
 all_confirmed(){ ! beyond_confirmed "$ESETLOG_FED"; }   # true when the manager has confirmed everything fed so far
+event_file_hour(){ # event_file_hour <path>: the UTC hour its events were written in (eset-YYYYMMDD-HH.json), as
+  # YYYY-MM-DDTHH:00:00Z
+  printf '%s\n' "${1##*/}" | sed -n 's/^eset-\([0-9]\{4\}\)\([0-9]\{2\}\)\([0-9]\{2\}\)-\([0-9]\{2\}\)\.json$/\1-\2-\3T\4:00:00Z/p'
+}
+oldest_unconfirmed(){ # the path of the oldest event file with bytes the manager has not confirmed, nothing when none
+  { delivered_lines; echo "--"; event_files; } | awk '
+    $0 == "--" { e = 1; next } !e { f[$3] = $1; fi[$3] = $2; next }
+    { o = ($3 in f && (fi[$3] == 0 || fi[$3] == $2)) ? f[$3] : 0; if ($1 > o) { print $3; exit } }'
+}

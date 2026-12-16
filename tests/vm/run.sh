@@ -317,6 +317,7 @@ single(){
   stream "stream" s1 "$WANA" "${R}A" 10 30
   out=$(g a "esetlog trace-event '${R}A-0000150'" 2>&1)
   grep -q 'confirmed by the manager' <<< "$out" && ok "trace-event finds an event of the stream: confirmed by the manager" || { bad "trace-event does not show the event as confirmed"; sed 's/^/       /' <<< "$out"; }
+  grep -q 'data.collector_id:[0-9a-f]' <<< "$out" && ok "trace-event names the field to find the event's alert by (data.collector_id)" || bad "trace-event names no data.collector_id to search for"
   out=$(g a 'esetlog status --json | jq -r ".collector_state | \"version \(.version), agent \(.agent_status), feeding \(.feeding), store \(.store_mb) MB, warnings \(.warnings)\""' 2>&1)
   case "$out" in "version $V, agent connected, feeding on, "*) ok "the state as JSON: $out" ;; *) bad "the state as JSON: $out" ;; esac
   g a 'systemctl start esetlog-state.service' >/dev/null 2>&1; n=0
@@ -359,9 +360,14 @@ single(){
   sleep 20; vm manager-cut; sleep 60
   out=$(g a 'esetlog status --json | jq -r ".collector_state | \"feeding \(.feeding), agent \(.agent_status), unfed \(.unfed_bytes) bytes, held: \(.held_reason)\""' 2>&1)
   case "$out" in "feeding held, "*) ok "the guard holds the events back while the manager is away ($out)" ;; *) bad "the guard does not hold the events back: $out" ;; esac
+  out=$(g a 'esetlog status --json | jq -r ".collector_state | \"\(.oldest_unconfirmed) \(.oldest_unconfirmed_age_s)\""' 2>&1)
+  case "$out" in 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:00:00Z\ [0-9]*) ok "the state names the hour of the oldest event that waits for the manager ($out s)" ;;
+    *) bad "the state names no oldest waiting event while the manager is away: $out" ;; esac
   sleep 120; vm manager-back
   out=$(vm send-wait s4 400); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
   settled a 300 && ok "everything fed and confirmed after the manager came back" || bad "not everything fed and confirmed after the manager came back"
+  out=$(g a 'esetlog status --json | jq -r ".collector_state | \"\(.oldest_unconfirmed)|\(.oldest_unconfirmed_age_s)\""' 2>&1)
+  [ "$out" = "|-1" ] && ok "once everything is confirmed no event waits (oldest_unconfirmed empty, age -1)" || bad "the state still names a waiting event after everything was confirmed: $out"
   after_break "manager cut off" s4 a "${R}D" "$LAST" "$LAST" 400
 
   if [ -f "$B/update-next.pgp" ]; then
@@ -684,7 +690,7 @@ outage(){
     echo "       [$(date -u +%T)] after $(( ($(vm now) - t0) / 60 )) minutes: $s"
   done
   case "$s" in *"feeding held"*"receiver listens: yes"*) ok "at the end of the outage the events wait and the receiver listens" ;; *) bad "at the end of the outage: $s" ;; esac
-  out=$(g a 'journalctl --list-boots --no-pager | grep -c .' 2>/dev/null); echo "       starts of the appliance so far: ${out:-?}"
+  out=$(g a 'journalctl --list-boots --no-pager | grep -cE "[0-9a-f]{32}"' 2>/dev/null); echo "       starts of the appliance so far: ${out:-?}"
 
   phase "the manager is back"
   vm manager-back; t1=$(date +%s)

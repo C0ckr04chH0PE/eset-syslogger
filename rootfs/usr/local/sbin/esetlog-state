@@ -29,13 +29,35 @@ held=no; reason=""; since=""
 if [ -f "$ESETLOG_PAUSE_FLAG" ]; then
   held=yes; reason=$(cat "$ESETLOG_PAUSE_REASON" 2>/dev/null); since=$(cat "$ESETLOG_PAUSE_FLAG" 2>/dev/null); fi
 u=$(unfed); c=$(unconfirmed)
+# the oldest event that waits for the manager's confirmation: the hour its file was written in (-1: nothing waits)
+ou=$(oldest_unconfirmed); ouh=""; oua=-1
+if [ -n "$ou" ]; then ouh=$(event_file_hour "$ou"); t=$(date -u -d "$ouh" +%s 2>/dev/null) && oua=$(( now - t )); fi
 
-# the receiver: its port, the last heartbeat of ESET, the events of the last full hour (the lines of its file)
+# the receiver: its port, the last heartbeat of ESET, and what it wrote in the last full hour: the ESET events, and
+# apart from them the heartbeats and, among the events, the shortened ones and the messages in another format (the
+# marks rsyslog.conf gives them); the appliance's own task_run objects do not count. The file of a full hour does
+# not grow any more: counted once, the counts are kept in /run/esetlog/hour-counts
 if ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then listen=yes; else listen=no; fi
 hb=$(tail -n 1 "$META/heartbeat.log" 2>/dev/null | cut -d' ' -f1); hba=-1
 if [ -n "$hb" ] && t=$(date -d "$hb" +%s 2>/dev/null); then hba=$(( now - t )); else hb=""; fi
-prev="$LOGD/eset-$(date -u -d "@$(( now - 3600 ))" +%Y%m%d-%H).json"; hour=0
-if event_files | grep -qF " $prev"; then hour=$(as_receiver wc -l -- "$prev" 2>/dev/null | cut -d' ' -f1); fi
+prev="$LOGD/eset-$(date -u -d "@$(( now - 3600 ))" +%Y%m%d-%H).json"; hour=0; hbs=0; trunc=0; unp=0
+if event_files | grep -qF " $prev"; then
+  sz=$(stat -c %s "$prev" 2>/dev/null); hc=/run/esetlog/hour-counts; cn=""; cs=""
+  [ ! -s "$hc" ] || read -r cn cs hour hbs trunc unp < "$hc" || true
+  if [ "$cn" != "${prev##*/}" ] || [ "$cs" != "$sz" ]; then
+    counts=$(as_receiver awk '
+      index($0, "{\"collector_event\":\"heartbeat\"") == 1 { h++; next }
+      index($0, "{\"collector_event\":\"task_run\"") == 1 { next }
+      { e++ }
+      index($0, "{\"collector_event\":\"unparsed\"") == 1 { u++; next }
+      index($0, "\"collector_truncated\":\"yes\"") { t++ }
+      END { printf "%d %d %d %d\n", e, h, t, u }' "$prev" 2>/dev/null)
+    hour=$(echo "$counts" | cut -d' ' -f1); hbs=$(echo "$counts" | cut -d' ' -f2)
+    trunc=$(echo "$counts" | cut -d' ' -f3); unp=$(echo "$counts" | cut -d' ' -f4)
+    printf '%s %s %s %s %s %s\n' "${prev##*/}" "$sz" "$(num "$hour" 0)" "$(num "$hbs" 0)" "$(num "$trunc" 0)" \
+      "$(num "$unp" 0)" > "$hc.new" 2>/dev/null && mv -f "$hc.new" "$hc" 2>/dev/null
+  fi
+fi
 
 # the event store
 files=$(find "$LOGD" -maxdepth 1 -type f -name 'eset-*.json*' -printf '%f\n' 2>/dev/null | sort)
@@ -73,7 +95,9 @@ json=$(jq -cn \
   --argjson unconfirmed_bytes "$(num "${c%% *}" 0)" --argjson unconfirmed_files "$(num "${c##* }" 0)" \
   --arg confirmed_time "$(delivered_time)" --argjson confirmed_age_s "$(num "$(delivered_age)")" \
   --arg receiver_listens "$listen" --arg heartbeat_time "$hb" --argjson heartbeat_age_s "$(num "$hba")" \
-  --argjson events_last_hour "$(num "$hour" 0)" \
+  --argjson events_last_hour "$(num "$hour" 0)" --argjson heartbeats_last_hour "$(num "$hbs" 0)" \
+  --argjson truncated_last_hour "$(num "$trunc" 0)" --argjson unparsed_last_hour "$(num "$unp" 0)" \
+  --arg oldest_unconfirmed "$ouh" --argjson oldest_unconfirmed_age_s "$(num "$oua")" \
   --argjson store_mb "$(num "$(event_store_mb)" 0)" --argjson store_cap_mb "$(num "${EVENTS_MAX_MB:-4096}" 4096)" \
   --argjson store_files "$(num "$nfiles" 0)" --arg store_oldest "$oldest" --argjson disk_pct "$(num "$disk")" \
   --arg ha_mode "$mode" --arg ha_role "$role" --arg ha_role_since "$rsince" --arg ha_hold "$hold" \
@@ -86,7 +110,10 @@ json=$(jq -cn \
      held_since: $held_since, unfed_bytes: $unfed_bytes, unfed_files: $unfed_files,
      unconfirmed_bytes: $unconfirmed_bytes, unconfirmed_files: $unconfirmed_files, confirmed_time: $confirmed_time,
      confirmed_age_s: $confirmed_age_s, receiver_listens: $receiver_listens, heartbeat_time: $heartbeat_time,
-     heartbeat_age_s: $heartbeat_age_s, events_last_hour: $events_last_hour, store_mb: $store_mb,
+     heartbeat_age_s: $heartbeat_age_s, events_last_hour: $events_last_hour,
+     heartbeats_last_hour: $heartbeats_last_hour, truncated_last_hour: $truncated_last_hour,
+     unparsed_last_hour: $unparsed_last_hour, oldest_unconfirmed: $oldest_unconfirmed,
+     oldest_unconfirmed_age_s: $oldest_unconfirmed_age_s, store_mb: $store_mb,
      store_cap_mb: $store_cap_mb, store_files: $store_files, store_oldest: $store_oldest, disk_pct: $disk_pct,
      ha_mode: $ha_mode, ha_role: $ha_role, ha_role_since: $ha_role_since, ha_hold: $ha_hold, ha_paired: $ha_paired,
      ha_peer_role: $ha_peer_role, ha_peer_age_s: $ha_peer_age_s, ha_settings: $ha_settings,

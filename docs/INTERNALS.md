@@ -118,6 +118,7 @@ agent unit's hooks.
 | `/run/esetlog/feed-journal` | guard, start | guard | `<feed bytes> <feed lines> <offset> <inode> <event file>` after each dose into the current feed file: what a candidate takes for what the reader has read through |
 | `/run/esetlog/fed` | guard, start | guard, stop, cleanup (guard off), status | `<offset> <inode> <event file>`: fed since the last rewind |
 | `/var/lib/esetlog/delivered.json`, `delivered.json.prev` | guard | guard, start, stop, cleanup, selfcheck, status, doctor | the positions in the event files the manager has confirmed, with each file's inode; the confirmation before |
+| `/var/lib/esetlog/packed-fed` | cleanup | trace-event | the packed event files that were packed with the delivery guard off: fed to the agent, not confirmed |
 | `/run/esetlog/checkpoint-candidate` | guard | guard | `/run/esetlog/fed` as it was when the candidate was taken |
 | `/run/esetlog/checkpoint-candidate.state` | guard | guard | its step: connection, times, counters, the view it goes by (`doc` or `sys`) |
 | `/run/esetlog/flowing-since` | guard; removed by start | guard | start of the current open way to the manager |
@@ -155,6 +156,7 @@ kept.
 | --- | --- | --- | --- |
 | `/run/esetlog/selfcheck/<key>` | selfcheck | selfcheck | when a warning was last written (one file per condition) |
 | `/run/esetlog/ha-versions-since` | selfcheck | selfcheck | since when the nodes of a pair run two versions (the warning comes after a quarter of an hour) |
+| `/run/esetlog/hour-counts` | state | state | the counts of the last full hour's event file (name, size, events, heartbeats, shortened, other format): counted once |
 | `/var/lib/esetlog/heartbeat-seen`, `/var/lib/esetlog/events-seen` | selfcheck | selfcheck | ESET has sent a heartbeat, an event, at least once |
 | `/run/esetlog/motd` | banner | the SSH login message | the status for SSH logins |
 | `/run/esetlog-banner.redraw`, `/run/esetlog-banner.key`, `/run/esetlog-banner.shown` | banner | banner | when and what the console's login screen last showed |
@@ -237,5 +239,6 @@ A replaced connection, a failure (above) or a manager that does not answer drops
 | `tests/rules/run.sh` | CI (`rules`, several manager versions) | the Wazuh rules on a real manager: rule and level of prepared events |
 | `tests/agent-contract/run.sh` | CI (`agent-contract`, every tested agent version, and weekly the newest) | the appliance's delivery through real agents: every event arrives through a crash, a restart outside the service, a frozen manager, a backlog, dropped messages and another agent version installed |
 | `tests/vm/run.sh` | CI (`vm`, weekly and on request), before a release | the appliance installed from a test build's ISO (`tests/vm/build.sh`: a key made for the run) on virtual machines, QEMU with KVM in a container, with a real manager: `single` (unattended installation on UEFI with Secure Boot or on BIOS, health check, every event of a stream counted at the manager, `trace-event`, the state as JSON and at the manager, a support bundle without the run's passwords, a port scan from an allowed and a foreign source, restart, power cut and a manager cut off under a stream, upgrade packages that must be refused, upgrade and rollback under a stream), `pair` (pairing, a setting carried over, the active node's power cut and the pair's upgrade under a stream), `store` (a full event store while the manager is away), `from-release` and `pair-from-release` (an appliance and a pair installed from the last published ISO, upgraded to the tree); `load` and `outage` measure and are not part of CI |
+| `scripts/release-gate.py` | before a release | whether `checks`, `vm` and, when it ran, `agent-contract` passed on the release commit, asked from GitHub; nothing is built from a commit that is not green ([RELEASING.md](../RELEASING.md)) |
 | `tests/load/send.py`, `count.sh` | anywhere | numbered test events at a chosen rate and size, and which of them a file holds (the manager's alerts or archive, the event files): used by `tests/vm`, and by hand against an appliance and a manager of your own (wazuh/README.md, section 5) |
 | `tests/vm-smoke.sh`, `esetlog doctor` | an installed appliance | the whole appliance |

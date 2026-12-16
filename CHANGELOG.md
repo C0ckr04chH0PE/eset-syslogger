@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.2.1 (2026-12-16)
+
+* Fixed: `esetlog trace-event` called the events of a packed file confirmed by the manager also when the file was
+  packed while the delivery guard was off, when only what was fed to the agent counts. Such a file is now noted when
+  it is packed and named for what it holds. The command also says how to find the alert of an event in the Wazuh
+  dashboard (`data.collector_id`): confirmed means that the manager received the event, not yet that an alert of
+  it reached the indexer (docs/OPERATIONS.md, "Where an event is").
+* The state as JSON: `events_last_hour` counts the ESET events only; until now it counted every line of the hour's
+  file, ESET's heartbeats and the appliance's own `task_run` objects included. New: `heartbeats_last_hour`,
+  `truncated_last_hour` (events ESET cut short) and `unparsed_last_hour` (messages in another format than JSON), and
+  `oldest_unconfirmed` with `oldest_unconfirmed_age_s`: the hour the oldest event the manager has not confirmed yet
+  was written in, also in `esetlog status`. A backlog that does not shrink shows there as an age that grows.
+* The workflow `vm` fails when its runner has no KVM; until now such a job ended with a notice and counted as passed
+  although it had tested nothing.
+* docs/DEPLOYMENT.md, "Sizing": measured also with 2 vCPU and 2 GB. Such a machine takes bursts faster (2150 events
+  a second instead of 1700) with half the processor's share, but feeds the Wazuh agent at the same rate of about 220
+  events a second: the dose of the delivery guard sets it, not the machine. Also measured: a day without the manager
+  at 5 events a second. About 432 000 events waited on the disk (115 MB), were fed within 32 minutes of the
+  manager's return and all reached it; the 91 fed in the last 18 seconds before the break arrived twice.
+* Releases are built only from a commit on `main` on which the workflows passed: `checks`, `vm` and, when the
+  delivery code changed, `agent-contract` (RELEASING.md; `scripts/release-gate.py` asks GitHub for the runs of a
+  commit). The tags v1.1.1 and v1.2.0 show failed workflows: `checks` on both (tests/cli compared the padding of
+  `df`'s columns, which depends on the runner's disk; a case of tests/ha depended on how long the runner's host had
+  been up) and `vm` on v1.2.0 (the runner's AppArmor profile of rsyslogd stopped the validation of the build). The
+  tests and the workflows were at fault, not the appliance; they were fixed on `main` after those releases.
+* docs/SECURITY.md: the appliance's disk is not encrypted, as the appliance starts unattended and its key would lie
+  next to the data; encrypt the virtual disk and its backups where they are kept.
+
 ## 1.2.0 (2026-12-14)
 
 * The state of the appliance as JSON and at the manager. `esetlog status --json` prints one object: agent, delivery

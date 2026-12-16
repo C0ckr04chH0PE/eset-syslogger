@@ -241,7 +241,10 @@ account names matched with a bracket expression the agent's regex engine lacks (
   runs unprivileged.
 * The appliance stores personal data (usernames, URLs, command lines). Apply your retention and access policies to
   the appliance and to the Wazuh indexer. On the appliance the event files are readable by root and by the
-  receiver's account only (the administrator reads them through sudo), for `RETENTION_DAYS` (7 to 14).
+  receiver's account only (the administrator reads them through sudo), for `RETENTION_DAYS` (7 to 14). The
+  appliance's disk is not encrypted: the appliance starts unattended, so a key for its disk would lie next to the
+  data. Where the virtual disk, its snapshots or its backups leave your control, encrypt them where they are kept
+  (the hypervisor or the storage).
 * `TEST_SOURCES` is a convenience for commissioning; empty it in production builds.
 * Keep the Wazuh manager's agent key for the appliance unique; re-deployments under the same name require removing
   the old agent on the manager.

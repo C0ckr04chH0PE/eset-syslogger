@@ -3,25 +3,34 @@
 Every release ships both: a new installer ISO for new installations and a signed upgrade package for the installed
 appliances. One build makes both from the same tree, with the same payload. Before publishing, both ways are tried
 on virtual machines ([Tests before a release](#tests-before-a-release)): a fresh installation from the new ISO, and
-an upgrade with the package of an appliance that runs the previous release.
+an upgrade with the package of an appliance that runs the previous release. A release is built only from a commit on
+`main` on which the workflows passed.
 
 1. Set the version in `VERSION` and describe the changes in `CHANGELOG.md`.
-2. Build on Linux, or anywhere with Docker: `./installer/build-iso.sh`. It writes
+2. Push the commit to `main` and start the workflow `vm` for it (Actions, "Run workflow", or
+   `gh workflow run vm.yml --ref main`). `checks` runs on every push, `agent-contract` when the delivery code changed.
+3. Wait for the gate: `scripts/release-gate.py` asks GitHub for the runs of the commit and says green only when
+   `checks` and `vm` passed, and `agent-contract` when it ran. Nothing is built from a commit that is not green: fix
+   it, push, start `vm` again.
+4. Build that commit on Linux, or anywhere with Docker: `./installer/build-iso.sh`. It writes
    `out/eset-syslogger-installer-<version>.iso` with the package list of its live system (`.packages`) and what
    the medium was built from (`.build-info`: the Debian image, the package snapshot, the build container, the
    Wazuh agent), and `out/eset-syslogger-update-<version>.tar.xz` (the upgrade package for installed appliances).
    The inputs of the build are pinned ([Pinned build inputs](#pinned-build-inputs)).
-3. Sign the upgrade package: `./installer/sign-update.sh <key id>`. It writes
+5. Sign the upgrade package: `./installer/sign-update.sh <key id>`. It writes
    `out/eset-syslogger-update-<version>.pgp` and checks it against the keys the appliances trust.
-4. Sign the checksums of the release: `./installer/sign-release.sh <key id>`. It writes `out/SHA256SUMS` (the ISO,
+6. Try the signed files on virtual machines ([Tests before a release](#tests-before-a-release)). The run of `single`
+   gives the package list of the installed appliance.
+7. Sign the checksums of the release: `./installer/sign-release.sh <key id>`. It writes `out/SHA256SUMS` (the ISO,
    its `.packages` and `.build-info` files, the package list of an installed appliance when
    `out/eset-syslogger-appliance-<version>.packages` is there, the signed upgrade package, the files for the Wazuh
    manager) and its signature `out/SHA256SUMS.asc`, and checks the signature the same way.
-5. Publish the ISO with its `.packages` and `.build-info` files, the package list of the installed appliance, the
+8. Tag the commit `v<version>` and push the tag.
+9. Publish the ISO with its `.packages` and `.build-info` files, the package list of the installed appliance, the
    signed package, `wazuh/eset-syslogger-rules.xml`, `wazuh/eset-syslogger-dedup.sh` with
    `wazuh/eset-syslogger-dedup-pipeline.json`, `SHA256SUMS` and `SHA256SUMS.asc`.
-6. Start the workflow `rebuild` for the new tag (Actions, "Run workflow"): it builds the tag again and compares the
-   result with the published checksums ([Pinned build inputs](#pinned-build-inputs)).
+10. Start the workflow `rebuild` for the new tag (Actions, "Run workflow"): it builds the tag again and compares
+    the result with the published checksums ([Pinned build inputs](#pinned-build-inputs)).
 
 The signing scripts call `gpg`; `GPG` names another one, for example Gpg4win's from Git Bash on Windows:
 `GPG="/c/Program Files/GnuPG/bin/gpg.exe" ./installer/sign-release.sh <key id>`.
@@ -106,8 +115,8 @@ PREVIOUS=<ISO of the last release> tests/vm/run.sh pair-from-release <directory>
 
 Each run ends with `passed` or the checks that failed, and leaves its logs in a directory it names. The run of
 `single` also writes the package list of the installed appliance (`appliance-a.packages` in its logs): copy it to
-`out/eset-syslogger-appliance-<version>.packages` before signing. GitHub Actions runs the same scenarios every week
-and on request (workflow `vm`), the two upgrades from the latest published release.
+`out/eset-syslogger-appliance-<version>.packages` before signing. GitHub Actions runs the same scenarios every week,
+on request and for the release commit (workflow `vm`), the two upgrades from the latest published release.
 
 The signed files of the release are tried the same way before they are published. A directory with the release's
 ISO as `installer.iso`, its signed package as `update-this.pgp` and a file `versions` (the version on each of its

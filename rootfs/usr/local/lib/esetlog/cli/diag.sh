@@ -7,10 +7,12 @@
 cmd_trace_event(){ # esetlog trace-event
     # where an event is on its way to the manager: the hourly file the receiver wrote it to, and whether it was fed
     # to the agent and confirmed by the manager (the positions of delivery/store.sh). The event files are read with
-    # the receiver's rights; a packed file holds only what the manager has confirmed
+    # the receiver's rights; a packed file holds only what the manager has confirmed, or with the delivery guard off
+    # what was fed (esetlog-cleanup notes such a file in ESETLOG_PACKED_FED). Confirmed means received by the
+    # manager: whether its rules made an alert of it shows the indexer (data.collector_id)
     t="${2:-}"
     name_ok "$t" 200 || { echo "usage: esetlog trace-event \"<text>\"   (text the event holds, on one line: a file name, a hash, a user, the uuid of a detection)"; exit 1; }
-    max=20; n=0; dt=$(delivered_time)
+    max=20; n=0; dt=$(delivered_time); ids=""
     hits=$(mktemp) || exit 1; trap 'rm -f "$hits"' EXIT
     for f in $(find "$LOGD" -maxdepth 1 -type f -regextype posix-extended -regex '.*/eset-[0-9]{8}-[0-9]{2}\.json(\.gz)?' 2>/dev/null | sort); do
       [ "$n" -le "$max" ] || break
@@ -23,19 +25,26 @@ cmd_trace_event(){ # esetlog trace-event
       while IFS= read -r l; do
         n=$((n + 1)); [ "$n" -le "$max" ] || break
         o=${l%%:*}; ev=${l#*:}
-        if [ "$o" = - ]; then st="confirmed by the manager (a packed file)"; o="(packed)"
+        if [ "$o" = - ]; then
+          if grep -qxF -- "${f##*/}" "$ESETLOG_PACKED_FED" 2>/dev/null; then
+            st="fed to the agent, not confirmed (a file packed with the delivery guard off)"
+          else st="confirmed by the manager (a packed file)"; fi
+          o="(packed)"
         elif [ -n "$co" ] && [ "$o" -lt "$co" ]; then st="confirmed by the manager"; o="byte $o"
         elif [ -n "$fo" ] && [ "$o" -lt "$fo" ]; then st="fed to the agent, not confirmed yet"; o="byte $o"
         else st="written by the receiver, not fed to the agent yet"; o="byte $o"; fi
         id=$(printf '%s' "$ev" | sed -n 's/.*"collector_id":"\([^"]*\)".*/\1/p')
         c "${f##*/}  $o  collector_id ${id:-none}: $st"
         printf '    %s\n' "$(printf '%s' "$ev" | cut -c1-200)"
+        [ -z "$id" ] || ids="$id"
       done < "$hits"
     done
     if [ "$n" = 0 ]; then echo "no event in $LOGD holds this text (the receiver keeps ${RETENTION_DAYS:-7} days)"; exit 1; fi
     [ "$n" -le "$max" ] || echo "more than $max events hold this text: the first $max are shown"
     if [ "$(guard_mode)" = off ]; then echo "delivery guard off: nothing is confirmed, what was fed counts as sent"
     else echo "confirmed positions as of ${dt:-(nothing confirmed yet)}; a confirmation follows about ten seconds after the agent has read an event"; fi
+    # confirmed is received by the manager; the alert its rules made of it is found in the indexer by this field
+    [ -z "${ids:-}" ] || echo "the alert of an event that reached the manager is found in the Wazuh dashboard by data.collector_id:<its collector_id>, for example data.collector_id:$ids"
 }
 
 cmd_support_bundle(){ # esetlog support-bundle

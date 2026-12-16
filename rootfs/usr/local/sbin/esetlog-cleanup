@@ -52,8 +52,15 @@ for f in "$LOGD"/eset-*.json "$LOGD"/eset-*.json.gz; do
       [ $V = 1 ] && echo "kept       $f ($DONE_BY ${off:-0} of $size bytes)"; continue
     fi
     run gzip -9 "$f" && compressed=$((compressed+1)); [ $V = 1 ] && echo "compressed $f"
+    # packed after the guard fed it (guard off): esetlog trace-event must not call it confirmed
+    if [ $DRY = 0 ] && [ "$(guard_mode)" = off ] && [ -f "$f.gz" ]; then basename "$f.gz" >> "$ESETLOG_PACKED_FED"; fi
   fi
 done
+# the list of files packed with the guard off keeps only the files that are still there
+if [ $DRY = 0 ] && [ -s "$ESETLOG_PACKED_FED" ]; then
+  while IFS= read -r n; do [ ! -f "$LOGD/$n" ] || printf '%s\n' "$n"; done < "$ESETLOG_PACKED_FED" | sort -u > "$ESETLOG_PACKED_FED.new" &&
+    mv -f "$ESETLOG_PACKED_FED.new" "$ESETLOG_PACKED_FED"
+fi
 # the oldest file that may be deleted early: never the current hour or a future file (names as above, so one per line)
 oldest(){ find "$LOGD" -maxdepth 1 -type f -regextype posix-extended -regex '.*/eset-[0-9]{8}-[0-9]{2}\.json(\.gz)?' \
   -printf '%f\n' 2>/dev/null | awk -v c="$curstamp" '{s=$0; gsub(/[^0-9]/,"",s); if (s+0 < c+0) print}' | sort | head -n 1 |
