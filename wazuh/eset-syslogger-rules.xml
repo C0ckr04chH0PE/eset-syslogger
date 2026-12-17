@@ -1132,6 +1132,7 @@
        (memory_size, 8192 of all agents by default): a copy that comes much later, through another node of a Wazuh
        cluster or after a restart of the manager is mailed again. No repeat rule for 100581: identical failed logins
        of one second are separate attempts, and 100582 has to count them.
+       A replayed event (esetlog replay) is taken by the rules 100850-100889 instead.
        See wazuh/README.md, "The same event twice (100800-100833)". -->
   <rule id="100800" level="3" frequency="2" timeframe="900">
     <if_sid>100503</if_sid>
@@ -1440,6 +1441,293 @@
     <group>eset_repeat,</group>
   </rule>
 
+  <!-- 100850-100889: an event the administrator replayed (esetlog replay sends events of the event files into the
+       receiver once more, each with the collector_id it had and the field collector_replay, the number of the
+       replay; docs/OPERATIONS.md, "Replaying events"). It raises the alert of its rule as before; for each rule
+       that mails an ESET event (the parents of the repeat rules and the correlations that mail) a rule here takes
+       it over at level 3 without mail, so that a replay does not mail again what was mailed when the event first
+       came. A correlation a replay completes is not mailed either. See wazuh/README.md, "Replayed events". -->
+  <rule id="100850" level="3">
+    <if_sid>100503</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100503, not mailed: ESET PROTECT [$(severity)] $(event_type) on $(ipv4)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100851" level="3">
+    <if_sid>100504</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100504, not mailed: ESET detection: web shell $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100852" level="3">
+    <if_sid>100510</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100510, not mailed: ESET detection: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri), action: $(action_taken)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100853" level="3">
+    <if_sid>100511</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100511, not mailed: ESET detection NOT HANDLED: $(threat_name) ($(threat_type)) on $(ipv4), object $(object_uri) (user $(username), process $(processname))</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100854" level="3">
+    <if_sid>100512</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100512, not mailed: ESET detection $(threat_name) ($(threat_type)) on $(ipv4): endpoint restart required</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100855" level="3">
+    <if_sid>100518</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100518, not mailed: ESET detection of RANSOMWARE: $(threat_name) on $(ipv4), object $(object_uri), action: $(action_taken), handled: $(threat_handled)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100856" level="3">
+    <if_sid>100519</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100519, not mailed: ESET detection NOT HANDLED: web shell $(threat_name) on $(ipv4), object $(object_uri)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100857" level="3">
+    <if_sid>100561</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100561, not mailed: ESET Inspect CRITICAL: $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100858" level="3">
+    <if_sid>100565</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100565, not mailed: ESET Inspect (very high): $(rulename) on $(ipv4), score $(severity_score), user $(username), process $(processname) - $(eiconsolelink)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100859" level="3">
+    <if_sid>100571</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100571, not mailed: ESET NEW incident [$(severity)]: $(name), devices: $(device_count), indicators: $(indicator_count) - $(url)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100860" level="3">
+    <if_sid>100583</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100583, not mailed: ESET audit: console account change - $(action) $(target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100861" level="3">
+    <if_sid>100588</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100588, not mailed: ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(detail) (no more ESET events to Wazuh)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100862" level="3">
+    <if_sid>100589</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100589, not mailed: ESET audit: syslog export SWITCHED OFF or deleted by $(dstuser): $(action) (no more ESET events to Wazuh)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100863" level="3">
+    <if_sid>100640</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100640, not mailed: ESET Live Terminal: REMOTE TERMINAL SESSION opened by $(dstuser), endpoint $(ipv4): $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100864" level="3">
+    <if_sid>100642</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100642, not mailed: ESET audit: REMOTE TERMINAL session - $(domain) / $(action) by $(dstuser): $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100865" level="3">
+    <if_sid>100643</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100643, not mailed: ESET Inspect audit: REMOTE TERMINAL session - $(action) by $(dstuser): $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100866" level="3">
+    <if_sid>100704</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100704, not mailed: ESET task created, type Delete ransomware remediation backup: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100867" level="3">
+    <if_sid>100708</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100708, not mailed: ESET task created, type Isolate computer from network: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100868" level="3">
+    <if_sid>100712</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100712, not mailed: ESET task created, type Restore ransomware remediation backup: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100869" level="3">
+    <if_sid>100721</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100721, not mailed: ESET task created, type Stop managing (uninstall ESET Management Agent): $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100870" level="3">
+    <if_sid>100726</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100726, not mailed: ESET task created, type Run command: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100871" level="3">
+    <if_sid>100729</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100729, not mailed: ESET task created, type Anti-Theft actions: $(detail) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100872" level="3">
+    <if_sid>100745</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100745, not mailed: ESET task run, type Delete ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100873" level="3">
+    <if_sid>100749</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100749, not mailed: ESET task run, type Isolate computer from network: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100874" level="3">
+    <if_sid>100753</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100753, not mailed: ESET task run, type Restore ransomware remediation backup: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100875" level="3">
+    <if_sid>100762</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100762, not mailed: ESET task run, type Stop managing (uninstall ESET Management Agent): task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100876" level="3">
+    <if_sid>100767</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100767, not mailed: ESET task run, type Run command: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100877" level="3">
+    <if_sid>100770</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100770, not mailed: ESET task run, type Anti-Theft actions: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100878" level="3">
+    <if_sid>100771</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100771, not mailed: ESET task run, type Live Terminal: task $(task_name) on $(task_target) by $(dstuser)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100879" level="3">
+    <if_sid>100782</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100782, not mailed: ESET detection in MEMORY (advanced memory scanner): $(threat_name) ($(threat_type)) on $(ipv4), action: $(action_taken)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100880" level="3">
+    <if_sid>100783</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100783, not mailed: ESET HIPS of HIGH SEVERITY: $(application), $(operation) $(target) on $(ipv4), rule $(rule_name), action $(action)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100881" level="3">
+    <if_sid>100784</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100784, not mailed: ESET: NEW COMPUTER connected for the first time: $(detail)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100882" level="3">
+    <if_sid>100633</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100633, not mailed: ESET Cloud Office Security: MALWARE (from $(From) to $(To), subject $(Subject))</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100883" level="3">
+    <if_sid>100634</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100634, not mailed: ESET Cloud Office Security: scan ERROR (from $(From) to $(To), subject $(Subject))</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100884" level="3">
+    <if_sid>100513</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100513, not mailed: ESET: the same malware $(threat_name) 3 times within an hour, on more than one endpoint (possible outbreak)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100885" level="3">
+    <if_sid>100514</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100514, not mailed: ESET: repeated malware detections (>=4 in 30 min) on endpoint $(ipv4)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100886" level="3">
+    <if_sid>100564</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100564, not mailed: ESET Inspect: burst of EDR alerts (>=5 in 10 min) on endpoint $(ipv4)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100887" level="3">
+    <if_sid>100582</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100582, not mailed: ESET audit: multiple failed logins to the ESET console (>=5 in 5 min), account $(target)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100888" level="3">
+    <if_sid>100780</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100780, not mailed: ESET: MALWARE OUTBREAK, 100 or more antivirus detections within 10 minutes (ESET's default notification)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+  <rule id="100889" level="3">
+    <if_sid>100781</if_sid>
+    <field name="collector_replay">\.+</field>
+    <description>Replay of 100781, not mailed: ESET: NETWORK ATTACK, 100 or more firewall events within a minute (ESET's default notification)</description>
+    <options>no_email_alert</options>
+    <group>eset_replay,</group>
+  </rule>
+
   <!-- the appliance itself: firewall drops (kernel log via nftables, decoded by the stock kernel decoder and
        claimed by stock rule 4100), update window, retention, tenant filter, self-check -->
   <rule id="100590" level="4">
@@ -1485,10 +1773,12 @@
     <match>WARNING</match>
     <description>eset-syslogger self-check warning (the message names the condition; see the full log)</description>
   </rule>
+  <!-- ESET stopped sending: no heartbeat (of either ESET service while both are configured), or nothing for two days
+       from a service that sent every day. An event type that stopped alone stays at 100597 -->
   <rule id="100598" level="12">
     <if_sid>100597</if_sid>
-    <match>no ESET heartbeat</match>
-    <description>eset-syslogger: ESET stopped sending (no heartbeat): check the ESET console, certificate and source addresses</description>
+    <match>no ESET heartbeat|has sent no event</match>
+    <description>eset-syslogger: ESET stopped sending (no heartbeat, or no event from a service that sent every day): check the ESET console, certificate and source addresses</description>
     <group>eset,availability,</group>
   </rule>
   <!-- the daily reminder while the delivery guard is off; the moment it was set off is rule 100624 -->

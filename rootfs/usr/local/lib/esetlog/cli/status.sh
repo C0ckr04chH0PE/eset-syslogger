@@ -39,6 +39,8 @@ cmd_status(){ # esetlog status
     ou=$(oldest_unconfirmed); [ -z "$ou" ] || ou=", the oldest written in the hour from $(event_file_hour "$ou")"
     if [ -n "$dt" ]; then echo "confirmed by the manager: what was fed up to $dt (${da:-?} s ago); not confirmed yet: ${u%% *} bytes in ${u##* } event file(s)$ou, fed again after a failure"
     else echo "confirmed by the manager: nothing yet (the first confirmation follows within a minute of the agent's connection)"; fi
+    held01=0; [ ! -f "$ESETLOG_PAUSE_FLAG" ] || held01=1
+    rates_report "$held01" "${EVENTS_MAX_MB:-4096}" "${DISK_HIGHWATER:-80}"; rates_lines
     nt=$(guard_agent_note); [ -z "$nt" ] || echo "note: $nt"
     if [ -n "${HA_MODE:-}" ]; then c "-- HA pair (esetlog ha status)"; /usr/local/sbin/esetlog-ha status 2>/dev/null | head -n 9; fi
     c "-- ESET on this appliance (esetlog edr-status)"; edr_status_lines 2>/dev/null || echo "unknown"
@@ -65,6 +67,7 @@ cmd_status(){ # esetlog status
     t=$(grep -a 'tenant=' $META/eset-audit.log 2>/dev/null | { if [ -n "$ex" ]; then grep -avE "peer=($ex) "; else cat; fi; } | grep -ao 'tenant=[^ ]*' | sort | uniq -c | sort -rn | head -n 3 | awk '{printf "%s (%s msgs) ", substr($2,8), $1}')
     [ -n "$t" ] && echo "ESET PROTECT tenants seen in the audit log: $t"
     c "-- last HEARTBEAT from ESET"; tail -1 $META/heartbeat.log 2>/dev/null || echo "none yet"
+    c "-- by sender and event type (the receiver's audit log and heartbeat log)"; seen_lines
     # not in a support bundle: these lines name the computers of single events
     [ -n "${ESETLOG_BUNDLE:-}" ] || { c "-- last events (audit)"; tail -3 $META/eset-audit.log 2>/dev/null || echo "none yet"; }
     c "-- client task types (esetlog task-types)"
@@ -74,6 +77,56 @@ cmd_status(){ # esetlog status
     c "-- event files ($LOGD), retention ${RETENTION_DAYS:-7} days"; ls -lh $LOGD/eset-*.json* 2>/dev/null | tail -5 || echo "none"; du -sh $LOGD 2>/dev/null
     c "-- firewall counters"; nft list chain inet filter input 2>/dev/null | grep -E 'counter' | sed 's/^ *//'
     c "-- disk"; df -h / | tail -1
+}
+
+human_rate(){ awk -v b="$1" 'BEGIN { if (b >= 1048576) printf "%.1f MB/s", b / 1048576; else printf "%d KB/s", (b + 512) / 1024 }'; }   # human_rate <bytes a second>
+human_size(){ # human_size <bytes>: in KB, MB or GB
+  awk -v b="$1" 'BEGIN { if (b >= 1073741824) printf "%.1f GB", b / 1073741824; else if (b >= 1048576) printf "%.1f MB", b / 1048576; else printf "%d KB", (b + 512) / 1024 }'
+}
+human_time(){ # human_time <s>: about how many minutes, hours or days
+  awk -v s="$1" 'BEGIN { if (s < 90) printf "about a minute"; else if (s < 5400) printf "about %d minutes", (s + 30) / 60
+    else if (s < 172800) printf "about %d hours", (s + 1800) / 3600; else printf "about %d days", (s + 43200) / 86400 }'
+}
+# shellcheck disable=SC2154  # the RP_ names come from rates_report (delivery/rates.sh)
+rates_lines(){ # the rates and what follows for what waits, in two lines (rates_report has set the RP_ names)
+  if [ "$RP_written" = -1 ]; then echo "rates: not measured yet (the delivery guard takes a sample every minute)"
+  else
+    _rs="the feed's speed is not measured yet (it is while a backlog is fed)"
+    [ "$RP_speed" = -1 ] || _rs="the feed carries $(human_rate "$RP_speed") (measured $(date -u -d "@$RP_speed_at" '+%F %H:%M UTC' 2>/dev/null))"
+    echo "rates over the last 5 minutes: written $(human_rate "$RP_written"), fed $(human_rate "$RP_fed"), confirmed $(human_rate "$RP_confirmed"); $_rs"
+  fi
+  _rl=""; [ "$RP_limit" = -1 ] || _rl="; at this rate the event store reaches its limit in $(human_time "$RP_limit") (the oldest files go then)"
+  case "$RP_word" in
+    yes) if [ "$RP_catch" = 0 ]; then echo "backlog: none"; else echo "backlog: $(human_size "$RP_unfed") not fed yet, fed in $(human_time "$RP_catch")"; fi ;;
+    no) echo "backlog: $(human_size "$RP_unfed") not fed yet and growing: as much is written as the feed carries, or more$_rl" ;;
+    held) _rc=""; [ "$RP_catch" -le 0 ] || _rc=", fed in $(human_time "$RP_catch") once the manager answers"
+      echo "backlog: $(human_size "$RP_unfed") waits while feeding is held back$_rc$_rl" ;;
+    *) echo "backlog: $(human_size "$RP_unfed") not fed yet; how soon it is fed is not known yet (the feed's speed is measured while a backlog is fed)" ;;
+  esac
+}
+
+# shellcheck disable=SC2154  # the SN_ names come from seen_report (seen.sh)
+seen_lines(){ # what ESET sends, by sender and by event type (seen.sh): a line per configured ESET service, the other
+  # senders of the last full hour, then a line per event type of the last 35 days
+  seen_report
+  _sl_at(){ if [ "$1" -ge 0 ] 2>/dev/null; then date -u -d "@$1" '+%F %H:%M UTC'; else echo none; fi; }   # _sl_at <epoch, -1: none>
+  for _sl_s in protect ecos; do
+    case $_sl_s in
+      protect) [ -n "${ESET_SYSLOG_SOURCES:-}" ] || continue; _sl_n="ESET PROTECT"; _sl_e=$SN_protect_event; _sl_b=$SN_protect_beat ;;
+      *) [ -n "${ECOS_SOURCES:-}" ] || continue; _sl_n="ESET Cloud Office Security"; _sl_e=$SN_ecos_event; _sl_b=$SN_ecos_beat ;;
+    esac
+    _sl_h=$(printf '%s\n' "$SN_senders_hour" | tr ' ' '\n' | sed -n "s/^$_sl_s://p")
+    echo "$_sl_n: last heartbeat $(_sl_at "$_sl_b"), last event $(_sl_at "$_sl_e"), events in the last full hour: ${_sl_h:-0}"
+  done
+  _sl_o=$(printf '%s\n' "$SN_senders_hour" | tr ' ' '\n' | grep -E '^(test|other):' | tr '\n' ' ' | sed 's/ $//')
+  [ -z "$_sl_o" ] || echo "other senders in the last full hour: $_sl_o (test: the test sources; other: an address in none of the source lists)"
+  if [ -z "$SN_types_last" ]; then echo "event types: none in the last 35 days"; return 0; fi
+  echo "event types: events in the last full hour, the last event, daily: came on each of the last $ESETLOG_SEEN_DAYS days (the self-check warns when it falls silent)"
+  printf '%s\n%s\n%s\n' "$SN_types_hour" "$SN_types_last" "$SN_types_daily" | awk '
+    NR == 1 { n = split($0, a, " "); for (i = 1; i <= n; i++) { p = index(a[i], ":"); H[substr(a[i], 1, p - 1)] = substr(a[i], p + 1) } }
+    NR == 2 { nt = split($0, a, " "); for (i = 1; i <= nt; i++) { p = index(a[i], ":"); T[i] = substr(a[i], 1, p - 1); L[T[i]] = substr(a[i], p + 1) } }
+    NR == 3 { n = split($0, a, " "); for (i = 1; i <= n; i++) D[a[i]] = 1 }
+    END { for (i = 1; i <= nt; i++) printf "  %-32s %7d  %s %s UTC%s\n", T[i], H[T[i]] + 0, substr(L[T[i]], 1, 10), substr(L[T[i]], 12, 5), (T[i] in D) ? "  daily" : "" }'
 }
 
 cmd_doctor(){ # esetlog doctor

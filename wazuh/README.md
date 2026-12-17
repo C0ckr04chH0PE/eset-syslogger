@@ -8,7 +8,7 @@ version (a 4.13 manager refuses a 4.14 agent, a 4.14.9 manager takes a 4.14.11 a
 the ISO with its version or install an older agent with `esetlog agent-upgrade`. The rules are tested on the
 managers 4.9.2, 4.14.9 and 4.14.11 (`tests/rules/run.sh`, run by CI on each of them).
 
-## 1. Rules: `eset-syslogger-rules.xml` (IDs 100500-100833)
+## 1. Rules: `eset-syslogger-rules.xml` (IDs 100500-100889)
 
 ```bash
 cp eset-syslogger-rules.xml /var/ossec/etc/rules/
@@ -84,8 +84,8 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100594 | 5 | retention warning: event file deleted early or before the manager had confirmed it completely |
 | 100595 | 6 | disk high-water mark reached, oldest event files deleted |
 | 100596 | 8 | message from another ESET tenant rejected by the tenant filter |
-| 100597 | 7 | self-check warning (the message names the condition) |
-| 100598 | 12 | no ESET heartbeat for 30 minutes (self-check): ESET stopped sending |
+| 100597 | 7 | self-check warning (the message names the condition; among them an event type that came every day and has not come for 48 hours) |
+| 100598 | 12 | ESET stopped sending (self-check): no ESET heartbeat for 30 minutes, of either ESET service while both are configured; or a service that sent every day has sent no event for 48 hours |
 | 100599 | 10 | the delivery guard is off (self-check, once a day): events in flight when a connection breaks can be lost |
 | 100625 | 12 | the ESET events do not reach the Wazuh agent on the appliance (self-check: the delivery guard not running, the agent not reading the feed, nothing fed for 10 minutes) |
 | 100601 | 3 | a line the appliance wrote itself into the event files (parent of 100602-100604) |
@@ -303,6 +303,17 @@ example) cannot break it. It is still an alert; in the index it is a document of
 * The correlations over ESET events (100506, 100507, 100513, 100514, 100564, 100582, 100780, 100781) count the
   events of both nodes of a pair together (`global_frequency`).
 
+### Replayed events (100850-100889)
+
+`esetlog replay` on the appliance sends events of its event files once more (docs/OPERATIONS.md, "Replaying
+events"), each with the `collector_id` it had and the field `collector_replay`, the number of the replay. Such an
+event raises the alert of its rule as before; for each rule that mails an ESET event (the 34 rules with a repeat rule
+and the correlations that mail: 100513, 100514, 100564, 100582, 100780, 100781) a rule here takes it over at level 3,
+"Replay of <rule>, not mailed: <the description of that rule>", without mail. Rules that do not mail keep it at their
+level. A replayed event still counts in the correlations, together with the events that come in meanwhile. The
+optional pipeline of section 6 leaves `collector_replay` out of the document id as well, so two replays of one event
+end in one document.
+
 Test without the appliance (rule 100600 requires the location of an event file):
 
 ```
@@ -510,7 +521,8 @@ event for testing the audit rules is in `tests/audit-sample.json` (send it with 
 * VirusTotal/MISP enrichment on `data.hash` (Threat_Event, BlockedFiles_Event, Inspect alerts).
 * E-mail/Slack integration for level >= 10 (`<integration>` in `ossec.conf`).
 * Dashboard: detections per `data.group_name`, top `data.rulename`, endpoints with `data.threat_handled=false`, incidents.
-* Liveness: rule 100598 reports a silent ESET feed (no heartbeat for 30 minutes, measured on the appliance); the
+* Liveness: rule 100598 reports a silent ESET feed (no heartbeat for 30 minutes, measured on the appliance, of each
+  ESET service on its own while both are configured; or nothing for 48 hours from a service that sent every day); the
   heartbeats themselves arrive as alerts of rule 100602 (level 3, every 1 to 3 minutes; lower its level in a local
   rule if you do not want them in the indexer). Watch the appliance's own agent connection on the manager as
   well.

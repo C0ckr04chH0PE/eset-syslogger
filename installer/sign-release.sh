@@ -19,8 +19,10 @@ FILES=("$ISO")
 [[ ! -f "out/eset-syslogger-appliance-$VERSION.packages" ]] || FILES+=("out/eset-syslogger-appliance-$VERSION.packages")
 [[ ! -f "out/eset-syslogger-update-$VERSION.pgp" ]] || FILES+=("out/eset-syslogger-update-$VERSION.pgp")
 FILES+=(wazuh/eset-syslogger-rules.xml wazuh/eset-syslogger-dedup.sh wazuh/eset-syslogger-dedup-pipeline.json)
-# one line per file, under the name it has on the releases page
-for f in "${FILES[@]}"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$(basename "$f")"; done > out/SHA256SUMS
+# one line per file, under the name it has on the releases page; written beside the old file and moved over it, and
+# the old signature removed, so that a file of an earlier release that shares them by a hard link keeps its content
+for f in "${FILES[@]}"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$(basename "$f")"; done > out/SHA256SUMS.new
+mv -f out/SHA256SUMS.new out/SHA256SUMS
 rm -f out/SHA256SUMS.asc
 "$GPG" --local-user "$KEY" --armor --detach-sign --output out/SHA256SUMS.asc out/SHA256SUMS
 # checked with the trusted keys only, in an empty keyring (no agent: nothing secret is needed)

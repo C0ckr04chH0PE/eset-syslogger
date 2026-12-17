@@ -47,6 +47,72 @@ cmd_trace_event(){ # esetlog trace-event
     [ -z "${ids:-}" ] || echo "the alert of an event that reached the manager is found in the Wazuh dashboard by data.collector_id:<its collector_id>, for example data.collector_id:$ids"
 }
 
+cmd_replay(){ # esetlog replay
+    # the events of a span of hours sent into the receiver once more (esetlog-replay, in the transient unit
+    # esetlog-replay), at a rate that leaves room for the events that come in meanwhile: the delivery guard feeds them
+    # like new ones, and the manager's rules alert on them without mail (the mark collector_replay, 100850-100889).
+    # docs/OPERATIONS.md, "Replaying events"
+    u="usage: esetlog replay --from <time> --to <time> [--type <event_type>] [--tenant <tenant uuid>] [--id <collector_id>] [--rate <1-200 a second>] [--dry-run] | status | stop   (times in UTC, as date takes them, e.g. \"2026-12-16 08:00\": the hours of the event files from the one of --from to the one of --to)"
+    case "${2:-}" in
+      status)
+        if [ -s /run/esetlog/replay ]; then
+          read -r r s n st rt < /run/esetlog/replay
+          case "$(systemctl is-active esetlog-replay 2>/dev/null)" in active|activating) w=running ;; *) w=ended ;; esac
+          echo "replay $r: $s of $n events sent, at most $rt a second, started $(date -u -d "@$st" '+%F %T UTC' 2>/dev/null); $w"
+        else echo "no replay since the appliance started"; fi
+        return 0 ;;
+      stop)
+        if [ "$(systemctl is-active esetlog-replay 2>/dev/null)" = active ]; then
+          systemctl stop esetlog-replay
+          r=""; s=""; n=""; [ ! -s /run/esetlog/replay ] || read -r r s n _ < /run/esetlog/replay
+          logger -t esetlog "replay ${r:-?}: stopped by ${SUDO_USER:-root} after ${s:-?} of ${n:-?} events"
+          echo "replay ${r:-?} stopped after ${s:-?} of ${n:-?} events"
+        else echo "no replay runs"; fi
+        return 0 ;;
+    esac
+    shift
+    from=""; to=""; typ=-; ten=-; id=-; rate=100; dry=no
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --dry-run) dry=yes; shift; continue ;;
+        --from|--to|--type|--tenant|--id|--rate) [ $# -ge 2 ] || { echo "$u"; exit 1; } ;;
+        *) echo "$u"; exit 1 ;;
+      esac
+      case "$1" in
+        --from) from=$2 ;; --to) to=$2 ;; --type) typ=$2 ;; --tenant) ten=$2 ;; --id) id=$2 ;; --rate) rate=$2 ;;
+      esac
+      shift 2
+    done
+    { name_ok "$from" 40 && name_ok "$to" 40; } || { echo "$u"; exit 1; }
+    fh=$(date -u -d "$from" +%Y%m%d%H 2>/dev/null) && th=$(date -u -d "$to" +%Y%m%d%H 2>/dev/null) ||
+      { echo "the time \"$from\" or \"$to\" is not one date understands"; exit 1; }
+    [ "$fh" -le "$th" ] || { echo "--from lies after --to"; exit 1; }
+    re "$typ" '^(-|[A-Za-z_]{1,64})$' || { echo "--type: an event_type such as Threat_Event, or task_run"; exit 1; }
+    re "$ten" '^(-|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$' || { echo "--tenant: a tenant uuid"; exit 1; }
+    re "$id" '^(-|-?[0-9]{1,20})$' || { echo "--id: a collector_id (a number)"; exit 1; }
+    { re "$rate" '^[0-9]{1,3}$' && [ "$rate" -ge 1 ] && [ "$rate" -le 200 ]; } || { echo "--rate: 1 to 200 events a second"; exit 1; }
+    span="the hours $(date -u -d "$from" '+%F %H:00') to $(date -u -d "$to" '+%F %H:00') UTC"
+    what="type $typ, tenant $ten, id $id"
+    counts=$(/usr/local/sbin/esetlog-replay count "$fh" "$th" "$typ" "$ten" "$id")
+    n=$(printf '%s\n' "$counts" | awk '{ s += $1 } END { print s + 0 }')
+    if [ "$dry" = yes ]; then
+      echo "replay of $span ($what), nothing sent: the events it would send, by type"
+      if [ "$n" = 0 ]; then echo "in all: none"
+      else printf '%s\n' "$counts" | sed 's/^ */  /'; echo "in all: $n, about $(( n / rate + 1 )) s at $rate a second"; fi
+      return 0
+    fi
+    [ "$n" -gt 0 ] || { echo "no event to replay in $span ($what)"; exit 1; }
+    if [ "$(systemctl is-active esetlog-replay 2>/dev/null)" = active ]; then echo "a replay runs already (esetlog replay status, esetlog replay stop)"; exit 1; fi
+    run=$(date +%s)
+    systemctl reset-failed esetlog-replay >/dev/null 2>&1
+    systemd-run --quiet --unit=esetlog-replay --description="esetlog replay $run" --collect \
+      -p ProtectSystem=strict -p "ReadWritePaths=/run/esetlog /run/esetlog-inject" -p PrivateTmp=yes -p NoNewPrivileges=yes \
+      -p ProtectHome=yes /usr/local/sbin/esetlog-replay send "$run" "$rate" "$fh" "$th" "$typ" "$ten" "$id" ||
+      { echo "ERROR: the replay could not be started (systemd-run)"; exit 1; }
+    logger -t esetlog "replay $run: started by ${SUDO_USER:-root}: $n events of $span ($what), at most $rate a second"
+    echo "replay $run started: $n to send, of $span, at most $rate a second (about $(( n / rate + 1 )) s). The delivery guard feeds them like new events; the manager's rules alert on them without mail. esetlog replay status, esetlog replay stop"
+}
+
 cmd_support_bundle(){ # esetlog support-bundle
     # an archive for whoever helps with this appliance (docs/OPERATIONS.md, "Support bundle"): what the tools show,
     # the end of the logs of the appliance's own tools, the positions and flags of the delivery, the firewall, the

@@ -11,11 +11,12 @@ that this page does not list: a new file needs its row here.
 | Path | What |
 | --- | --- |
 | `rootfs/usr/local/sbin/esetlog` | the administrator's tool (`esetlog help`); also applies the settings the other HA node sends. The dispatcher: its commands are the `cmd_<command>` functions of its parts in `lib/esetlog/cli/` |
-| `rootfs/usr/local/sbin/esetlog-watchdog` | the delivery guard: a look every second (every 5 s after a quiet look: everything fed read and confirmed, nothing to feed or held back), feeds the next dose, holds back while the manager does not answer, feeds again after a failure, moves the checkpoint, repairs an agent that does not read the feed. Its look runs in stages (`feed_file`, `observe`, `losses`, `hold_back`, `feed_next`, `slower_checks`, `quiet_look`); the stages act on what the `decide_*` functions of `delivery/decide.sh` answer |
+| `rootfs/usr/local/sbin/esetlog-watchdog` | the delivery guard: a look every second (every 5 s after a quiet look: everything fed read and confirmed, nothing to feed or held back), feeds the next dose, holds back while the manager does not answer, feeds again after a failure, moves the checkpoint, repairs an agent that does not read the feed, and once a minute notes how fast events are written, fed and confirmed (`rates_sample`). Its look runs in stages (`feed_file`, `observe`, `losses`, `hold_back`, `feed_next`, `slower_checks`, `quiet_look`); the stages act on what the `decide_*` functions of `delivery/decide.sh` answer |
 | `rootfs/usr/local/sbin/esetlog-agent-prestart`, `-prestop` | `ExecStartPre` and `ExecStop` of `wazuh-agent`: the order of the nodes, a new feed file fed from the confirmed positions; no more doses and a wait for a confirmation before a stop |
 | `rootfs/usr/local/lib/esetlog/delivery.sh` | the feed (doses, feed files), the checkpoint of confirmed positions, the views of the agent (its statistics files, `/proc`, `ss`): its constants, then its parts in `lib/esetlog/delivery/` |
 | `rootfs/usr/local/lib/esetlog/guard.sh` | the delivery guard's setting (`DELIVERY_GUARD`), the views it trusts for each agent process, the agent version notes |
 | `rootfs/usr/local/lib/esetlog/outage.sh` | feeding held back (the flag the tools respect), the size of the event store |
+| `rootfs/usr/local/lib/esetlog/seen.sh` | what ESET sends, by sender and by event type: a summary of the receiver's audit log and heartbeat log, which the self-check keeps up to date and the state report and `esetlog status` read |
 | `rootfs/usr/local/lib/esetlog/nodes.sh` | the Wazuh nodes: checks, order, the `<server>` blocks |
 | `rootfs/usr/local/lib/esetlog/addr.sh` | lists of addresses and networks as the firewall takes them: an entry inside another one is refused (also used by the installer wizard) |
 | `rootfs/usr/local/lib/esetlog/agentconf.sh` | writes `ossec.conf` (from `rootfs/etc/esetlog/ossec.conf.tpl`) and `local_internal_options.conf` for the agent version installed |
@@ -39,6 +40,7 @@ sources before it does anything; a part defines functions and, at most, the init
 | `delivery/transport.sh` | `delivery.sh` | messages the agent dropped, whether the manager answers |
 | `delivery/checkpoint.sh` | `delivery.sh` | the candidate position and its confirmation |
 | `delivery/decide.sh` | `delivery.sh` | the guard's decisions as pure functions (below) |
+| `delivery/rates.sh` | `delivery.sh` | how fast events are written, fed and confirmed (a sample a minute), the feed's speed, and what follows for what waits (`esetlog status`, the state report) |
 | `ha/config.sh` | `esetlog-ha` | keys, keepalived's and the channel's configuration, the placeholder certificate, setting a node up |
 | `ha/health.sh` | `esetlog-ha` | keepalived's health check and the role changes keepalived reports |
 | `ha/sync.sh` | `esetlog-ha` | what this node publishes, sends and answers; keeping the two nodes in step |
@@ -78,6 +80,7 @@ Conventions the parts follow (`scripts/check-contracts.py`, part of `scripts/val
 | `esetlog-rotate` (+ timer) | rotation of the logs the agent reads | hourly, `ExecCondition` `esetlog-rotate-ok` |
 | `esetlog-selfcheck` (+ timer) | warnings to `selfcheck.log`, repairs | 5 minutes after boot, then every 10 minutes |
 | `esetlog-state` (+ timer) | the state as one JSON line to `/var/log/esetlog/state.log`, which the agent reads (rule 100627); nothing with `STATE_REPORT=no` | 4 minutes after boot, then every 15 minutes |
+| `esetlog-replay` (transient) | `esetlog-replay send`: the events of a span of hours into the receiver's local socket once more (`esetlog replay`), `ProtectSystem=strict`, writable only `/run/esetlog` and `/run/esetlog-inject` | started by `esetlog replay`, ended by `esetlog replay stop` or when all is sent |
 | `esetlog-banner` (+ timer) | the console's login screen and the SSH message | at boot, every minute |
 | `esetlog-update` (+ timer) | the update window | daily at `UPDATE_HOUR` |
 | `esetlog-upgrade-verify` (+ timer) | after an upgrade: keeps it, or rolls it back | every minute while an upgrade waits for its check |
@@ -101,7 +104,7 @@ agent unit's hooks.
 | `/run/esetlog/agent-started` | start | guard | the agent's last start through its service: 30 s for its handshake before a silent manager counts as an outage |
 | `/run/esetlog/guard.lock` | guard, start (`flock`) | | one of them at a time |
 | `/run/esetlog/said-incident`, `/run/esetlog/said-repair` | guard | guard | when that was last said or done (an incident with the guard off, a repair of the agent) |
-| `/run/esetlog-inject/inject.sock` | rsyslog (its runtime directory) | `esetlog-tasks` | the receiver's local socket for the appliance's own objects (task runs) |
+| `/run/esetlog-inject/inject.sock` | rsyslog (its runtime directory) | `esetlog-tasks`, `esetlog-replay` | the receiver's local socket for the appliance's own objects (task runs); and the events `esetlog replay` sends once more (program `esetlog-replay`) |
 
 ### The feed and the checkpoint (`delivery.sh`)
 
@@ -129,6 +132,10 @@ agent unit's hooks.
 | `/run/esetlog/agent-stopping` | stop; removed by start | guard, selfcheck | `<agentd pid>`: an orderly stop of that process, no dose meanwhile |
 | `/run/esetlog/agent-log-position` | start, guard | guard | how far the agent's own log has been examined |
 | `/run/esetlog/reader-drops` | guard; removed by start | guard | `<reader pid> <drops>`: the drops of the feed the reader's statistics counted |
+| `/run/esetlog/rates` | guard | status, state | a sample a minute, the last 60: `<epoch> <s> <written> <fed> <confirmed> <not fed> <held> <busy>` (bytes; busy: the feed had a backlog all along) |
+| `/run/esetlog/rates-last` | guard | guard | the positions at the last sample: `t <epoch> <not fed> <held>`, then `<w\|f\|c> <bytes> <inode> <event file>` per file (written, fed, confirmed) |
+| `/var/lib/esetlog/feed-capacity` | guard | status, state | `<bytes a second> <epoch>`: the feed's speed, the fastest busy minute of the last hour that had one |
+| `/run/esetlog/replay` | `esetlog-replay` | `esetlog replay status` and `stop` | `<run> <sent> <total> <started> <rate>`: the last replay and how far it got |
 
 ### The views of the agent (`guard.sh`)
 
@@ -158,6 +165,7 @@ kept.
 | `/run/esetlog/ha-versions-since` | selfcheck | selfcheck | since when the nodes of a pair run two versions (the warning comes after a quarter of an hour) |
 | `/run/esetlog/hour-counts` | state | state | the counts of the last full hour's event file (name, size, events, heartbeats, shortened, other format): counted once |
 | `/var/lib/esetlog/heartbeat-seen`, `/var/lib/esetlog/events-seen` | selfcheck | selfcheck | ESET has sent a heartbeat, an event, at least once |
+| `/var/lib/esetlog/seen` | selfcheck (`seen_update`, every 10 minutes) | selfcheck, state, `esetlog status` | what ESET sends (`seen.sh`): for each sender (ESET PROTECT, ESET Cloud Office Security, the test sources, other addresses) and for each event type of a sender, its last time, on how many days in a row it came, its counts in the hour of that time and in the hour with messages before; how far the audit log and the heartbeat log were read (their inode and offset, so that a rotation is followed). The readers add what the logs gained since, without writing |
 | `/run/esetlog/motd` | banner | the SSH login message | the status for SSH logins |
 | `/run/esetlog-banner.redraw`, `/run/esetlog-banner.key`, `/run/esetlog-banner.shown` | banner | banner | when and what the console's login screen last showed |
 | `/run/esetlog/reboot-due` | update | update, banner, doctor | a restart is due (updated packages) |
@@ -232,6 +240,8 @@ A replaced connection, a failure (above) or a manager that does not answer drops
 | --- | --- | --- |
 | `scripts/validate.sh` | CI (`checks`), the build | syntax and shellcheck of every script and part, the rules' references, firewall, rsyslog and unit files, pins, this page (state files, the contracts of the functions) |
 | `tests/decide/run.sh` | CI (`checks`), dash | the guard's decisions (`delivery/decide.sh`): tables of inputs and the word each case decides |
+| `tests/rates/run.sh` | CI (`checks`), dash | the rates (`delivery/rates.sh`): samples on event files and positions made up in a directory of their own (growth, feeding again, a gap, a busy minute, held back), and a table of what follows for what waits |
+| `tests/seen/run.sh` | CI (`checks`), dash | what ESET sends (`seen.sh`): the summary of an audit log and a heartbeat log made up in a directory of their own (the rotated copies on the first run, lines added, a line still being written, rotations, the limits), what the state report takes from it and what the self-check finds silent |
 | `tests/cli/run.sh` | CI (`checks`), a throwaway container | `esetlog` on a single appliance: a fixed list of commands, valid and not; exit code, output, what changed and which stand-ins were called must equal `tests/cli/golden.txt` |
 | `tests/ha/run.sh` | CI (`checks`), a throwaway container | `esetlog-ha` on node A, node B and a single appliance, and shared settings changed with `esetlog` on a node of a pair; stand-ins for keepalived, systemd and the other node; the transcript must equal `tests/ha/golden.txt` |
 | `tests/agent-start/run.sh` | CI (`checks`), a throwaway container | the start hook and the feed without an agent: doses, feeding again, the checkpoint by either view, the views, the agent configuration for older versions |

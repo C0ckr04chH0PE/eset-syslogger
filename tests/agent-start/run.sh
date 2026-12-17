@@ -87,24 +87,24 @@ prestart; rc=$?
 check "exit 0 and an error said" '[ "$rc" = 0 ] && grep -q "ERROR: no feed file could be made" "$MSG"' "exit $rc: $(cat "$MSG")"
 rm -f "$LOGD"
 
-echo "== 6. doses: complete lines, at most 250 (a quarter of a batch), the oldest event file first"
-reset; lines "$E1" 1 1000 d; printf '{"event_type":"Test","n":1001,"tag":"d","partial":"' >> "$E1"; lines "$E2" 1 3 e
+echo "== 6. doses: complete lines, at most 500 (a quarter of a batch of 2000), the oldest event file first"
+reset; lines "$E1" 1 2000 d; printf '{"event_type":"Test","n":2001,"tag":"d","partial":"' >> "$E1"; lines "$E2" 1 3 e
 prestart; libs; F=$(feed_current)
 feed_once; r1=$?; feed_dose
-check "the first dose: 250 lines of the oldest file" '[ "$r1" = 0 ] && [ "$D_lines" = 250 ] && [ "$D_bytes" = "$(upto "$E1" 250)" ] && [ "$(stat -c %s "$F")" = "$D_bytes" ]' "rc $r1, $D_lines lines, $D_bytes bytes"
-check "the feed is a copy of those lines" 'cmp -s "$F" <(head -n 250 "$E1")' "differs"
-check "the dose is noted in the journal" '[ "$(cat "$RUND/feed-journal")" = "$D_bytes 250 $(upto "$E1" 250) $(ino "$E1") $E1" ]' "$(cat "$RUND/feed-journal")"
-check "250 lines read through: the bytes of the first dose" '[ "$(through_bytes 260)" = "$D_bytes" ] && [ "$(through_bytes 249)" = 0 ]' "$(through_bytes 260) $(through_bytes 249)"
+check "the first dose: 500 lines of the oldest file" '[ "$r1" = 0 ] && [ "$D_lines" = 500 ] && [ "$D_bytes" = "$(upto "$E1" 500)" ] && [ "$(stat -c %s "$F")" = "$D_bytes" ]' "rc $r1, $D_lines lines, $D_bytes bytes"
+check "the feed is a copy of those lines" 'cmp -s "$F" <(head -n 500 "$E1")' "differs"
+check "the dose is noted in the journal" '[ "$(cat "$RUND/feed-journal")" = "$D_bytes 500 $(upto "$E1" 500) $(ino "$E1") $E1" ]' "$(cat "$RUND/feed-journal")"
+check "500 lines read through: the bytes of the first dose" '[ "$(through_bytes 510)" = "$D_bytes" ] && [ "$(through_bytes 499)" = 0 ]' "$(through_bytes 510) $(through_bytes 499)"
 feed_once; feed_once; feed_once; feed_dose
-check "three more: the line still being written is left" '[ "$D_lines" = 1000 ] && [ "$(fed_of "$E1")" = "$(upto "$E1" 1000)" ]' "$D_lines lines, fed $(fed_of "$E1")"
-check "what was fed up to the second dose" '[ "$(fed_at "$(upto "$E1" 500)" | awk -v p="$E1" "\$3 == p {print \$1}")" = "$(upto "$E1" 500)" ] && [ "$(fed_at "$(upto "$E1" 500)" | awk -v p="$E2" "\$3 == p {print \$1}")" = 0 ]' "$(fed_at "$(upto "$E1" 500)")"
+check "three more: the line still being written is left" '[ "$D_lines" = 2000 ] && [ "$(fed_of "$E1")" = "$(upto "$E1" 2000)" ]' "$D_lines lines, fed $(fed_of "$E1")"
+check "what was fed up to the second dose" '[ "$(fed_at "$(upto "$E1" 1000)" | awk -v p="$E1" "\$3 == p {print \$1}")" = "$(upto "$E1" 1000)" ] && [ "$(fed_at "$(upto "$E1" 1000)" | awk -v p="$E2" "\$3 == p {print \$1}")" = 0 ]' "$(fed_at "$(upto "$E1" 1000)")"
 feed_once; feed_dose
-check "then the next file" '[ "$D_lines" = 1003 ] && [ "$(fed_of "$E2")" = "$(stat -c %s "$E2")" ]' "$D_lines lines"
+check "then the next file" '[ "$D_lines" = 2003 ] && [ "$(fed_of "$E2")" = "$(stat -c %s "$E2")" ]' "$D_lines lines"
 feed_once; r2=$?
 check "nothing more to feed" '[ "$r2" = 1 ]' "rc $r2"
 printf '"}\n' >> "$E1"; feed_once; feed_dose
-check "the line, once complete, follows" '[ "$D_lines" = 1004 ] && [ "$(fed_of "$E1")" = "$(stat -c %s "$E1")" ] && tail -n 1 "$F" | jq -e ".n == 1001" >/dev/null' "$D_lines lines"
-check "the feed holds every line once" '[ "$(wc -l < "$F")" = 1004 ] && [ "$(sort "$F" | uniq -d | wc -l)" = 0 ]' "$(wc -l < "$F") lines"
+check "the line, once complete, follows" '[ "$D_lines" = 2004 ] && [ "$(fed_of "$E1")" = "$(stat -c %s "$E1")" ] && tail -n 1 "$F" | jq -e ".n == 2001" >/dev/null' "$D_lines lines"
+check "the feed holds every line once" '[ "$(wc -l < "$F")" = 2004 ] && [ "$(sort "$F" | uniq -d | wc -l)" = 0 ]' "$(wc -l < "$F") lines"
 printf 'x' >> "$F"; feed_once; r3=$?
 check "a feed file not as the guard left it: no dose, a rewind is due" '[ "$r3" = 2 ] && [ -n "$FO_WHY" ]' "rc $r3"
 
@@ -133,13 +133,13 @@ check "another connection drops the candidate" '[ "$r" = 1 ] && [ ! -s "$ESETLOG
 cp /tmp/cand.st "$ESETLOG_CAND_ST"; cp /tmp/cand "$ESETLOG_CAND"
 S_ka=$((now - 2)); S_ack=$((now - 1)); checkpoint_step "$C" "$D_bytes"; r=$?
 check "a later keepalive answered: confirmed, the positions fed" '[ "$r" = 0 ] && [ "$(delivered_offset "$E1")" = "$(stat -c %s "$E1")" ] && all_confirmed' "rc $r, $(cat "$D" 2>/dev/null)"
-lines "$E1" 21 400 h; feed_once; feed_dose; d1=$D_bytes; feed_once; feed_dose; now=$(date +%s); echo $((now - 10)) > "$ESETLOG_FLOW"
+lines "$E1" 21 800 h; feed_once; feed_dose; d1=$D_bytes; feed_once; feed_dose; now=$(date +%s); echo $((now - 10)) > "$ESETLOG_FLOW"
 checkpoint_step "$C" "$d1"
-check "a candidate of what the reader has read through: the first of two doses" '[ "$(awk -v p="$E1" "\$3 == p {print \$1}" "$ESETLOG_CAND")" = "$(upto "$E1" 270)" ]' "$(cat "$ESETLOG_CAND")"
+check "a candidate of what the reader has read through: the first of two doses" '[ "$(awk -v p="$E1" "\$3 == p {print \$1}" "$ESETLOG_CAND")" = "$(upto "$E1" 520)" ]' "$(cat "$ESETLOG_CAND")"
 checkpoint_drop
 
 echo "== 9. the checkpoint by the system's view alone (the agent's state file left aside)"
-lines "$E1" 401 410 g; feed_once; feed_dose; now=$(date +%s); echo $((now - 10)) > "$ESETLOG_FLOW"
+lines "$E1" 801 810 g; feed_once; feed_dose; now=$(date +%s); echo $((now - 10)) > "$ESETLOG_FLOW"
 V_state=0; L_sendq=0; L_rcv=400
 checkpoint_step "$C" "$D_bytes"
 read -r c tp ts s0 b0 ready ka1 how < "$ESETLOG_CAND_ST"

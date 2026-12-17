@@ -8,7 +8,7 @@ lists the same commands:
 
 | Command | Purpose |
 |---|---|
-| `esetlog status` | services, the Wazuh agent (its version and state), the Wazuh server nodes and the one the agent is connected to, the delivery of the events (the feed file, what waits to be fed, what the manager has confirmed), certificate expiry, listener, tenants seen, last heartbeat and events, self-check warnings, files, firewall counters, disk |
+| `esetlog status` | services, the Wazuh agent (its version and state), the Wazuh server nodes and the one the agent is connected to, the delivery of the events (the feed file, what waits to be fed, what the manager has confirmed), certificate expiry, listener, tenants seen, last heartbeat and events, what each ESET service sends by event type ("What ESET sends" below), self-check warnings, files, firewall counters, disk |
 | `esetlog doctor` / `selfcheck-now` | pass/fail health check with hints, including the SSH login mode as sshd applies it (`sshd -T`) / run the periodic self-check now and show its last warnings |
 | `esetlog test-tls` / `version` | local TLS handshake on 127.0.0.1:6514 / appliance version |
 | `esetlog show-ca` / `show-chain` | the root CA PEM to paste into the ESET PROTECT console, with its SHA-256 fingerprint / the server certificate and the root CA, the chain ESET Cloud Office Security takes (paste it again after `cert-renew`) |
@@ -20,6 +20,7 @@ lists the same commands:
 | `esetlog status --json` | the state of the appliance as one JSON object, for scripts and monitoring ("The state as JSON" below) |
 | `esetlog trace-event "<text>"` | where the events holding this text are on their way: written by the receiver, fed to the agent, confirmed by the manager ("Where an event is" below) |
 | `esetlog support-bundle` | an archive for whoever helps with the appliance: what the tools show, the end of the logs, positions and flags; no events, keys or passwords ("Support bundle" below) |
+| `esetlog replay --from <time> --to <time> [--type T] [--tenant U] [--id I] [--rate N] [--dry-run]` / `status` / `stop` | the events of those hours sent to the manager once more, marked as replayed and not mailed ("Replaying events" below) |
 | `esetlog retention-now` / `update-now` | run the retention job verbosely / run the OS update window now |
 | `esetlog upgrade <file>` / `upgrade status` / `upgrade rollback` | install a signed upgrade package of the appliance / show the versions / go back to the version before the last upgrade ("Upgrading the appliance") |
 | `esetlog agent-upgrade <version>` | install any Wazuh 4 agent version from packages.wazuh.com (4.14.11 or 4.14.11-1) and pin it again, also an older one for an older manager (an agent of a newer minor version than its manager is refused there); the agent's configuration is written for that version; the repository is opened in the firewall for this run only and apt verifies it with the key shipped in the appliance |
@@ -66,7 +67,7 @@ while nobody is logged in or logging in on tty1.
 | `/var/log/eset/eset-YYYYMMDD-HH.json[.gz]` | everything received, one JSON object per line: events as ESET sent them, shortened events, heartbeats and messages in other formats (see [ESET.md](ESET.md)); UTC hourly files |
 | `/var/log/eset/feed/eset-<time>-<n>.json` | the feed: the copy of the last doses the delivery guard gave the Wazuh agent ("Delivery to the manager"); the agent reads only this of the ESET events |
 | `/var/log/esetlog/heartbeat.log` | one line per ESET HEARTBEAT (time, peer, tenant) |
-| `/var/log/esetlog/eset-audit.log` | one line per received message other than a heartbeat: time, peer, tenant, status (ok/truncated/unparsed), size, type, endpoint, severity |
+| `/var/log/esetlog/eset-audit.log` | one line per received message other than a heartbeat: time, peer, tenant, status (ok/truncated/unparsed), size, type (the event type; of ESET Cloud Office Security its `LogType`, of CEF and LEEF the category), endpoint, severity |
 | `/var/log/esetlog/eset-nonjson.log` | a local copy, as received, of the messages that were not a complete JSON event |
 | `/var/log/esetlog/eset-rejected.log` | messages from other ESET tenants rejected by the tenant filter |
 | `/var/log/esetlog/selfcheck.log` | warnings of the periodic self-check |
@@ -78,7 +79,7 @@ while nobody is logged in or logging in on tty1.
 | `/var/log/esetlog/update.log`, `trim.log`, `firstboot.log` | update window, post-boot trimming, first boot |
 | `/var/log/esetlog/rsyslog-stats.log` | rsyslog counters every 5 minutes |
 | `/var/ossec/logs/ossec.log` | the Wazuh agent's log, in UTC like the agent's state timestamps |
-| `/var/lib/esetlog/` | `delivered.json`: the positions in the event files up to which the Wazuh manager has confirmed everything (`delivered.json.prev`: the confirmation before); self-check markers ("heartbeat seen", "events seen"); kept across reboots and log rotations |
+| `/var/lib/esetlog/` | `delivered.json`: the positions in the event files up to which the Wazuh manager has confirmed everything (`delivered.json.prev`: the confirmation before); self-check markers ("heartbeat seen", "events seen"); `seen`: the summary of what ESET sends ("What ESET sends" below); kept across reboots and log rotations |
 | `/var/lib/esetlog-tasks/` | client task types: `learned` (from the audit entries that created tasks), `taught` (`esetlog set-task-type`), `unknown` (runs written without a type), `pending` (runs that waited for their task's creation when the receiver stopped) |
 | `/var/log/esetlog/tasks.log` | messages of `esetlog-tasks` (an object the local socket refused is kept and sent again) |
 | `/etc/esetlog/config` | the active configuration (from the wizard or `config.env`, secrets removed) |
@@ -130,7 +131,7 @@ The receiver does not depend on the Wazuh agent: rsyslog keeps accepting events 
 while the agent is stopped or the manager is unreachable, also across reboots.
 
 The agent does not read the hourly files. The delivery guard (`esetlog-watchdog`) feeds their events to it: it
-copies them, in order, into a feed file the agent reads (`/var/log/eset/feed/`), in doses of at most 250 events, the
+copies them, in order, into a feed file the agent reads (`/var/log/eset/feed/`), in doses of at most 500 events, the
 next dose once the agent has read the last one. It looks every second while it feeds or waits for the manager's
 confirmation, and every five seconds once everything is confirmed, so the first event after a quiet time is fed
 within five seconds. It works this way with every Wazuh 4 agent version, whichever way the agent was installed or
@@ -160,13 +161,16 @@ seconds (keepalives go every 2 seconds). `esetlog status`, `esetlog doctor` and 
 paused. When the manager has answered again for 8 seconds and the agent has sent what it had buffered, feeding goes
 on, or the guard feeds again from the confirmed positions over a new connection.
 
-A backlog is fed in doses of at most 250 events, the next each time the agent has read the last one (the guard looks
-every second): about 220 events a second when measured ([DEPLOYMENT.md](DEPLOYMENT.md), "Sizing"), within the
+A backlog is fed in doses of at most 500 events, the next each time the agent has read the last one (the guard looks
+every second): about 420 events a second when measured ([DEPLOYMENT.md](DEPLOYMENT.md), "Sizing"), within the
 agent's send rate of 1000 events per second. Size the retention for the longest outage you want to bridge
-(`RETENTION_DAYS` and `EVENTS_MAX_MB`). The self-check warns when the agent is connected and nothing has been
-confirmed for 30 minutes, when nothing has been fed for 10 minutes although events wait, and when the agent has not
-opened the feed file for 10 minutes; the guard itself restarts the agent when it does not take up the feed within a
-minute (rule 100616).
+(`RETENTION_DAYS` and `EVENTS_MAX_MB`). `esetlog status` shows how fast events were written, fed and confirmed over
+the last five minutes and how fast the feed went the last time it had a backlog, and from that what waits: when it is
+fed, that it grows (more comes in than the feed carries), or, while feeding is held back, how long the event store
+holds what comes in meanwhile (the same as `catches_up` in the state as JSON). The self-check warns when the agent
+is connected and nothing has been confirmed for 30 minutes, when nothing has been fed for 10 minutes although events
+wait, and when the agent has not opened the feed file for 10 minutes; the guard itself restarts the agent when it
+does not take up the feed within a minute (rule 100616).
 
 `journalctl -t esetlog-watchdog -t esetlog-agent` shows what the guard and the hooks of the agent's unit decided
 and why; the same lines reach the manager (rules 100611-100626).
@@ -209,9 +213,9 @@ installed agent's version, and whether this release was tested with it:
 | 4.0.4, 4.1.5, 4.2.7, 4.3.11, 4.4.5, 4.5.4, 4.6.0, 4.7.5, 4.8.2, 4.9.2, 4.10.3, 4.11.2, 4.12.0, 4.13.1, 4.14.0, 4.14.9, 4.14.11 | tested: every event arrives through a crash of the agent, a restart outside its service, a frozen manager, a backlog of 5000 events, dropped messages and another agent version installed under the running appliance |
 | other Wazuh 4 versions | the same mechanism (nothing version-specific is assumed: what a version does not show is left aside) |
 
-Agents before 4.12.0 drop the line that follows a full batch of 1000 lines they read from one file in one go (a
+Agents before 4.12.0 drop the line that follows a full batch of 2000 lines they read from one file in one go (a
 Wazuh bug): the feed never gives them one; an appliance log the agent catches up with after a long stop can lose a
-line in 1001 (`esetlog status` notes it).
+line in 2001 (`esetlog status` notes it).
 
 ## Updates
 
@@ -289,6 +293,31 @@ systemd-networkd files in `/etc/systemd/network/` (and
 `/etc/chrony/chrony.conf` for NTP) together with the same values in `/etc/esetlog/config`, then run
 `esetlog fw-reload` and reboot.
 
+## What ESET sends
+
+The appliance keeps a summary of what arrives, from the receiver's own records: `eset-audit.log` names the
+sender's address and the type of each message, `heartbeat.log` each heartbeat. The ESET services are told apart
+by their source addresses: ESET PROTECT (`set-region`, `set-sources`) and ESET Cloud Office Security
+(`set-ecos-region`); the test sources and addresses in neither list count apart. For each service the summary
+holds the last heartbeat and the last event, for each event type of a service its last event and its count in the
+last full hour. `esetlog status` shows it ("by sender and event type"), the state report carries it ("The state as
+JSON" below). The self-check brings it up to date every 10 minutes (`/var/lib/esetlog/seen`) and warns:
+
+* when both services are configured and one of them has sent no heartbeat for 30 minutes while the other one
+  sends (rule 100598, level 12): the heartbeats of one service do not hide the silence of the other. A service
+  that has never sent a heartbeat is not watched this way;
+* when a service that sent events on each of the last 7 days has sent none for 48 hours (rule 100598): ESET
+  stopped sending, whether or not the connection is still up;
+* when an event type of a service that came on each of the last 7 days has not come for 48 hours (rule 100597,
+  level 7): its category was most likely unticked in the syslog export settings of the ESET console. The warning
+  comes once a day and ends 7 days after the last event of that type, so that a change made on purpose is not
+  reported for ever.
+
+A type that does not come every day (detections in a quiet network, for one) is not watched: the warnings are for
+what was regular. Each node of an HA pair keeps its own summary of what it received; on the active node the
+silence counts from when it became active at the earliest. The 48 hours are `SILENCE_WARN_H` in
+`/etc/esetlog/config`.
+
 ## The state as JSON
 
 `esetlog status --json` prints the state of the appliance as one JSON object, for scripts and for monitoring that
@@ -310,9 +339,15 @@ not known is -1.
 | `unfed_bytes`, `unfed_files` | what the receiver wrote and the guard has not fed to the agent yet |
 | `unconfirmed_bytes`, `unconfirmed_files` | what the manager has not confirmed yet (fed again after a failure) |
 | `oldest_unconfirmed`, `oldest_unconfirmed_age_s` | the hour the oldest event that is not confirmed yet was written in, and the seconds since the start of that hour (empty and -1: nothing waits) |
+| `written_bytes_per_s`, `fed_bytes_per_s`, `confirmed_bytes_per_s` | bytes a second over about the last five minutes: written to the event files, fed to the agent, confirmed by the manager (the guard takes a sample every minute) |
+| `feed_speed_bytes_per_s` | how fast the feed goes: the fastest minute of the last hour in which it had a backlog all along (kept when there was none; -1: not measured yet) |
+| `catches_up`, `catch_up_s`, `store_limit_s` | `yes`: nothing waits, or the feed carries more than is written, and `catch_up_s` says when all is fed; `no`: as much is written as the feed carries, or more; `held`: feeding is held back, and `catch_up_s` is the time it takes once the manager answers; `unknown`: the feed's speed is not measured yet. With `no` and `held`, `store_limit_s` says when the event store reaches its limit at the current rate (`EVENTS_MAX_MB` or `DISK_HIGHWATER`; the oldest files go then) |
 | `confirmed_time`, `confirmed_age_s` | the last confirmation and its age |
 | `receiver_listens`, `heartbeat_time`, `heartbeat_age_s` | the receiver's port 6514; the last heartbeat of ESET and its age |
+| `protect_heartbeat_age_s`, `ecos_heartbeat_age_s`, `protect_event_age_s`, `ecos_event_age_s` | the seconds since the last heartbeat and since the last event of ESET PROTECT and of ESET Cloud Office Security, each on its own (-1: none in the last 35 days) |
 | `events_last_hour` | the ESET events the receiver wrote in the last full hour, without heartbeats and without the appliance's own objects (`task_run`) |
+| `senders_last_hour`, `types_last_hour` | in the same hour: the messages of each sender (`protect`, `ecos`, `test`: the test sources, `other`: an address in none of the source lists) and the events of each type of the two ESET services, as `name:count` separated by spaces (empty: none) |
+| `types_last_event`, `types_daily` | the last event of each type of the two ESET services in the last 35 days (`type:time`), and the types that came on each of the last 7 days, which the self-check watches ("What ESET sends" below) |
 | `heartbeats_last_hour`, `truncated_last_hour`, `unparsed_last_hour` | in the same hour: ESET's heartbeats; the events ESET cut short (`collector_truncated`); the messages in another format than JSON (`collector_event` `unparsed`) |
 | `store_mb`, `store_cap_mb`, `store_files`, `store_oldest`, `disk_pct` | the event store: its size and cap, its files, the hour of the oldest one; use of the disk |
 | `ha_mode`, `ha_role`, `ha_role_since`, `ha_hold`, `ha_paired` | `single`, or node `a` or `b` of a pair with its role (`MASTER`, `BACKUP`, `FAULT`, ...), since when, held as standby, paired |
@@ -337,6 +372,24 @@ reached the indexer, shows a search in the Wazuh dashboard for `data.collector_i
 event in JSON raises an alert (rule 100500 and the rules after it), a copy that arrived twice has the same value.
 A packed file (`.gz`, after `COMPRESS_AFTER_DAYS`) holds only what the manager confirmed; one packed while the
 delivery guard was off holds what was fed to the agent, and `trace-event` says so.
+
+## Replaying events
+
+`esetlog replay --from <time> --to <time>` sends the events of the event files of those hours (UTC, as `date`
+takes them, e.g. `"2026-12-16 08:00"`; packed files too) to the manager once more, for example after the indexer
+lost them or after rules were changed. `--type` (an `event_type`, or `task_run` for the appliance's objects of client
+task runs), `--tenant` and `--id` (a `collector_id`) narrow the choice, `--dry-run` only counts the events by type.
+The events go through the receiver again, each with the `collector_id` it had and the mark `collector_replay` (the
+number of the replay), and the delivery guard feeds them like new events. `--rate` (1 to 200 a second, default 100)
+leaves room for the events that keep coming in: the guard feeds about 420 a second ([DEPLOYMENT.md](DEPLOYMENT.md),
+"Sizing").
+
+On the manager a replayed event raises the alert of its rule; for the rules that mail, rules 100850-100889 take it
+over at level 3 without mail ([wazuh/README.md](../wazuh/README.md), "Replayed events"). Not replayed: heartbeats,
+messages in another format, events ESET cut short and earlier replays. The replay runs as the unit
+`esetlog-replay` and survives the end of the SSH session; `esetlog replay status` shows how far it got, `esetlog
+replay stop` ends it. Its start and its end go to the system log (and so to the manager). On an HA pair a node
+replays what it received itself.
 
 ## Support bundle
 
@@ -402,4 +455,4 @@ as two new nodes, with a new root CA for the consoles.
 | rules 100590-100592 (firewall drops) | `esetlog fw-log` | scans from the internet or the LAN; an outbound drop (100592) means unexpected traffic from the appliance |
 | FIRST BOOT FAILED on the banner | `/var/log/esetlog/firstboot.log` | mirrors unreachable during the first boot, wrong values in the configuration; fix the cause, then run `sudo /usr/local/sbin/esetlog-firstboot` again and reboot |
 | rule 100596 (tenant rejected) | `esetlog rejected` | another ESET tenant sends to your appliance, or your own tenant identifier changed (compare `esetlog status`) |
-| rule 100597/100598 (self-check) | `esetlog selfcheck-now` | the message names the condition: silent ESET feed, certificate, processes, the agent not reading the feed, long pause, feeding stalled, storage, test sources, tenant not pinned |
+| rule 100597/100598 (self-check) | `esetlog selfcheck-now` | the message names the condition: silent ESET feed (no heartbeat, of either service while both are configured; a service or an event type that came every day and fell silent, "What ESET sends"), certificate, processes, the agent not reading the feed, long pause, feeding stalled, storage, test sources, tenant not pinned |

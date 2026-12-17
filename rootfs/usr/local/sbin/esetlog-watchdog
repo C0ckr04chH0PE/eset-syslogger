@@ -16,6 +16,7 @@
 #     reader passed over, a feed file not as the guard left it): a new feed file, fed again from the confirmed
 #     positions (at most one such rewind in ESETLOG_REWIND_GAP s; meanwhile nothing is fed and nothing confirmed)
 #   * otherwise the checkpoint moves a step, and the next dose follows once the reader has read the last one
+# Once a minute it also notes how fast events are written, fed and confirmed (delivery/rates.sh, for esetlog status).
 # With DELIVERY_GUARD=off the guard only feeds: no holding back, no feeding again (guard.sh).
 # A look runs its stages in order (tick); each stage decides with a function of delivery/decide.sh, which only
 # reads its arguments, and then acts: state files, the feed, the log. A stage sees what the stages before it did.
@@ -295,6 +296,9 @@ tick(){ # tick <n>: one look, with the slower checks when n is 0; runs with the 
   hold_back
   feed_next
   [ "$slow" != 0 ] || slower_checks
+  # once a minute a sample of how fast events are written, fed and confirmed (delivery/rates.sh); a failed sample
+  # changes nothing for the feed
+  if [ "$slow" = 0 ]; then _th=0; [ ! -f "$FLAG" ] || _th=1; rates_sample "$_th" 2>/dev/null || true; fi
   if quiet_look; then return 3; fi
   return 0
 }

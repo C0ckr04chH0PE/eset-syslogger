@@ -1,8 +1,10 @@
 # Checks of every push and pull request. In Debian 13 like the appliance: the offline validation (scripts/validate.sh,
 # with the Wazuh rules of scripts/check-rules.py, the state files of scripts/check-internals.py and the function
-# contracts of scripts/check-contracts.py), the guard's decisions (tests/decide/run.sh), the start hook and the feed of
-# the delivery guard without an agent (tests/agent-start/run.sh), and the receiver with real rsyslogd
-# (tests/receiver/run.sh). The administration tools against their golden transcripts, each in a throwaway container of
+# contracts of scripts/check-contracts.py), the guard's decisions (tests/decide/run.sh), the rates and what follows
+# from them (tests/rates/run.sh), what ESET sends by sender and event type (tests/seen/run.sh), the start hook and
+# the feed of the delivery guard without an agent
+# (tests/agent-start/run.sh), and the receiver with real rsyslogd (tests/receiver/run.sh). The administration tools
+# against their golden transcripts, each in a throwaway container of
 # its own (tests/cli/run.sh, tests/ha/run.sh). On real Wazuh managers, the oldest and the newest the rules are
 # tested with: which rule and level prepared events get (tests/rules/run.sh). No secrets; the token can only read.
 name: checks
@@ -35,6 +37,10 @@ jobs:
         run: bash scripts/validate.sh
       - name: tests/decide/run.sh
         run: dash tests/decide/run.sh
+      - name: tests/rates/run.sh
+        run: dash tests/rates/run.sh
+      - name: tests/seen/run.sh
+        run: dash tests/seen/run.sh
       - name: tests/agent-start/run.sh
         run: bash tests/agent-start/run.sh
       - name: tests/receiver/run.sh

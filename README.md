@@ -24,6 +24,17 @@ manager side an optional ingest pipeline keeps one
 document per event in the indexer, and the rules do not mail a copy that reaches the manager within 15 minutes of
 the first.
 
+### Compared with ESET's own Wazuh integration
+
+ESET publishes an integration of its own ([ESET Connect: Wazuh](https://help.eset.com/eset_connect/en-US/wazuh.html)):
+it pulls the events from ESET's public API with an ESET Connect API user, at an interval you set, and writes them
+into a log file on the Wazuh side. eset-syslogger takes the other way ESET offers, the syslog export that ESET
+PROTECT and ESET Cloud Office Security push over TLS as the events happen, and adds what the export lacks on its own:
+the events wait on disk while the manager is away and are fed again after a failure until the manager has confirmed
+them, two appliances can share one address, and the Wazuh rules here are written for ESET's JSON events (the stock
+ESET rules of Wazuh expect another format, [wazuh/README.md](wazuh/README.md)). If polling the API is enough for
+you, ESET's integration needs no appliance.
+
 ## Getting started
 
 Step by step with screenshots: [one Wazuh manager, one appliance](docs/INSTALL-SINGLE.md), or
@@ -93,7 +104,8 @@ certified with a trusted signature is expected. On Windows, Gpg4win provides `gp
 * Bridges manager outages and the switch to another node of a cluster on disk, and forwards its own logs too
   (system log, logins and sudo, the audit log, firewall drops, package changes, the update window).
 * Watches itself every 10 minutes and tells the manager when ESET goes quiet, the certificate is about to expire, a
-  process is missing or the disk fills.
+  process is missing or the disk fills. It knows what each ESET service sends by event type, and warns when one of
+  the two services or an event type that came every day falls silent while the rest still arrives.
 * Runs locked down: a firewall that denies by default in both directions, SSH off unless you turn it on (LAN only,
   one account), outbound traffic only to the Wazuh manager, DNS, NTP and, in a daily update window, the Debian
   mirrors, the receiver in a systemd sandbox, Secure Boot, and the CIS Debian Linux 13 settings that fit an
@@ -126,7 +138,8 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
   day (the release notes name it); for an older manager, build the ISO with its version (`WAZUH_AGENT_VERSION`,
   [docs/INSTALLER.md](docs/INSTALLER.md)) or install an older agent with `esetlog agent-upgrade`. Any Wazuh 4 agent
   works; this release was tested with the agents 4.0.4 to 4.14.11 and the rules with the managers 4.9.2 to
-  4.14.11 ([docs/OPERATIONS.md](docs/OPERATIONS.md), "Delivery guard").
+  4.14.11 ([docs/OPERATIONS.md](docs/OPERATIONS.md), "Delivery guard"). Wazuh 5 is not supported yet: this line of
+  the appliance stays with Wazuh 4, and Wazuh 5 is planned for a separate line.
 * A hypervisor for x86-64 machines. Tested on Hyper-V (generation 2 and 1) and on QEMU/KVM as used by Proxmox VE and
   libvirt; see [deploy/README.md](deploy/README.md).
 
@@ -157,8 +170,8 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | `wazuh/` | manager rules, the optional indexer pipeline and their guide |
 | `deploy/` | Hyper-V and Proxmox helpers, notes for other hypervisors |
 | `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`), a published release built again from its tag (`scripts/rebuild-release.sh`), what moved on outside the repository (`scripts/check-stale.sh`), whether the workflows passed on a release commit (`scripts/release-gate.py`) |
-| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`), the appliance installed from its ISO on virtual machines and put through streams, breaks, scans and upgrades (`tests/vm/`), a sender of numbered test events and their counter (`tests/load/`) |
-| `.github/workflows/` | the checks GitHub Actions runs on every push (`scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/`), for every tested agent version (`tests/agent-contract/`), every week and before each release (`tests/vm/` on virtual machines, `scripts/check-stale.sh`) and by hand (`scripts/rebuild-release.sh`) |
+| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the rates and what follows from them (`tests/rates/`), what ESET sends by sender and event type (`tests/seen/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`), the appliance installed from its ISO on virtual machines and put through streams, breaks, scans and upgrades (`tests/vm/`), a sender of numbered test events and their counter (`tests/load/`) |
+| `.github/workflows/` | the checks GitHub Actions runs on every push (`scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/rates/`, `tests/seen/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/`), for every tested agent version (`tests/agent-contract/`), every week and before each release (`tests/vm/` on virtual machines, `scripts/check-stale.sh`) and by hand (`scripts/rebuild-release.sh`) |
 | `docs/` | the documentation listed above |
 
 ## License

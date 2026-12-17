@@ -33,8 +33,8 @@
 #                 1000000) sent as fast as the receiver takes them while the manager is away. For each: what the
 #                 receiver took a second, how long after the stream all of it was in the event files and how long
 #                 until the manager had confirmed it, the most that waited to be fed, the processor's share, the
-#                 memory left, the counters of the receiver's queue (the lines go to load.txt in the run's logs
-#                 as well)
+#                 memory left, the feed's speed the guard measured, the counters of the receiver's queue (the
+#                 lines go to load.txt in the run's logs as well)
 #   outage        the manager away for OUTAGE_MINUTES (default 1440, a day) under OUTAGE_RATE events a second
 #                 (default 5): the events wait, the appliance stays healthy apart from the missing manager, and
 #                 everything arrives when it is back. Started with KEEP=1, a run whose script ended early (a
@@ -46,6 +46,8 @@
 # and what arrived twice stays within what the guard feeds again (docs/OPERATIONS.md, "Delivery to the manager").
 # A power cut here ends the machine's process: what the appliance had not yet written is gone, as with real power;
 # what it had written without syncing survives on this host, so the test shows the recovery, not the sync itself.
+#   MAX_LINES       load and outage: logcollector.max_lines of the appliance (default 2000), the delivery guard's
+#                   doses a quarter of it; set in the guard's environment for measuring other doses
 #   VARIANT         the machine variant (tests/vm/inside.sh; default pve-uefi-sb: UEFI with Secure Boot)
 #   MANAGER_IMAGE   the manager's image (default wazuh/wazuh-manager:4.14.11)
 #   OUT             where the logs of the run go (default: a new directory under ${TMPDIR:-/tmp})
@@ -317,9 +319,31 @@ single(){
   stream "stream" s1 "$WANA" "${R}A" 10 30
   out=$(g a "esetlog trace-event '${R}A-0000150'" 2>&1)
   grep -q 'confirmed by the manager' <<< "$out" && ok "trace-event finds an event of the stream: confirmed by the manager" || { bad "trace-event does not show the event as confirmed"; sed 's/^/       /' <<< "$out"; }
-  grep -q 'data.collector_id:[0-9a-f]' <<< "$out" && ok "trace-event names the field to find the event's alert by (data.collector_id)" || bad "trace-event names no data.collector_id to search for"
+  grep -q 'data.collector_id:-\{0,1\}[0-9]' <<< "$out" && ok "trace-event names the field to find the event's alert by (data.collector_id)" || bad "trace-event names no data.collector_id to search for"
+  # esetlog replay: that event sent once more reaches the manager with its collector_id (hash64 is signed) and the mark
+  cid=$(sed -n 's/.*for example data.collector_id:\(-\{0,1\}[0-9]\{1,20\}\).*/\1/p' <<< "$out" | tail -n 1)
+  out=$(g a "esetlog replay --from '$(date -u -d '-3 hours' '+%F %H:00')' --to '$(date -u '+%F %H:00')' --id '$cid' --rate 10" 2>&1)
+  case "$out" in "replay "*" started: 1 to send"*) ok "esetlog replay started for one event of the stream" ;; *) bad "esetlog replay: $out" ;; esac
+  n=0; for _ in $(seq 1 24); do n=$(docker exec "$M" grep -c '"collector_replay"' /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
+  s=$(docker exec "$M" grep -m1 '"collector_replay"' /var/ossec/logs/alerts/alerts.json 2>/dev/null)
+  if [ -n "$cid" ] && grep -q "\"collector_id\":\"$cid\"" <<< "$s"; then ok "the replayed event reached the manager with its collector_id and the replay mark ($(grep -o '"rule":{[^}]*}' <<< "$s" | grep -o '"id":"[0-9]*"' | head -n 1))"
+  else bad "no replayed event with collector_id $cid at the manager (alerts with collector_replay: ${n:-0})"; fi
+  out=$(g a 'esetlog replay status' 2>&1)
+  case "$out" in *"1 of 1 events sent"*"; ended") ok "esetlog replay status: ${out#*: }" ;; *) bad "esetlog replay status: $out" ;; esac
   out=$(g a 'esetlog status --json | jq -r ".collector_state | \"version \(.version), agent \(.agent_status), feeding \(.feeding), store \(.store_mb) MB, warnings \(.warnings)\""' 2>&1)
   case "$out" in "version $V, agent connected, feeding on, "*) ok "the state as JSON: $out" ;; *) bad "the state as JSON: $out" ;; esac
+  # the rates: the guard takes a sample a minute, so they are known a minute or two after its start
+  for _ in $(seq 1 18); do
+    out=$(g a 'esetlog status --json | jq -r ".collector_state | \"written \(.written_bytes_per_s), fed \(.fed_bytes_per_s), confirmed \(.confirmed_bytes_per_s) bytes a second, catches up \(.catches_up)\""' 2>&1)
+    case "$out" in "written -1"*) sleep 10 ;; *) break ;; esac
+  done
+  case "$out" in "written "[0-9]*", catches up yes") ok "the rates in the state: $out" ;; *) bad "the rates in the state: $out" ;; esac
+  # what ESET sends, by sender and event type (seen.sh): the self-check keeps the summary; the stream came from the
+  # test source, as events of type Test
+  g a 'esetlog selfcheck-now' >/dev/null 2>&1
+  out=$(g a 'grep "^ev test " /var/lib/esetlog/seen' 2>&1)
+  if grep -q '^ev test - ' <<< "$out" && grep -q '^ev test Test ' <<< "$out"; then ok "the summary of what ESET sends counts the stream: from the test source, type Test"
+  else bad "the summary of what ESET sends: $(tr '\n' '|' <<< "$out")"; fi
   g a 'systemctl start esetlog-state.service' >/dev/null 2>&1; n=0
   for _ in $(seq 1 12); do n=$(docker exec "$M" grep -c "\"id\":\"100627\"" /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
   [ "${n:-0}" -gt 0 ] && ok "the state of the appliance arrived at the manager (rule 100627)" || bad "no state of the appliance at the manager (rule 100627)"
@@ -360,6 +384,8 @@ single(){
   sleep 20; vm manager-cut; sleep 60
   out=$(g a 'esetlog status --json | jq -r ".collector_state | \"feeding \(.feeding), agent \(.agent_status), unfed \(.unfed_bytes) bytes, held: \(.held_reason)\""' 2>&1)
   case "$out" in "feeding held, "*) ok "the guard holds the events back while the manager is away ($out)" ;; *) bad "the guard does not hold the events back: $out" ;; esac
+  out=$(g a 'esetlog status --json | jq -r ".collector_state | \"catches up \(.catches_up), the event store full in \(.store_limit_s) s\""' 2>&1)
+  case "$out" in "catches up held, the event store full in "[0-9]*) ok "while the manager is away the state says how long the store holds what comes in ($out)" ;; *) bad "while the manager is away: $out" ;; esac
   out=$(g a 'esetlog status --json | jq -r ".collector_state | \"\(.oldest_unconfirmed) \(.oldest_unconfirmed_age_s)\""' 2>&1)
   case "$out" in 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:00:00Z\ [0-9]*) ok "the state names the hour of the oldest event that waits for the manager ($out s)" ;;
     *) bad "the state names no oldest waiting event while the manager is away: $out" ;; esac
@@ -603,7 +629,7 @@ busy(){ # busy "<busy> <all>" "<busy> <all>": the processor's share between two 
   awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, " "); split(b, y, " "); d = y[2] - x[2]; if (d > 0) printf("%.0f", 100 * (y[1] - x[1]) / d); else printf("?") }'; }
 measure(){ # measure <sender> <marker> <what> <seconds to wait for the stream> <send.py arguments>: one line of the table
   # ($OUT/load.txt): the stream runs, what waits and the memory left are looked at every 20 s; sets LAST
-  local name=$1 mark=$2 what=$3 wait=$4 out="" c0 c1 t0 lag wrote q peak=0 low=99999999 s n=0 rate; shift 4
+  local name=$1 mark=$2 what=$3 wait=$4 out="" c0 c1 t0 lag wrote q peak=0 low=99999999 s n=0 rate sp; shift 4
   c0=$(cpu a)
   vm send "$name" "$WANA" "$mark" "$@" --ca /w/ca.pem --name syslog.vm.test
   until out=$(vm send-wait "$name" 20 2>&1); do
@@ -623,11 +649,26 @@ measure(){ # measure <sender> <marker> <what> <seconds to wait for the stream> <
   [ "$MANAGER_AWAY" = no ] || { vm manager-back; connected a 900 || true; }
   settled a $(( LAST / 200 + 900 )) || true; lag=$(( $(date +%s) - t0 ))
   q=$(rq a); s=$(sample a)
+  sp=$(g a 'esetlog status --json | jq -r .collector_state.feed_speed_bytes_per_s' 2>/dev/null)
   # shellcheck disable=SC2086
   set -- $s
-  printf '%s: %d events, %s a second taken, all in the event files %d s after the stream, most waiting to be fed %d KB, all confirmed %d s after the stream%s, processor %s %% during the stream, least memory available %d MB, event store %s MB; the receiver since its start: %s\n' \
-    "$what" "$LAST" "${rate:-?}" "$wrote" $(( peak / 1024 )) "$lag" "$([ "$MANAGER_AWAY" = no ] || echo " (the manager came back once they were in the files)")" "$(busy "$c0" "$c1")" $(( low / 1024 )) "${3:-?}" "$q" | tee -a "$OUT/load.txt" | sed 's/^/       /'
+  printf '%s: %d events, %s a second taken, all in the event files %d s after the stream, most waiting to be fed %d KB, all confirmed %d s after the stream%s, processor %s %% during the stream, least memory available %d MB, event store %s MB, feed speed %s bytes a second; the receiver since its start: %s\n' \
+    "$what" "$LAST" "${rate:-?}" "$wrote" $(( peak / 1024 )) "$lag" "$([ "$MANAGER_AWAY" = no ] || echo " (the manager came back once they were in the files)")" "$(busy "$c0" "$c1")" $(( low / 1024 )) "${3:-?}" "${sp:-?}" "$q" | tee -a "$OUT/load.txt" | sed 's/^/       /'
   counted "$what" "$mark" "$LAST" 600 "$([ "$MANAGER_AWAY" = no ] || echo twice)"
+}
+max_lines(){ # max_lines <node>: with MAX_LINES set, the agent reads that many lines of a file in one go and the guard
+  # feeds doses of a quarter of it (delivery.sh, ESETLOG_MAX_LINES in the guard's environment): larger doses measured
+  [ -n "${MAX_LINES:-}" ] || return 0
+  local out
+  out=$(g "$1" "mkdir -p /etc/systemd/system/esetlog-watchdog.service.d
+printf '[Service]\nEnvironment=ESETLOG_MAX_LINES=$MAX_LINES\n' > /etc/systemd/system/esetlog-watchdog.service.d/90-measure-max-lines.conf
+( . /etc/esetlog/config; . /usr/local/lib/esetlog/nodes.sh; ESETLOG_MAX_LINES=$MAX_LINES; . /usr/local/lib/esetlog/delivery.sh; . /usr/local/lib/esetlog/agentconf.sh; agent_conf_write )
+systemctl daemon-reload; systemctl restart wazuh-agent esetlog-watchdog; sleep 5
+grep -h '^logcollector.max_lines=' /var/ossec/etc/local_internal_options.conf; systemctl show esetlog-watchdog -p Environment --value" 2>&1)
+  if grep -qx "logcollector.max_lines=$MAX_LINES" <<< "$out" && grep -q "ESETLOG_MAX_LINES=$MAX_LINES" <<< "$out"; then
+    ok "$1: doses of $(( MAX_LINES / 4 )) events (logcollector.max_lines $MAX_LINES)"
+  else bad "$1: MAX_LINES $MAX_LINES not in effect: $(tr '\n' ' ' <<< "$out")"; fi
+  connected "$1" 300 || true; settled "$1" 300 || true
 }
 load(){
   local i=0 step rate secs size out
@@ -641,7 +682,8 @@ load(){
   vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
   connected a 300 || true; settled a 300 || true
   doctor a "after the first start"
-  echo "variant $VARIANT, ${CPUS:-1} CPU, ${MEM:-1024} MB, version $V, run $RUN" > "$OUT/load.txt"
+  max_lines a
+  echo "variant $VARIANT, ${CPUS:-1} CPU, ${MEM:-1024} MB, version $V, run $RUN, logcollector.max_lines ${MAX_LINES:-2000} (doses of $(( ${MAX_LINES:-2000} / 4 )))" > "$OUT/load.txt"
 
   for step in ${LOAD:-10:1800:500 100:1800:500 250:1800:500 500:300:500 1000:300:500 100:600:7000}; do
     i=$((i + 1)); IFS=: read -r rate secs size <<< "$step"
@@ -675,6 +717,7 @@ outage(){
     vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
     connected a 300 || true; settled a 300 || true
     doctor a "after the first start"
+    max_lines a
 
     phase "the manager away for $mins minutes under $rate events a second"
     vm send o1 "$WANA" "${R}O" --rate "$rate" --seconds $(( secs + 900 )) --ca /w/ca.pem --name syslog.vm.test
@@ -686,10 +729,11 @@ outage(){
   t0=$(docker exec "$C" cat /w/outage-cut)
   while [ $(( $(vm now) - t0 )) -lt "$secs" ]; do
     s=$(( secs - ($(vm now) - t0) )); [ "$s" -le 1800 ] || s=1800; [ "$s" -lt 1 ] || sleep "$s"
-    s=$(g a 'esetlog status --json | jq -r ".collector_state | \"store \(.store_mb) MB in \(.store_files) files, \(.unfed_bytes) bytes wait, feeding \(.feeding), agent \(.agent_status), receiver listens: \(.receiver_listens), warnings: \(.warning_keys)\""' 2>&1)
+    s=$(g a 'esetlog status --json | jq -r ".collector_state | \"store \(.store_mb) MB in \(.store_files) files, \(.unfed_bytes) bytes wait, feeding \(.feeding), agent \(.agent_status), receiver listens: \(.receiver_listens), warnings: \(.warning_keys), catches up \(.catches_up), the event store full in \(.store_limit_s) s\""' 2>&1)
     echo "       [$(date -u +%T)] after $(( ($(vm now) - t0) / 60 )) minutes: $s"
   done
   case "$s" in *"feeding held"*"receiver listens: yes"*) ok "at the end of the outage the events wait and the receiver listens" ;; *) bad "at the end of the outage: $s" ;; esac
+  case "$s" in *", catches up held, the event store full in "[0-9]*) ok "at the end of the outage the state says how long the store holds what comes in (${s##*full in })" ;; *) bad "at the end of the outage, what follows for what waits: ${s##*warnings: }" ;; esac
   out=$(g a 'journalctl --list-boots --no-pager | grep -cE "[0-9a-f]{32}"' 2>/dev/null); echo "       starts of the appliance so far: ${out:-?}"
 
   phase "the manager is back"
@@ -700,6 +744,8 @@ outage(){
   fed_up a $(( rate * 30 * 400 )) $(( secs * rate / 200 + 1800 )) && ok "the backlog of the outage was fed $(( $(date +%s) - t1 )) s after the manager came back" || bad "the backlog of the outage was not fed"
   out=$(vm send-wait o1 1500); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
   settled a 600 && ok "everything fed and confirmed" || bad "not everything fed and confirmed"
+  s=$(g a 'esetlog status --json | jq -r ".collector_state | \"catches up \(.catches_up), feed speed \(.feed_speed_bytes_per_s) bytes a second\""' 2>&1)
+  case "$s" in "catches up yes, feed speed "[0-9]*) ok "after the outage: $s" ;; *) bad "after the outage: $s" ;; esac
   after_break "outage of $mins minutes" o1 a "${R}O" "$LAST" "$LAST" $(( rate * 40 + 50 ))
   doctor a "after the outage"
   s=$(g a 'esetlog status --json | jq -r ".collector_state | \"store \(.store_mb) MB in \(.store_files) files, warnings: \(.warning_keys)\""' 2>&1); echo "       $s"

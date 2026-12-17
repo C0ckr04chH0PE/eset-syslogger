@@ -98,9 +98,10 @@ connections from the allowed addresses are accepted and logged with their real s
   or the `tenant_uuid` of a JSON event; with the BSD envelope, which names no tenant, also the tenant field of a
   CEF or LEEF message); other tenants behind the same ESET addresses, and messages that name no tenant, are
   rejected and reported.
-* Self-check every 10 minutes (heartbeat, certificate, processes, the delivery guard and the feed, storage,
-  configuration hygiene) with alerts on the manager (rules 100597-100599, 100625) and automatic restarts of a missing
-  receiver or guard; the guard itself restarts an agent that does not read the feed.
+* Self-check every 10 minutes (heartbeat, of each ESET service on its own; a service or an event type that came
+  every day and fell silent; certificate, processes, the delivery guard and the feed, storage, configuration
+  hygiene) with alerts on the manager (rules 100597-100599, 100625) and automatic restarts of a missing receiver or
+  guard; the guard itself restarts an agent that does not read the feed.
 * Wazuh agent: pinned version (the one the installer medium carried, changed only by `esetlog agent-upgrade`; the
   manager must run the same or a newer minor version), enrollment only with
   the manager's authd password (plus optional manager identity verification), no remote commands, no remote

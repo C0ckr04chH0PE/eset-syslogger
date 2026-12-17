@@ -113,12 +113,24 @@ this workflow once they run.
 
 An event is 0.5-7 KB. With compression after one day, 7 days of 20 000 events/day use well under 1 GB. The default
 15 GB disk leaves ample room for the OS, the Wazuh agent and the queues. Memory: 1 GB is sufficient; CPU: 1 vCPU.
-That size carries a steady flow of up to about 200 events a second (17 million a day) and takes bursts far above it;
-twice the processors and memory do not raise that rate (below).
+That size carries a steady flow of up to about 400 events a second (35 million a day) and takes bursts far above it;
+the delivery guard's dose sets that rate, not the machine: twice the processors and memory do not raise it (below).
 
-Measured on version 1.2.0 in virtual machines with 1 vCPU and 1 GB and with 2 vCPU and 2 GB (the first and the
-second value of a cell; KVM, a disk whose synced write takes about 4 ms, events of 500 bytes over TLS, a Wazuh
-4.14 manager), every event counted at the manager. In no row was an event lost or delivered twice:
+Measured on version 1.3.0, with doses of 500 events (the default since 1.3.0) and of 1000 (the first and the
+second value of a cell), in a virtual machine with 1 vCPU and 1 GB (KVM, a disk whose synced write takes about
+4 ms, events of 500 bytes over TLS, a Wazuh 4.14 manager), every event counted at the manager. In no row was an
+event lost or delivered twice:
+
+| Events sent | Taken by the receiver | Processor in use | Waiting to be fed, at most | Last event confirmed |
+|---|---|---|---|---|
+| 250 a second for 30 minutes | as sent | 18 % / 19 % | 343 KB / 259 KB | 23 s / 23 s after it was sent |
+| 500 a second for 5 minutes | as sent | 28 % / 31 % | 7.2 MB / 207 KB | 61 s / 23 s |
+| 1000 a second for 5 minutes | as sent | 34 % / 41 % | 68 MB / 16 MB | 6.3 minutes / 62 s |
+| a million at once, the manager away | 2495 / 2468 a second | 23 % / 24 % | 421 MB / 417 MB | 37 / 20 minutes after the manager was back |
+
+Measured on version 1.2.0, with doses of 250 events (the default before 1.3.0), in virtual machines with 1 vCPU and
+1 GB and with 2 vCPU and 2 GB (the first and the second value of a cell), the same way. In no row was an event lost
+or delivered twice:
 
 | Events sent | Taken by the receiver | Processor in use | Waiting to be fed, at most | Last event confirmed |
 |---|---|---|---|---|
@@ -133,23 +145,30 @@ second value of a cell; KVM, a disk whose synced write takes about 4 ms, events 
 The last column is the time until the appliance had the manager's confirmation for the last event (`esetlog status`
 shows nothing unconfirmed); the events themselves are at the manager earlier.
 
-A day without the manager, measured the same way with 1 vCPU and 1 GB: 5 events a second of about 300 bytes went on
-for 24 hours while the manager was away, and about 432 000 events waited on the disk (115 MB in 25 hourly files). The
-agent was connected again 10 s after the manager came back, the backlog was fed within 32 minutes while the stream
-went on, and all 436 500 events sent reached the manager. 91 of them arrived twice: those fed in the last 18 seconds
-before the manager went away, fed again from the last confirmed position ([OPERATIONS.md](OPERATIONS.md), "Delivery
-to the manager").
+An outage of the manager of 30 minutes under 50 events a second (90 000 events waited), measured on version 1.3.0
+with doses of 250, 500 and 1000: the backlog was fed 8.6, 4 and 2.1 minutes after the manager came back, and 802,
+910 and 1447 events arrived twice (those fed again from the last confirmed position). Larger doses catch up faster
+and deliver more events twice after a failure.
 
-The receiver is not what limits the flow: it wrote up to 1700 events a second to this disk (2150 with 2 vCPU), and
-at most 3531 events waited in its memory (from about 3500 on it slows the sender down). The limit is the feed to the
-Wazuh agent: a dose of at most 250 events and 1 MiB, the next once the agent has read the last one, about 220
-events a second in these measurements, with either machine size, and well within the agent's send rate of 1000 a
-second, so the agent drops nothing. What arrives faster waits in the event files, on the disk, and is delivered in
-order: a backlog drains at about 13 000 events a minute, so a day of 20 000 events is caught up in two minutes and a
-million events in 75 minutes. A flow that stays above 200 events a second does not catch up until it drops.
+A day without the manager, measured on version 1.2.0 with doses of 250 and 1 vCPU and 1 GB: 5 events a second of about
+300 bytes went on for 24 hours while the manager was away, and about 432 000 events waited on the disk (115 MB in 25
+hourly files). The agent was connected again 10 s after the manager came back, the backlog was fed within 32 minutes
+while the stream went on, and all 436 500 events sent reached the manager. 91 of them arrived twice: those fed in the
+last 18 seconds before the manager went away, fed again from the last confirmed position
+([OPERATIONS.md](OPERATIONS.md), "Delivery to the manager").
 
-Memory: the least available in any row was 540 MB of the 1 GB (1540 MB of the 2 GB). A backlog waits on the disk,
-not in memory.
+The receiver is not what limits the flow: it wrote 1700 to 2500 events a second to this disk with 1 vCPU (2150 with 2
+vCPU), and at most 3531 events waited in its memory (from about 3500 on it slows the sender down). The limit is the
+feed to the Wazuh agent: a dose of at most 500 events and 1 MiB (250 events before 1.3.0), the next once the agent has
+read the last one, about 420 events a second in these measurements (about 220 with doses of 250, with either machine
+size), well within the agent's send rate of 1000 a second, so the agent drops nothing. What arrives faster waits in
+the event files, on the disk, and is delivered in order: a backlog drains at about 25 000 events a minute, so a day of
+20 000 events is caught up within a minute and a million events in about 37 minutes. A flow that stays above 400
+events a second does not catch up until it drops. Doses of 1000 feed about 845 events a second, but bring the agent
+close to its send rate and deliver more events twice after a failure (above).
+
+Memory: the least available in any row was 540 MB of the 1 GB (1540 MB of the 2 GB); larger doses did not change it
+(579 MB with doses of 500 and of 1000). A backlog waits on the disk, not in memory.
 
 Disk: an event takes about its own size in the event files (430 bytes for an event of 500 bytes). Files older than a
 day are compressed once they are delivered, files older than `RETENTION_DAYS` are deleted, and two limits end the

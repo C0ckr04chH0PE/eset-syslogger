@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.3.0 (2026-12-17)
+
+* `esetlog status` and the state as JSON say how fast events are written, fed and confirmed (over about the last five
+  minutes; the delivery guard takes a sample every minute) and how fast the feed goes when it has a backlog, and from
+  that what waits: when it is fed, that it grows because as much comes in as the feed carries or more, or, while
+  feeding is held back, how long the event store holds what comes in meanwhile. New keys: `written_bytes_per_s`,
+  `fed_bytes_per_s`, `confirmed_bytes_per_s`, `feed_speed_bytes_per_s`, `catches_up`, `catch_up_s`, `store_limit_s`
+  (docs/OPERATIONS.md, "The state as JSON").
+* The delivery guard feeds the Wazuh agent in doses of 500 events instead of 250 (`logcollector.max_lines` 2000
+  instead of 1000; an upgrade writes the agent's configuration again): the feed carries about 420 events a second
+  instead of 220, a million waiting events are fed in 37 minutes instead of 74, and after an outage of the manager
+  of 30 minutes under 50 events a second the backlog is fed in 4 minutes instead of 8.6, with 910 events delivered
+  twice instead of 802 (docs/DEPLOYMENT.md, "Sizing", new measurements; doses of 1000 were measured too and were
+  not taken: they bring the agent close to its send rate and deliver more twice). For measuring other doses the
+  environment of the delivery guard may set `ESETLOG_MAX_LINES` (100 to 100000; a dose is a quarter of it), and
+  `tests/vm/run.sh` sets it on a test appliance with `MAX_LINES` for the scenarios `load` and `outage`.
+* `tests/rates/run.sh` (in `checks`): the samples of the rates and what follows from them.
+* `esetlog replay --from <time> --to <time> [--type] [--tenant] [--id] [--rate] [--dry-run]`, `status`, `stop`: the
+  events of a span of hours (packed files too) sent to the manager once more, for example after the indexer lost
+  them. They go through the receiver again with the `collector_id` they had and the mark `collector_replay`, at most
+  `--rate` a second (default 100), so that the events coming in meanwhile are not held up; the replay runs as the
+  transient unit `esetlog-replay` and survives the end of the SSH session (docs/OPERATIONS.md, "Replaying events").
+  On the manager a replayed event raises the alert of its rule, and for every rule that mails an ESET event a new
+  rule (100850-100889) takes it over at level 3 without mail: install the new `eset-syslogger-rules.xml`. The
+  optional indexer pipeline leaves `collector_replay` out of the document id (install it again to take this).
+* What ESET sends, by sender and by event type: for ESET PROTECT and ESET Cloud Office Security each, the last
+  heartbeat and the last event, and for each event type its last event and its count in the last full hour, in
+  `esetlog status` and in the state as JSON (new keys `protect_heartbeat_age_s`, `ecos_heartbeat_age_s`,
+  `protect_event_age_s`, `ecos_event_age_s`, `senders_last_hour`, `types_last_hour`, `types_last_event`,
+  `types_daily`). The self-check keeps the summary (`/var/lib/esetlog/seen`, from the receiver's audit log and
+  heartbeat log) and warns when, with both services configured, one sends no heartbeat while the other does; when a
+  service that sent every day has sent nothing for 48 hours (both rule 100598, level 12: install the new
+  `eset-syslogger-rules.xml`); and when an event type that came every day has not come for 48 hours (rule 100597,
+  once a day, for at most 7 days) (docs/OPERATIONS.md, "What ESET sends").
+* The audit log of the receiver names as the type of a message of ESET Cloud Office Security its `LogType`, of a
+  CEF or LEEF message its category (spaces as `_`); until now the type was empty for them.
+* `tests/seen/run.sh` (in `checks`): the summary of what ESET sends and what the self-check finds silent.
+* `installer/sign-release.sh` writes `out/SHA256SUMS` beside the old file and moves it over it: a file of an earlier
+  release that shares it by a hard link keeps its content (until now it was rewritten in place).
+* README: how the appliance differs from ESET's own Wazuh integration, which pulls the events from ESET's API, and
+  that Wazuh 5 is not supported yet (planned for a separate line).
+
 ## 1.2.1 (2026-12-16)
 
 * Fixed: `esetlog trace-event` called the events of a packed file confirmed by the manager also when the file was

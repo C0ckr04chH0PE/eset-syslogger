@@ -37,6 +37,9 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   wazuh-restart                        queue a restart of the Wazuh agent (its stop waits up to 45 s for the
                                        manager's confirmation of what was fed)
   retention-now                        run the event file retention right now
+  replay --from <time> --to <time>     send the events of those hours (UTC) to the manager once more, marked as
+    [--type T] [--tenant U] [--id I]   replayed and not mailed; at most --rate a second (100); --dry-run counts
+    [--rate N] [--dry-run]             them only. replay status, replay stop
   update-now                           run the OS update window right now
   upgrade <file> | status | rollback   install a signed upgrade package of the appliance (a pair: node by node),
                                        show the versions, or go back to the version before the last upgrade

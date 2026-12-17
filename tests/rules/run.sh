@@ -74,6 +74,16 @@ respelled=$(printf '%s' "$threat" | sed 's/"occured"/"occurred"/')
 check "the same with ESET's other spelling (occurred)" "$(grep -B1 -A2 "<if_sid>$first</if_sid>" "$SRC/wazuh/eset-syslogger-rules.xml" | grep -m1 -o 'rule id="1008[0-9]*"' | grep -o '[0-9]*')" 3 "$(add "$respelled" 403)" "$(add "$respelled" 403)"
 check "a different event (another collector_id) is mailed again" "$first" 12 "$(add "$threat" 404)" "$(add "$threat" 405)"
 
+echo "== a replayed event (esetlog replay, the field collector_replay): the alert without mail"
+replay(){ # replay <json> <collector_id>: the members the appliance adds to an event it replays
+  printf '%s' "$1" | sed 's/}[[:space:]]*$//' | tr -d '\n'
+  printf ',"collector_id":"%s","collector_replay":"1797400000","eset_collector":"eset-syslogger"}' "$2"
+}
+replay_rule(){ grep -B1 -A2 "<if_sid>$1</if_sid>" "$SRC/wazuh/eset-syslogger-rules.xml" | grep -o 'rule id="1008[5-8][0-9]"' | head -n 1 | grep -o '[0-9]*'; }
+check "a replayed malware detection: its replay rule, not mailed" "$(replay_rule "$first")" 3 "$(replay "$threat" 406)"
+check "the same with ESET's other spelling (occurred)" "$(replay_rule "$first")" 3 "$(replay "$respelled" 407)"
+check "five replayed failed logins complete no mailed correlation" "$(replay_rule 100582)" 3 "$(replay "$fail_login" 421)" "$(replay "$fail_login" 422)" "$(replay "$fail_login" 423)" "$(replay "$fail_login" 424)" "$(replay "$fail_login" 425)"
+
 echo "== the appliance's own warnings (its system log, as rsyslog writes it)"
 syslog(){ printf '2026-12-11T01:00:00.000000+00:00 eset-syslogger %s: %s' "$1" "$2"; }
 CHECK_LOC=/var/log/syslog check "the delivery guard set off (mailed once)" 100624 12 "$(syslog esetlog-watchdog "WARNING: delivery guard OFF: set off by the administrator. The guard only feeds the agent from now on, it neither holds the events back nor feeds again")"
@@ -85,6 +95,10 @@ CHECK_LOC=/var/log/syslog check "fed again after a failure" 100614 7 "$(syslog e
 CHECK_LOC=/var/log/syslog check "the agent does not read the feed (mailed)" 100616 12 "$(syslog esetlog-watchdog "ERROR: the feed file /var/log/eset/feed/eset-20261211T120000-000007.json has not been opened by the agent's reader in 65 s: the Wazuh agent does not read the feed; restarting it")"
 CHECK_LOC=/var/log/syslog check "after the agent's start the unconfirmed events are fed again" 100618 5 "$(syslog esetlog-agent "agent start: 2048 bytes in 1 event file(s) the manager has not confirmed (2026-12-11T00:59:50Z) are fed again")"
 CHECK_LOC=/var/log/syslog check "another self-check warning" 100597 7 "$(syslog esetlog-selfcheck "WARNING: event store at 3900 MB of the 4096 MB cap")"
+CHECK_LOC=/var/log/syslog check "no heartbeat from ESET (mailed)" 100598 12 "$(syslog esetlog-selfcheck "WARNING: no ESET heartbeat for more than 30 minutes (last: 2026-12-11T00:20:00Z); check the ESET console, the certificate and the ESET source addresses")"
+CHECK_LOC=/var/log/syslog check "no heartbeat from one ESET service while the other sends (mailed)" 100598 12 "$(syslog esetlog-selfcheck "WARNING: no ESET heartbeat from ESET Cloud Office Security for more than 30 minutes (last: 2026-12-11T00:20:00Z), while ESET PROTECT still sends; check its syslog settings, the certificate and its source addresses")"
+CHECK_LOC=/var/log/syslog check "a service that sent every day has sent nothing for two days (mailed)" 100598 12 "$(syslog esetlog-selfcheck "WARNING: ESET Cloud Office Security has sent no event for more than 48 hours (last: 2026-12-09T00:20:00Z), although it sent every day before; check its syslog settings in the ESET console, the certificate and its source addresses")"
+CHECK_LOC=/var/log/syslog check "an event type that came every day fell silent (not mailed)" 100597 7 "$(syslog esetlog-selfcheck "WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: 2026-12-09T00:20:00Z), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)")"
 # the state the appliance reports every 15 minutes (esetlog-state): JSON from a file of its own, not an alarm
 STATE='{"collector_event":"state","collector_state":{"time":"2026-01-01T12:00:00Z","version":"1.2.0","agent_status":"connected","guard":"on","feeding":"on","unfed_bytes":0,"unconfirmed_bytes":2048,"confirmed_age_s":12,"ha_mode":"single","warnings":0}}'
 CHECK_LOC=/var/log/esetlog/state.log check "the state report of the appliance" 100627 3 "$STATE"

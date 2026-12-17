@@ -23,14 +23,17 @@ TEN=00000000-0000-4000-8000-000000000005           # the tenant of the samples
 mkdir -p "$T/tls" "$T/spool" "$T/eset" "$T/esetlog"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/tls/server.key" -out "$T/tls/server.crt" -subj "/CN=receiver-test" -days 1 >/dev/null 2>&1
 cp "$T/tls/server.crt" "$T/tls/ca.pem"
-# the appliance's configuration with its paths in $T: root writes the files, no local log sockets, the helper of the
-# client tasks replaced by tee (its input is kept), another port
+# the appliance's configuration with its paths in $T: root writes the files, the system's log socket off and the
+# appliance's own socket (esetlog-tasks, esetlog replay) in $T, the helper of the client tasks replaced by tee (its
+# input is kept), another port
 sed -e "s|/etc/esetlog/tls/|$T/tls/|g" -e "s|/var/log/eset/|$T/eset/|g" -e "s|/var/log/esetlog/|$T/esetlog/|g" -e "s|/var/spool/rsyslog|$T/spool|" \
     -e 's|fileGroup="esetlog"|fileGroup="root"|g; s|dirGroup="esetlog"|dirGroup="root"|g; s|fileOwner="esetlog"|fileOwner="root"|g; s|dirOwner="esetlog"|dirOwner="root"|g' \
-    -e "s|/etc/esetlog/rsyslog-tenant.conf|$T/tenant.conf|" -e '/imuxsock\|imklog/d' \
+    -e "s|/etc/esetlog/rsyslog-tenant.conf|$T/tenant.conf|" -e '/imklog/d' \
+    -e 's|module(load="imuxsock")|module(load="imuxsock" SysSock.Use="off")|' -e "s|/run/esetlog-inject/inject.sock|$T/inject.sock|" \
     -e "s|binary=\"/usr/local/sbin/esetlog-tasks\"|binary=\"/usr/bin/tee -a $T/tasks-in.txt\"|" -e "s|port=\"6514\"|port=\"$PORT\"|" \
     "$SRC/rootfs/etc/rsyslog.conf" > "$T/rsyslog.conf"
-grep -q "tee -a" "$T/rsyslog.conf" && grep -q "port=\"$PORT\"" "$T/rsyslog.conf" || { echo "the configuration could not be prepared"; exit 2; }
+grep -q "tee -a" "$T/rsyslog.conf" && grep -q "port=\"$PORT\"" "$T/rsyslog.conf" && grep -q "$T/inject.sock" "$T/rsyslog.conf" ||
+  { echo "the configuration could not be prepared"; exit 2; }
 
 start(){ # start the receiver; true once it listens
   rsyslogd -f "$T/rsyslog.conf" -i "$T/rsyslogd.pid" > "$T/rsyslogd.out" 2>&1 || { cat "$T/rsyslogd.out"; return 1; }
@@ -91,6 +94,9 @@ grep -q '^create"' "$T/tasks-in.txt" 2>/dev/null && grep -q '^assign"' "$T/tasks
 cases=$((cases + 1)); [ "$(wc -l < "$T/esetlog/heartbeat.log" 2>/dev/null)" = 1 ] && pass "heartbeat.log: one line" || bad "heartbeat.log: $(wc -l < "$T/esetlog/heartbeat.log" 2>/dev/null) lines"
 cases=$((cases + 1)); st=$(grep -o 'status=[a-z]*' "$T/esetlog/eset-audit.log" | sort | uniq -c | tr -s ' ' | tr '\n' ',')
 case "$st" in *"8 status=ok,"*"1 status=truncated,"*"4 status=unparsed,"*) pass "audit log: $st" ;; *) bad "audit log statuses: $st" ;; esac
+cases=$((cases + 1)); ty=$(grep -o ' type=[^ ]*' "$T/esetlog/eset-audit.log" | sort | uniq -c | tr -s ' ' | tr '\n' ',')
+[ "$ty" = " 2 type=, 3 type=Audit_Event, 2 type=ESET_Threat_Event, 1 type=FirewallAggregated_Event, 3 type=Test, 2 type=Threat_Event," ] &&
+  pass "audit log types: the event type, of CEF and LEEF the category" || bad "audit log types: $ty"
 cases=$((cases + 1)); [ "$(grep -c . "$T/esetlog/eset-nonjson.log" 2>/dev/null)" = 5 ] && pass "eset-nonjson.log: the cut event, CEF, LEEF and the two messages sent on as received" || bad "eset-nonjson.log: $(grep -c . "$T/esetlog/eset-nonjson.log" 2>/dev/null) lines"
 
 echo "== the hourly event files (UTC): every event in the file of the hour it was received"
@@ -114,6 +120,39 @@ settle 3
 cases=$((cases + 1)); [ "$(events | wc -l)" = 3 ] && pass "the pinned tenant, a heartbeat and the console's test message pass" || bad "the event files hold $(events | wc -l) lines, expected 3"
 cases=$((cases + 1)); events | grep -q '0000000000ff' && bad "the other tenant's event was written" || pass "the other tenant's event is not written"
 cases=$((cases + 1)); grep -q 'REJECTED (tenant not pinned here)' "$T/esetlog/eset-rejected.log" 2>/dev/null && pass "eset-rejected.log names the rejected message" || bad "nothing in eset-rejected.log"
+stop
+
+echo "== a replayed event (esetlog replay): through the local socket, the same collector_id, the replay mark"
+rm -f "$T"/eset/* "$T"/esetlog/*
+start || { echo "the receiver did not start for the replay"; exit 1; }
+send "$(frame "$H5$BOM$threat")"; settle 1
+orig=$(events | tail -n 1); id=$(printf '%s' "$orig" | jq -r .collector_id); na=$(wc -l < "$T/esetlog/eset-audit.log")
+# what esetlog-replay sends: the line as it was written, without its collector_id
+back=$(printf '%s' "$orig" | sed -E 's/,"collector_id":"-?[0-9]+"}$/}/')     # hash64 is signed
+logger -u "$T/inject.sock" -d --socket-errors=on --size 65000 -t esetlog-replay --id=4242 -- "$back"
+# an object of the appliance's own (esetlog-tasks) through the same socket: no mark
+logger -u "$T/inject.sock" -d --socket-errors=on --size 65000 -t esetlog-tasks -- '{"collector_event":"task_run","task_name":"replay-test"}'
+settle 3
+rep=$(events | grep -F '"collector_replay"' | tail -n 1)
+check "the replayed event keeps its collector_id" "$rep" ".collector_id == \"$id\""
+check "  carries the replay's number" "$rep" '.collector_replay == "4242"'
+cases=$((cases + 1))
+[ "$(printf '%s' "$rep" | jq -cS 'del(.collector_replay)')" = "$(printf '%s' "$orig" | jq -cS .)" ] && pass "  and is otherwise the event as received" || bad "the replayed event differs: $(printf '%s' "$rep" | cut -c1-200)"
+check "an object of the appliance's own gets no replay mark" "$(events | grep -F 'replay-test' | tail -n 1)" 'has("collector_replay") | not'
+cases=$((cases + 1)); [ "$(wc -l < "$T/esetlog/eset-audit.log")" = "$((na + 1))" ] && pass "the replay adds no line to the audit log of received messages" || bad "the audit log has $(wc -l < "$T/esetlog/eset-audit.log") lines, expected $((na + 1))"
+cases=$((cases + 1)); own=$(tail -n 1 "$T/esetlog/eset-audit.log")
+case "$own" in *" peer=127.0.0.1 "*) pass "the appliance's own object has the peer 127.0.0.1 in the audit log (not counted as sent by ESET)" ;;
+  *) bad "its audit line: ${own:0:120}" ;; esac
+stop
+
+echo "== ESET Cloud Office Security: its LogType is the type the audit log names"
+# without the tenant filter, which esetlog-render writes for the addresses of ESET PROTECT only
+rm -f "$T"/eset/* "$T"/esetlog/* "$T/tenant.conf"
+start || { echo "the receiver did not start for ESET Cloud Office Security"; exit 1; }
+send "$(frame "<14>1 $TS eu1.ecos.eset.com ECOS - - - $(tr -d '\r\n' < "$S/ecos-test.json")")"; settle 1
+check "a message of ESET Cloud Office Security as received, with collector_id" "$(line 1)" '.LogType == "scanResultLog" and (.collector_id | length) > 0'
+cases=$((cases + 1)); grep -q ' status=ok bytes=[0-9]* type=scanResultLog ' "$T/esetlog/eset-audit.log" 2>/dev/null &&
+  pass "audit log: type=scanResultLog" || bad "its audit line: $(cut -c1-160 "$T/esetlog/eset-audit.log" 2>/dev/null)"
 stop
 
 echo

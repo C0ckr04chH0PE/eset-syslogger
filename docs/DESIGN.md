@@ -52,8 +52,8 @@ appliance to the behaviour of one agent version, and the versions differ:
 
 The feed leaves all of this to the appliance. A feed file is created empty and written only once the agent's reader
 holds it open, so it is read from its start, and no feed file name is ever used again, so no read position an agent
-kept for an earlier file applies to it. A dose has at most 250 lines, a quarter of what the reader takes from one
-file in one go (1000): no agent meets a full batch of the feed, even a slow one that finds several doses at once.
+kept for an earlier file applies to it. A dose has at most 500 lines, a quarter of what the reader takes from one
+file in one go (2000): no agent meets a full batch of the feed, even a slow one that finds several doses at once.
 The next dose follows only once the reader has read the last one. The appliance decides what the agent reads and
 when; of the agent it needs only what every version does with a log file it is told to read.
 

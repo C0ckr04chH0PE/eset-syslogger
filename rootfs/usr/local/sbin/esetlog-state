@@ -14,6 +14,7 @@ set -u
 . /usr/local/lib/esetlog/guard.sh
 . /usr/local/lib/esetlog/nodes.sh
 . /usr/local/lib/esetlog/ha.sh
+. /usr/local/lib/esetlog/seen.sh
 LOG=/var/log/esetlog/state.log; META=/var/log/esetlog; LOGD=/var/log/eset; WARN=/run/esetlog/selfcheck
 num(){ case "${1:-}" in ''|*[!0-9]*) echo "${2:--1}" ;; *) echo "$1" ;; esac; }   # num <value> [default -1]: the value when it is a number
 as_receiver(){ setpriv --reuid=esetlog --regid=esetlog --clear-groups -- "$@"; }  # the event store is the receiver's: read with its rights
@@ -32,6 +33,9 @@ u=$(unfed); c=$(unconfirmed)
 # the oldest event that waits for the manager's confirmation: the hour its file was written in (-1: nothing waits)
 ou=$(oldest_unconfirmed); ouh=""; oua=-1
 if [ -n "$ou" ]; then ouh=$(event_file_hour "$ou"); t=$(date -u -d "$ouh" +%s 2>/dev/null) && oua=$(( now - t )); fi
+# how fast events are written, fed and confirmed (the guard's samples), and what follows for what waits (rates.sh)
+held01=0; [ "$held" != yes ] || held01=1
+rates_report "$held01" "$(num "${EVENTS_MAX_MB:-4096}" 4096)" "$(num "${DISK_HIGHWATER:-80}" 80)"
 
 # the receiver: its port, the last heartbeat of ESET, and what it wrote in the last full hour: the ESET events, and
 # apart from them the heartbeats and, among the events, the shortened ones and the messages in another format (the
@@ -58,7 +62,12 @@ if event_files | grep -qF " $prev"; then
       "$(num "$unp" 0)" > "$hc.new" 2>/dev/null && mv -f "$hc.new" "$hc" 2>/dev/null
   fi
 fi
-
+# by sender and by event type (seen.sh): the last heartbeat and event of each ESET service, the senders and types of
+# the last full hour, the last event of each type, the types that came every day (watched by the self-check)
+seen_report
+age(){ # age <epoch, -1: none>: the seconds since (-1: none)
+  if [ "$(num "$1")" -ge 0 ]; then _a=$(( now - $1 )); [ "$_a" -ge 0 ] || _a=0; echo "$_a"; else echo -1; fi
+}
 # the event store
 files=$(find "$LOGD" -maxdepth 1 -type f -name 'eset-*.json*' -printf '%f\n' 2>/dev/null | sort)
 oldest=$(printf '%s\n' "$files" | head -n 1 | sed 's/^eset-//; s/\.json.*$//')
@@ -95,9 +104,16 @@ json=$(jq -cn \
   --argjson unconfirmed_bytes "$(num "${c%% *}" 0)" --argjson unconfirmed_files "$(num "${c##* }" 0)" \
   --arg confirmed_time "$(delivered_time)" --argjson confirmed_age_s "$(num "$(delivered_age)")" \
   --arg receiver_listens "$listen" --arg heartbeat_time "$hb" --argjson heartbeat_age_s "$(num "$hba")" \
+  --argjson protect_heartbeat_age_s "$(age "$SN_protect_beat")" --argjson ecos_heartbeat_age_s "$(age "$SN_ecos_beat")" \
+  --argjson protect_event_age_s "$(age "$SN_protect_event")" --argjson ecos_event_age_s "$(age "$SN_ecos_event")" \
   --argjson events_last_hour "$(num "$hour" 0)" --argjson heartbeats_last_hour "$(num "$hbs" 0)" \
   --argjson truncated_last_hour "$(num "$trunc" 0)" --argjson unparsed_last_hour "$(num "$unp" 0)" \
+  --arg senders_last_hour "$SN_senders_hour" --arg types_last_hour "$SN_types_hour" \
+  --arg types_last_event "$SN_types_last" --arg types_daily "$SN_types_daily" \
   --arg oldest_unconfirmed "$ouh" --argjson oldest_unconfirmed_age_s "$(num "$oua")" \
+  --argjson written_bytes_per_s "$(num "$RP_written")" --argjson fed_bytes_per_s "$(num "$RP_fed")" \
+  --argjson confirmed_bytes_per_s "$(num "$RP_confirmed")" --argjson feed_speed_bytes_per_s "$(num "$RP_speed")" \
+  --argjson catch_up_s "$(num "$RP_catch")" --argjson store_limit_s "$(num "$RP_limit")" --arg catches_up "$RP_word" \
   --argjson store_mb "$(num "$(event_store_mb)" 0)" --argjson store_cap_mb "$(num "${EVENTS_MAX_MB:-4096}" 4096)" \
   --argjson store_files "$(num "$nfiles" 0)" --arg store_oldest "$oldest" --argjson disk_pct "$(num "$disk")" \
   --arg ha_mode "$mode" --arg ha_role "$role" --arg ha_role_since "$rsince" --arg ha_hold "$hold" \
@@ -110,10 +126,17 @@ json=$(jq -cn \
      held_since: $held_since, unfed_bytes: $unfed_bytes, unfed_files: $unfed_files,
      unconfirmed_bytes: $unconfirmed_bytes, unconfirmed_files: $unconfirmed_files, confirmed_time: $confirmed_time,
      confirmed_age_s: $confirmed_age_s, receiver_listens: $receiver_listens, heartbeat_time: $heartbeat_time,
-     heartbeat_age_s: $heartbeat_age_s, events_last_hour: $events_last_hour,
+     heartbeat_age_s: $heartbeat_age_s, protect_heartbeat_age_s: $protect_heartbeat_age_s,
+     ecos_heartbeat_age_s: $ecos_heartbeat_age_s, protect_event_age_s: $protect_event_age_s,
+     ecos_event_age_s: $ecos_event_age_s, events_last_hour: $events_last_hour,
      heartbeats_last_hour: $heartbeats_last_hour, truncated_last_hour: $truncated_last_hour,
-     unparsed_last_hour: $unparsed_last_hour, oldest_unconfirmed: $oldest_unconfirmed,
-     oldest_unconfirmed_age_s: $oldest_unconfirmed_age_s, store_mb: $store_mb,
+     unparsed_last_hour: $unparsed_last_hour, senders_last_hour: $senders_last_hour,
+     types_last_hour: $types_last_hour, types_last_event: $types_last_event, types_daily: $types_daily,
+     oldest_unconfirmed: $oldest_unconfirmed,
+     oldest_unconfirmed_age_s: $oldest_unconfirmed_age_s, written_bytes_per_s: $written_bytes_per_s,
+     fed_bytes_per_s: $fed_bytes_per_s, confirmed_bytes_per_s: $confirmed_bytes_per_s,
+     feed_speed_bytes_per_s: $feed_speed_bytes_per_s, catch_up_s: $catch_up_s, store_limit_s: $store_limit_s,
+     catches_up: $catches_up, store_mb: $store_mb,
      store_cap_mb: $store_cap_mb, store_files: $store_files, store_oldest: $store_oldest, disk_pct: $disk_pct,
      ha_mode: $ha_mode, ha_role: $ha_role, ha_role_since: $ha_role_since, ha_hold: $ha_hold, ha_paired: $ha_paired,
      ha_peer_role: $ha_peer_role, ha_peer_age_s: $ha_peer_age_s, ha_settings: $ha_settings,

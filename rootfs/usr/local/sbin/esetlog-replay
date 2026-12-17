@@ -1,0 +1,77 @@
+#!/bin/bash
+# esetlog-replay - events of a span of hours sent into the receiver once more (esetlog replay; docs/OPERATIONS.md,
+# "Replaying events"). Run as root: esetlog replay starts "send" in the transient unit esetlog-replay.
+#   esetlog-replay count <from> <to> <type> <tenant> <id>                 how many events it would send, by type
+#   esetlog-replay send <run> <rate> <from> <to> <type> <tenant> <id>     sends them, <rate> a second at most
+# <from>, <to>: hours as YYYYMMDDHH (UTC): the hourly event files of that span, packed or not. <type>: an event_type,
+# or task_run for the appliance's objects of client task runs; <tenant>: a tenant_uuid; <id>: a collector_id; "-": any.
+# Sent are the ESET events and the task_run objects, each as it was written but without its collector_id, so that
+# the receiver gives it the same one again, through the receiver's local socket as program esetlog-replay with the
+# run as process id (rsyslog.conf adds "collector_replay":"<run>"). Not sent: heartbeats, messages in another format,
+# events ESET cut short and earlier replays. The delivery guard then feeds them like any new event: the rate keeps
+# room for the events that come in meanwhile (it feeds about 420 a second).
+# Progress in /run/esetlog/replay: "<run> <sent> <total> <started> <rate>"; the start and the end in the system log.
+set -u
+EV=/var/log/eset
+SOCK=${ESETLOG_INJECT_SOCKET:-/run/esetlog-inject/inject.sock}
+STATE=/run/esetlog/replay
+
+files(){ # files <from> <to>: "<path> <size>" of the hourly event files of the span (eset-YYYYMMDD-HH.json, packed or
+  # not), oldest first; a file of the current hour is read only up to the size it has now
+  find "$EV" -maxdepth 1 -type f -regextype posix-extended -regex '.*/eset-[0-9]{8}-[0-9]{2}\.json(\.gz)?' -printf '%f %s\n' 2>/dev/null |
+    sort | while read -r f s; do
+      h=${f#eset-}; h=${h%%.*}; h=${h/-/}
+      if [ "$h" -ge "$1" ] && [ "$h" -le "$2" ]; then echo "$EV/$f $s"; fi
+    done
+}
+lines(){ # lines: every line of the files listed on stdin ("<path> <size>"), in order, each up to that size
+  while read -r f s; do
+    [ -n "$f" ] || continue
+    case "$f" in *.gz) gzip -dc -- "$f" 2>/dev/null ;; *) head -c "$s" -- "$f" 2>/dev/null ;; esac
+  done
+}
+pick(){ # pick <type> <tenant> <id> <mode>: the lines to send from stdin, without their collector_id (mode send), or
+  # the type of each (mode count). perl is Essential in Debian.
+  perl -ne '
+    BEGIN { ($type, $ten, $id, $mode) = @ARGV; @ARGV = () }
+    chomp;
+    next unless /,"collector_id":"(-?[0-9]+)"\}$/; $cid = $1;
+    next if index($_, "{\"collector_event\":\"heartbeat\"") == 0 or index($_, "{\"collector_event\":\"unparsed\"") == 0;
+    next if index($_, "\"collector_truncated\":\"yes\"") >= 0 or index($_, "\"collector_replay\":") >= 0;
+    $t = /"event_type" *: *"([^"]*)"/ ? $1 : (/^\{"collector_event":"([^"]*)"/ ? $1 : "");
+    next if $type ne "-" and $t ne $type;
+    next if $ten ne "-" and !/"tenant_uuid" *: *"\Q$ten\E"/;
+    next if $id ne "-" and $cid ne $id;
+    if ($mode eq "count") { print(($t eq "" ? "(no type)" : $t), "\n"); next }
+    s/,"collector_id":"-?[0-9]+"\}$/}/;
+    print "$_\n";' "$1" "$2" "$3" "$4"
+}
+
+case "${1:-}" in
+  count)
+    [ $# = 6 ] || { echo "usage: esetlog-replay count <from> <to> <type> <tenant> <id>" >&2; exit 2; }
+    files "$2" "$3" | lines | pick "$4" "$5" "$6" count | sort | uniq -c | sort -rn
+    ;;
+  send)
+    [ $# = 8 ] || { echo "usage: esetlog-replay send <run> <rate> <from> <to> <type> <tenant> <id>" >&2; exit 2; }
+    run=$2; rate=$3
+    list=$(files "$4" "$5")
+    total=$(printf '%s\n' "$list" | lines | pick "$6" "$7" "$8" count | wc -l)
+    started=$(date +%s)
+    mkdir -p "$(dirname "$STATE")"; echo "$run 0 $total $started $rate" > "$STATE"
+    # paced: <rate> lines a second; the progress every second
+    printf '%s\n' "$list" | lines | pick "$6" "$7" "$8" send | perl -e '
+      ($rate, $state, $run, $total, $started) = @ARGV; $| = 1; $sent = 0; $last = time;
+      sub note { open(my $s, ">", "$state.new") or return; print $s "$run $sent $total $started $rate\n"; close $s; rename("$state.new", $state) }
+      while (my $l = <STDIN>) {
+        print $l or last; $sent++;
+        select(undef, undef, undef, 1 / $rate);
+        if (time != $last) { $last = time; note() }
+      }
+      note();' "$rate" "$STATE" "$run" "$total" "$started" |
+      logger -u "$SOCK" -d --socket-errors=on --size 65000 -t esetlog-replay --id="$run"
+    read -r _ sent _ < "$STATE" 2>/dev/null
+    logger -t esetlog "replay $run: ended, ${sent:-0} of $total events sent into the receiver"
+    ;;
+  *) echo "usage: esetlog-replay count|send ..." >&2; exit 2 ;;
+esac

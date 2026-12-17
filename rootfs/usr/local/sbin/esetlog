@@ -34,6 +34,8 @@ VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
 [ -f "$LIB/ha.sh" ] && . "$LIB/ha.sh"
 # shellcheck source=/dev/null
 [ -f "$LIB/edr.sh" ] && . "$LIB/edr.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/seen.sh" ] && . "$LIB/seen.sh"
 # the tool's parts (cli/): its helpers and, per subject, its commands (cmd_<command>)
 # shellcheck source=/dev/null
 . "$LIB/cli/common.sh"
@@ -83,6 +85,7 @@ case "${1:-help}" in
   upgrade) cmd_upgrade "$@" ;;
   selfcheck-now) cmd_selfcheck_now "$@" ;;
   trace-event) cmd_trace_event "$@" ;;
+  replay) cmd_replay "$@" ;;
   support-bundle) cmd_support_bundle "$@" ;;
   wazuh-log) cmd_wazuh_log "$@" ;;
   wazuh-restart) cmd_wazuh_restart "$@" ;;

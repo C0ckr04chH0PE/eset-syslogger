@@ -119,7 +119,8 @@ but ESET's events flow again with its next event: in a tenant with many devices 
 minutes (2 to 22 minutes in the tests). ESET kept the events of that time and delivered them after it had connected
 again (test detections created during the switchover all arrived; one of them twice). The same happens on one
 appliance whenever its receiver restarts. The self-check counts the time without a heartbeat from the moment a node
-became active and warns after 30 minutes (`HEARTBEAT_MAX_MIN`).
+became active and warns after 30 minutes (`HEARTBEAT_MAX_MIN`); the silence of a service or an event type that came
+every day likewise ([OPERATIONS.md](OPERATIONS.md), "What ESET sends": each node keeps its own summary).
 
 ## The channel and what the nodes keep in step
 

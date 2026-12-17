@@ -32,6 +32,9 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   wazuh-restart                        queue a restart of the Wazuh agent (its stop waits up to 45 s for the
                                        manager's confirmation of what was fed)
   retention-now                        run the event file retention right now
+  replay --from <time> --to <time>     send the events of those hours (UTC) to the manager once more, marked as
+    [--type T] [--tenant U] [--id I]   replayed and not mailed; at most --rate a second (100); --dry-run counts
+    [--rate N] [--dry-run]             them only. replay status, replay stop
   update-now                           run the OS update window right now
   upgrade <file> | status | rollback   install a signed upgrade package of the appliance (a pair: node by node),
                                        show the versions, or go back to the version before the last upgrade
@@ -131,6 +134,9 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   wazuh-restart                        queue a restart of the Wazuh agent (its stop waits up to 45 s for the
                                        manager's confirmation of what was fed)
   retention-now                        run the event file retention right now
+  replay --from <time> --to <time>     send the events of those hours (UTC) to the manager once more, marked as
+    [--type T] [--tenant U] [--id I]   replayed and not mailed; at most --rate a second (100); --dry-run counts
+    [--rate N] [--dry-run]             them only. replay status, replay stop
   update-now                           run the OS update window right now
   upgrade <file> | status | rollback   install a signed upgrade package of the appliance (a pair: node by node),
                                        show the versions, or go back to the version before the last upgrade
@@ -269,6 +275,8 @@ delivery guard: on; it goes by the agent's state file, the reader's statistics a
 feed file: none yet (<n> bytes, <n> events fed into it; not opened by the agent yet)
 not fed yet: nothing
 confirmed by the manager: nothing yet (the first confirmation follows within a minute of the agent's connection)
+rates: not measured yet (the delivery guard takes a sample every minute)
+backlog: none
 [<n>m-- ESET on this appliance (esetlog edr-status)[<n>m
 ESET Management Agent: none
 ESET Server Security for Linux: none
@@ -288,6 +296,10 @@ TEST SOURCES STILL ALLOWED: <n>.<n>.<n>.<n> (esetlog set-test-sources "")
 ESET PROTECT tenant pinned: <n>-<n>-<n>-<n>-<n>
 [<n>m-- last HEARTBEAT from ESET[<n>m
 none yet
+[<n>m-- by sender and event type (the receiver's audit log and heartbeat log)[<n>m
+ESET PROTECT: last heartbeat none, last event none, events in the last full hour: <n>
+ESET Cloud Office Security: last heartbeat none, last event none, events in the last full hour: <n>
+event types: none in the last <n> days
 [<n>m-- last events (audit)[<n>m
 none yet
 [<n>m-- client task types (esetlog task-types)[<n>m
@@ -1055,6 +1067,9 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   wazuh-restart                        queue a restart of the Wazuh agent (its stop waits up to 45 s for the
                                        manager's confirmation of what was fed)
   retention-now                        run the event file retention right now
+  replay --from <time> --to <time>     send the events of those hours (UTC) to the manager once more, marked as
+    [--type T] [--tenant U] [--id I]   replayed and not mailed; at most --rate a second (100); --dry-run counts
+    [--rate N] [--dry-run]             them only. replay status, replay stop
   update-now                           run the OS update window right now
   upgrade <file> | status | rollback   install a signed upgrade package of the appliance (a pair: node by node),
                                        show the versions, or go back to the version before the last upgrade
@@ -1165,7 +1180,7 @@ systemctl reset-failed rsyslog
 systemctl restart rsyslog
 ### 68: esetlog [status] [--json]
 exit 0
-{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"oldest_unconfirmed":"","oldest_unconfirmed_age_s":-<n>,"store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"protect_heartbeat_age_s":-<n>,"ecos_heartbeat_age_s":-<n>,"protect_event_age_s":-<n>,"ecos_event_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"senders_last_hour":"","types_last_hour":"","types_last_event":"","types_daily":"","oldest_unconfirmed":"","oldest_unconfirmed_age_s":-<n>,"written_bytes_per_s":-<n>,"fed_bytes_per_s":-<n>,"confirmed_bytes_per_s":-<n>,"feed_speed_bytes_per_s":-<n>,"catch_up_s":<n>,"store_limit_s":-<n>,"catches_up":"yes","store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
 -- configuration:
 -- agent configuration:
 -- network files:
@@ -1201,7 +1216,7 @@ usage: esetlog set-state-report on|off   (now: on; every 15 minutes the state of
 -- calls:
 ### 72: esetlog [status] [--json]
 exit 0
-{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"oldest_unconfirmed":"<TIME>","oldest_unconfirmed_age_s":<n>,"store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"<n>-<n>","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"protect_heartbeat_age_s":-<n>,"ecos_heartbeat_age_s":-<n>,"protect_event_age_s":-<n>,"ecos_event_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"senders_last_hour":"","types_last_hour":"","types_last_event":"","types_daily":"","oldest_unconfirmed":"<TIME>","oldest_unconfirmed_age_s":<n>,"written_bytes_per_s":-<n>,"fed_bytes_per_s":-<n>,"confirmed_bytes_per_s":-<n>,"feed_speed_bytes_per_s":-<n>,"catch_up_s":<n>,"store_limit_s":-<n>,"catches_up":"yes","store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"<n>-<n>","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
 -- configuration:
 -- agent configuration:
 -- network files:
@@ -1211,7 +1226,35 @@ wazuh-control info -v
 -- looked at:
 {"events_last_hour":3,"heartbeats_last_hour":2,"truncated_last_hour":1,"unparsed_last_hour":1,"oldest_is_that_hour":true,"age_known":true}
 counted once: 3 2 1 1
-### 73: esetlog [trace-event] [trace-mark]
+### 73: esetlog [status] [--json]
+exit 0
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"protect_heartbeat_age_s":-<n>,"ecos_heartbeat_age_s":-<n>,"protect_event_age_s":-<n>,"ecos_event_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"senders_last_hour":"","types_last_hour":"","types_last_event":"","types_daily":"","oldest_unconfirmed":"<TIME>","oldest_unconfirmed_age_s":<n>,"written_bytes_per_s":<n>,"fed_bytes_per_s":<n>,"confirmed_bytes_per_s":<n>,"feed_speed_bytes_per_s":<n>,"catch_up_s":<n>,"store_limit_s":-<n>,"catches_up":"yes","store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"<n>-<n>","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active wazuh-agent
+wazuh-control info -v
+-- looked at:
+rates over the last 5 minutes: written 1 KB/s, fed 2 KB/s, confirmed 2 KB/s; the feed carries 293 KB/s (measured <TIME> UTC)
+backlog: 6.0 MB not fed yet, fed in about a minute
+{"written_bytes_per_s":1000,"fed_bytes_per_s":2000,"confirmed_bytes_per_s":2000,"feed_speed_bytes_per_s":300000,"catches_up":"yes","catch_up_s":22,"store_limit_s":-1}
+### 74: esetlog [status] [--json]
+exit 0
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"held","held_reason":"outage","held_since":"<TIME>","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"protect_heartbeat_age_s":-<n>,"ecos_heartbeat_age_s":-<n>,"protect_event_age_s":-<n>,"ecos_event_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"senders_last_hour":"","types_last_hour":"","types_last_event":"","types_daily":"","oldest_unconfirmed":"<TIME>","oldest_unconfirmed_age_s":<n>,"written_bytes_per_s":<n>,"fed_bytes_per_s":<n>,"confirmed_bytes_per_s":<n>,"feed_speed_bytes_per_s":<n>,"catch_up_s":<n>,"store_limit_s":<n>,"catches_up":"held","store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"<n>-<n>","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
+-- configuration:
+> EVENTS_MAX_MB=10
+> DISK_HIGHWATER=100
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active wazuh-agent
+wazuh-control info -v
+-- looked at:
+rates over the last 5 minutes: written 1 KB/s, fed 2 KB/s, confirmed 2 KB/s; the feed carries 293 KB/s (measured <TIME> UTC)
+backlog: 6.0 MB waits while feeding is held back, fed in about a minute once the manager answers; at this rate the event store reaches its limit in about 70 minutes (the oldest files go then)
+{"written_bytes_per_s":1000,"fed_bytes_per_s":2000,"confirmed_bytes_per_s":2000,"feed_speed_bytes_per_s":300000,"catches_up":"held","catch_up_s":22,"store_limit_s":4194}
+### 75: esetlog [trace-event] [trace-mark]
 exit 0
 [1meset-20261210-09.json.gz  (packed)  collector_id 0000: confirmed by the manager (a packed file)[0m
     {"event_type":"Threat_Event","hostname":"pc-0","object_uri":"trace-mark.exe","collector_id":"0000"}
@@ -1228,7 +1271,7 @@ the alert of an event that reached the manager is found in the Wazuh dashboard b
 -- network files:
 -- calls:
 -- looked at:
-### 74: esetlog [trace-event] [pc-2]
+### 76: esetlog [trace-event] [pc-2]
 exit 0
 [1meset-20261211-10.json  byte 113  collector_id 2222: fed to the agent, not confirmed yet[0m
     {"event_type":"Threat_Event","hostname":"pc-2","object_uri":"file:///C:/x/trace-mark.exe","collector_id":"2222"}
@@ -1239,7 +1282,7 @@ the alert of an event that reached the manager is found in the Wazuh dashboard b
 -- network files:
 -- calls:
 -- looked at:
-### 75: esetlog [trace-event] [no such text anywhere]
+### 77: esetlog [trace-event] [no such text anywhere]
 exit 1
 no event in /var/log/eset holds this text (the receiver keeps 7 days)
 -- configuration:
@@ -1247,7 +1290,7 @@ no event in /var/log/eset holds this text (the receiver keeps 7 days)
 -- network files:
 -- calls:
 -- looked at:
-### 76: esetlog [trace-event] [trace-mark]
+### 78: esetlog [trace-event] [trace-mark]
 exit 0
 [1meset-20261210-09.json.gz  (packed)  collector_id 0000: fed to the agent, not confirmed (a file packed with the delivery guard off)[0m
     {"event_type":"Threat_Event","hostname":"pc-0","object_uri":"trace-mark.exe","collector_id":"0000"}
@@ -1264,14 +1307,231 @@ the alert of an event that reached the manager is found in the Wazuh dashboard b
 -- network files:
 -- calls:
 -- looked at:
-### 77: esetlog [trace-event]
+### 79: esetlog [trace-event]
 exit 1
 usage: esetlog trace-event "<text>"   (text the event holds, on one line: a file name, a hash, a user, the uuid of a detection)
 -- configuration:
 -- agent configuration:
 -- network files:
 -- calls:
-### 78: esetlog [support-bundle]
+### 80: esetlog [replay] [--dry-run] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:59]
+exit 0
+replay of the hours <TIME> to <TIME> UTC (type -, tenant -, id -), nothing sent: the events it would send, by type
+  2 Threat_Event
+  1 task_run
+  1 Audit_Event
+in all: 4, about 1 s at 100 a second
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 81: esetlog [replay] [--dry-run] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:00] [--tenant] [00000000-0000-4000-8000-000000000005]
+exit 0
+replay of the hours <TIME> to <TIME> UTC (type -, tenant 00000000-0000-4000-8000-000000000005, id -), nothing sent: the events it would send, by type
+  1 Threat_Event
+  1 Audit_Event
+in all: 2, about 1 s at 100 a second
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 82: esetlog [replay] [--dry-run] [--from] [2026-12-12 10:00] [--to] [2026-12-12 10:00] [--id] [-123]
+exit 0
+replay of the hours <TIME> to <TIME> UTC (type -, tenant -, id -123), nothing sent: the events it would send, by type
+  1 Threat_Event
+in all: 1, about 1 s at 100 a second
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 83: esetlog [replay] [--dry-run] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:00] [--type] [task_run]
+exit 0
+replay of the hours <TIME> to <TIME> UTC (type task_run, tenant -, id -), nothing sent: the events it would send, by type
+  1 task_run
+in all: 1, about 1 s at 100 a second
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 84: esetlog [replay] [--dry-run] [--from] [2026-12-11 00:00] [--to] [2026-12-11 23:00]
+exit 0
+replay of the hours <TIME> to <TIME> UTC (type -, tenant -, id -), nothing sent: the events it would send, by type
+in all: none
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 85: esetlog [replay] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:00]
+exit 1
+a replay runs already (esetlog replay status, esetlog replay stop)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active esetlog-replay
+-- looked at:
+### 86: esetlog [replay] [status]
+exit 0
+replay 1797000000: 40 of 100 events sent, at most 50 a second, started <TIME> UTC; running
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active esetlog-replay
+-- looked at:
+### 87: esetlog [replay] [status]
+exit 0
+no replay since the appliance started
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 88: esetlog [replay] [stop]
+exit 0
+replay 1797000000 stopped after 40 of 100 events
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active esetlog-replay
+systemctl stop esetlog-replay
+logger -t esetlog replay 1797000000: stopped by root after 40 of 100 events
+-- looked at:
+### 89: esetlog [replay]
+exit 1
+usage: esetlog replay --from <time> --to <time> [--type <event_type>] [--tenant <tenant uuid>] [--id <collector_id>] [--rate <1-200 a second>] [--dry-run] | status | stop   (times in UTC, as date takes them, e.g. "<TIME>": the hours of the event files from the one of --from to the one of --to)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 90: esetlog [replay] [--from] [yesterday]
+exit 1
+usage: esetlog replay --from <time> --to <time> [--type <event_type>] [--tenant <tenant uuid>] [--id <collector_id>] [--rate <1-200 a second>] [--dry-run] | status | stop   (times in UTC, as date takes them, e.g. "<TIME>": the hours of the event files from the one of --from to the one of --to)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 91: esetlog [replay] [--from] [not a time] [--to] [2026-12-12 10:00]
+exit 1
+the time "not a time" or "<TIME>" is not one date understands
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 92: esetlog [replay] [--from] [2026-12-12 10:00] [--to] [2026-12-12 09:00]
+exit 1
+--from lies after --to
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 93: esetlog [replay] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:00] [--rate] [500]
+exit 1
+--rate: 1 to 200 events a second
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 94: esetlog [replay] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:00] [--tenant] [not-a-uuid]
+exit 1
+--tenant: a tenant uuid
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 95: esetlog [replay] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:00] [--type] [Threat Event]
+exit 1
+--type: an event_type such as Threat_Event, or task_run
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 96: esetlog [replay] [--from] [2026-12-12 09:00] [--to] [2026-12-12 10:00] [--what]
+exit 1
+usage: esetlog replay --from <time> --to <time> [--type <event_type>] [--tenant <tenant uuid>] [--id <collector_id>] [--rate <1-200 a second>] [--dry-run] | status | stop   (times in UTC, as date takes them, e.g. "<TIME>": the hours of the event files from the one of --from to the one of --to)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 97: esetlog [status] [--json]
+exit 0
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"<TIME>","heartbeat_age_s":<n>,"protect_heartbeat_age_s":<n>,"ecos_heartbeat_age_s":-<n>,"protect_event_age_s":<n>,"ecos_event_age_s":<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"senders_last_hour":"protect:<n> ecos:<n> test:<n>","types_last_hour":"Audit_Event:<n> scanResultLog:<n>","types_last_event":"Audit_Event:<TIME> Threat_Event:<TIME> scanResultLog:<TIME>","types_daily":"","oldest_unconfirmed":"","oldest_unconfirmed_age_s":-<n>,"written_bytes_per_s":-<n>,"fed_bytes_per_s":-<n>,"confirmed_bytes_per_s":-<n>,"feed_speed_bytes_per_s":-<n>,"catch_up_s":<n>,"store_limit_s":-<n>,"catches_up":"yes","store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"cert edr-missing testsrc","restart_due":"no","upgrade_staged":""}}
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active wazuh-agent
+wazuh-control info -v
+-- looked at:
+[1m-- by sender and event type (the receiver's audit log and heartbeat log)[0m
+ESET PROTECT: last heartbeat <TIME> UTC, last event <TIME> UTC, events in the last full hour: 2
+ESET Cloud Office Security: last heartbeat none, last event <TIME> UTC, events in the last full hour: 1
+other senders in the last full hour: test:1 (test: the test sources; other: an address in none of the source lists)
+event types: events in the last full hour, the last event, daily: came on each of the last 7 days (the self-check warns when it falls silent)
+  Audit_Event                            2  <TIME> UTC
+  Threat_Event                           0  <TIME> UTC
+  scanResultLog                          1  <TIME> UTC
+{"protect_heartbeat":true,"ecos_heartbeat_age_s":-1,"protect_event":true,"ecos_event":true,"senders_last_hour":"protect:2 ecos:1 test:1","types_last_hour":"Audit_Event:2 scanResultLog:1","types_last_event":"Audit_Event:nnnn-nn-nnTnn:nn:nnZ Threat_Event:nnnn-nn-nnTnn:nn:nnZ scanResultLog:nnnn-nn-nnTnn:nn:nnZ","types_daily":""}
+### 98: esetlog [selfcheck-now]
+exit 0
+<TIME> esetlog-selfcheck WARNING: ESET Cloud Office Security has sent no event for more than 48 hours (last: <TIME>), although it sent every day before; check its syslog settings in the ESET console, the certificate and its source addresses
+<TIME> esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
+<TIME> esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+<TIME> esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+<TIME> esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active rsyslog
+systemctl is-active esetlog-watchdog
+systemctl is-active wazuh-agent
+logger -t esetlog-selfcheck WARNING: no ESET heartbeat from ESET Cloud Office Security for more than 30 minutes (last: <TIME>), while ESET PROTECT still sends; check its syslog settings, the certificate and its source addresses
+logger -t esetlog-selfcheck WARNING: ESET Cloud Office Security has sent no event for more than 48 hours (last: <TIME>), although it sent every day before; check its syslog settings in the ESET console, the certificate and its source addresses
+logger -t esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
+logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+logger -t esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- looked at:
+esetlog-selfcheck WARNING: no ESET heartbeat from ESET Cloud Office Security for more than 30 minutes (last: <TIME>), while ESET PROTECT still sends; check its syslog settings, the certificate and its source addresses
+esetlog-selfcheck WARNING: ESET Cloud Office Security has sent no event for more than 48 hours (last: <TIME>), although it sent every day before; check its syslog settings in the ESET console, the certificate and its source addresses
+esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
+warnings kept: heartbeat-ecos silence-ecos silence-protect-FirewallAggregated_Event 
+### 99: esetlog [selfcheck-now]
+exit 0
+<TIME> esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
+<TIME> esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+<TIME> esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+<TIME> esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- configuration:
+> ECOS_SOURCES=
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active rsyslog
+systemctl is-active esetlog-watchdog
+systemctl is-active wazuh-agent
+logger -t esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
+logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+logger -t esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- looked at:
+esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
+warnings kept: silence-protect-FirewallAggregated_Event 
+### 100: esetlog [support-bundle]
 exit 0
 [<n>msupport bundle: /var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz (<n>K, <n> files)[<n>m
   not in it: events, keys, passwords. It names addresses, host names and ESET tenants: read it before you pass it on

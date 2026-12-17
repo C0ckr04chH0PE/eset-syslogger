@@ -75,12 +75,25 @@ ESETLOG_FLOW_AFTER=4          # s of an open way after it (the reader hands what
 ESETLOG_DRAIN_SYS=25          # s: without the agent's state file a settled candidate counts as ready this much later,
                               #   when nothing waits in the connection (a full send buffer, 20000 messages at 1000 per
                               #   second, has left by then)
-ESETLOG_MAX_LINES=1000        # logcollector.max_lines (agentconf.sh): lines the reader takes from a file in one go
-ESETLOG_DOSE_LINES=250        # a dose has at most a quarter
+ESETLOG_MAX_LINES=${ESETLOG_MAX_LINES:-2000}   # logcollector.max_lines (agentconf.sh): lines the reader takes from a file
+                              #   in one go; the environment of the guard may set another, 100 to 100000, to measure other
+                              #   doses (tests/vm/run.sh, MAX_LINES); agentconf.sh writes the same value for the agent.
+                              #   2000 since 1.3.0 (1000 before): measured in docs/DEPLOYMENT.md, "Sizing"
+case "$ESETLOG_MAX_LINES" in ''|*[!0-9]*|0*) ESETLOG_MAX_LINES=2000 ;; esac
+if [ "$ESETLOG_MAX_LINES" -lt 100 ] || [ "$ESETLOG_MAX_LINES" -gt 100000 ]; then ESETLOG_MAX_LINES=2000; fi
+ESETLOG_DOSE_LINES=$(( ESETLOG_MAX_LINES / 4 ))   # a dose has at most a quarter (500)
 ESETLOG_DOSE_BYTES=1048576    # and at most this many bytes (a line is never longer than 64 KiB)
 ESETLOG_FEED_ROTATE=33554432  # bytes: a new feed file once the current one is this large and read to its end
 ESETLOG_REWIND_GAP=30         # s: at most one rewind within this time (what happens meanwhile waits for the next)
 ESETLOG_VIEW_BAD=30           # looks in a row (half a minute) a statistics file does not fit before it is left aside
+# how fast events are written, fed and confirmed (delivery/rates.sh)
+ESETLOG_RATES=/run/esetlog/rates                      # a sample per minute (the last 60): "<epoch> <s> <written> <fed>
+                                                      #   <confirmed> <not fed> <held 0|1> <busy 0|1>", bytes
+ESETLOG_RATES_LAST=/run/esetlog/rates-last            # the positions at the last sample: "t <epoch> <not fed> <held>",
+                                                      #   then "<w|f|c> <bytes> <inode> <event file>" per file
+ESETLOG_FEED_CAP=/var/lib/esetlog/feed-capacity       # "<bytes a second> <epoch>": the feed's speed in the last hour it
+                                                      #   had a backlog all along (the fastest such minute)
+ESETLOG_RATE_GAP=60           # s between two samples
 
 # The parts, in this order. Sourcing them only sets constants; their functions call each other when they run.
 ESETLOG_LIB=${ESETLOG_LIB:-/usr/local/lib/esetlog}
@@ -96,3 +109,5 @@ ESETLOG_LIB=${ESETLOG_LIB:-/usr/local/lib/esetlog}
 . "$ESETLOG_LIB/delivery/checkpoint.sh"
 # shellcheck source=/dev/null
 . "$ESETLOG_LIB/delivery/decide.sh"
+# shellcheck source=/dev/null
+. "$ESETLOG_LIB/delivery/rates.sh"

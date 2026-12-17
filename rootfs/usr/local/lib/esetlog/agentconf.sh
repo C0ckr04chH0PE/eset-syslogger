@@ -39,11 +39,11 @@ agent.remote_conf=0
 # file, messages dropped) every 2 s, for the delivery guard
 agent.state_interval=2
 logcollector.state_interval=2
-# one reader thread, at most ${ESETLOG_MAX_LINES:-1000} lines of a file in one go, a round every second: the delivery guard feeds the
+# one reader thread, at most ${ESETLOG_MAX_LINES:-2000} lines of a file in one go, a round every second: the delivery guard feeds the
 # ESET events in doses of a quarter of that (agents before Wazuh 4.12 drop the line after a full batch); an appliance
-# log is read at up to ${ESETLOG_MAX_LINES:-1000} lines a second; the queue holds 16384 lines
+# log is read at up to ${ESETLOG_MAX_LINES:-2000} lines a second; the queue holds 16384 lines
 logcollector.input_threads=1
-logcollector.max_lines=${ESETLOG_MAX_LINES:-1000}
+logcollector.max_lines=${ESETLOG_MAX_LINES:-2000}
 logcollector.loop_timeout=1
 logcollector.queue_size=16384
 # new files (a new feed file) looked for and read positions saved every 5 s

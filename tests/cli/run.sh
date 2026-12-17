@@ -237,6 +237,27 @@ POST='h=$(date -u -d "$(basename "$STATE_HOUR" .json | sed -E "s/^eset-([0-9]{4}
   echo "counted once: $(cut -d" " -f3- /run/esetlog/hour-counts)"; rm -f "$STATE_HOUR" /run/esetlog/hour-counts'
 run --digits status --json
 
+# --- the rates and what follows (delivery/rates.sh): five samples of the last minutes (1000 bytes a second written,
+# 2000 fed and confirmed), the feed's speed 300000 bytes a second, 6 MiB not fed yet; then the same with feeding held
+# back and an event store of 10 MB with no high-water mark, so that its limit does not depend on the test's disk
+RATES_EV=/var/log/eset/eset-20261211-08.json
+rates_fixture(){
+  local now; now=$(date +%s)
+  head -c 6291456 /dev/zero > "$RATES_EV"; chown esetlog:esetlog "$RATES_EV"; chmod 0640 "$RATES_EV"
+  echo "0 $(stat -c %i "$RATES_EV") $RATES_EV" > /run/esetlog/fed
+  : > /run/esetlog/rates
+  for i in 4 3 2 1 0; do echo "$(( now - i * 60 )) 60 60000 120000 120000 6291456 0 1" >> /run/esetlog/rates; done
+  echo "300000 $(( now - 120 ))" > /var/lib/esetlog/feed-capacity
+}
+rates_clean(){ rm -f "$RATES_EV" /run/esetlog/fed /run/esetlog/rates /var/lib/esetlog/feed-capacity /run/esetlog/feed-paused /run/esetlog/pause-reason; }
+RATES_KEYS='/usr/local/sbin/esetlog-state | jq -c ".collector_state | {written_bytes_per_s, fed_bytes_per_s, confirmed_bytes_per_s, feed_speed_bytes_per_s, catches_up, catch_up_s, store_limit_s}"'
+PREP=rates_fixture
+POST="/usr/local/sbin/esetlog status | grep -E '^(rates|backlog)'; $RATES_KEYS; rates_clean"
+run --digits status --json
+PREP='rates_fixture; printf "%s\n" "EVENTS_MAX_MB=10" "DISK_HIGHWATER=100" >> /etc/esetlog/config; date -u +%FT%TZ > /run/esetlog/feed-paused; echo outage > /run/esetlog/pause-reason'
+POST="/usr/local/sbin/esetlog status | grep -E '^(rates|backlog)'; $RATES_KEYS; rates_clean"
+run --digits status --json
+
 # --- where an event is: three events of one hour (the first confirmed, the second fed, the third only written) and one
 # in a packed file of the day before
 TRACE=/var/log/eset/eset-20261211-10.json
@@ -264,6 +285,103 @@ PREP='trace_fixture; echo eset-20261210-09.json.gz > /var/lib/esetlog/packed-fed
 POST='trace_clean; rm -f /var/lib/esetlog/packed-fed'
 run trace-event trace-mark
 run trace-event
+
+# --- replaying events: two hours of event files (the later one plain, the earlier one packed) with ESET events, a
+# heartbeat, an event cut short, a task_run object and an earlier replay; what a replay would send, by type and filter
+REPLAY_EV=/var/log/eset/eset-20261212-10.json
+replay_fixture(){
+  printf '%s\n' \
+    '{"event_type":"Threat_Event","hostname":"pc-1","tenant_uuid":"00000000-0000-4000-8000-000000000005","collector_id":"-123"}' \
+    '{"event_type":"Threat_Event","hostname":"pc-2","tenant_uuid":"00000000-0000-4000-8000-000000000006","collector_id":"456"}' \
+    '{"collector_event":"heartbeat","received":"2026-12-12T10:00:00Z","srcip":"198.51.100.1","tenant":"","message":"HEARTBEAT"}' \
+    '{"event_type":"Audit_Event","detail":"x","collector_truncated":"yes","collector_rest":"y","collector_id":"789"}' \
+    '{"collector_event":"task_run","task_name":"replay-task","collector_id":"321"}' \
+    '{"event_type":"Threat_Event","hostname":"pc-3","collector_id":"654","collector_replay":"1797000000"}' > "$REPLAY_EV"
+  printf '%s\n' '{"event_type":"Audit_Event","detail":"login","tenant_uuid":"00000000-0000-4000-8000-000000000005","collector_id":"111"}' |
+    gzip > /var/log/eset/eset-20261212-09.json.gz
+  chown esetlog:esetlog "$REPLAY_EV" /var/log/eset/eset-20261212-09.json.gz; chmod 0640 "$REPLAY_EV"
+}
+replay_clean(){ rm -f "$REPLAY_EV" /var/log/eset/eset-20261212-09.json.gz /run/esetlog/replay; }
+PREP=replay_fixture; POST=replay_clean
+run replay --dry-run --from "2026-12-12 09:00" --to "2026-12-12 10:59"
+PREP=replay_fixture; POST=replay_clean
+run replay --dry-run --from "2026-12-12 09:00" --to "2026-12-12 10:00" --tenant 00000000-0000-4000-8000-000000000005
+PREP=replay_fixture; POST=replay_clean
+run replay --dry-run --from "2026-12-12 10:00" --to "2026-12-12 10:00" --id -123
+PREP=replay_fixture; POST=replay_clean
+run replay --dry-run --from "2026-12-12 09:00" --to "2026-12-12 10:00" --type task_run
+PREP=replay_fixture; POST=replay_clean
+run replay --dry-run --from "2026-12-11 00:00" --to "2026-12-11 23:00"
+# a real start: the stand-in of systemctl says every unit is active, so a replay seems to run already
+PREP=replay_fixture; POST=replay_clean
+run replay --from "2026-12-12 09:00" --to "2026-12-12 10:00"
+PREP='echo "1797000000 40 100 1797000000 50" > /run/esetlog/replay'; POST='rm -f /run/esetlog/replay'
+run replay status
+run replay status
+PREP='echo "1797000000 40 100 1797000000 50" > /run/esetlog/replay'; POST='rm -f /run/esetlog/replay'
+run replay stop
+run replay
+run replay --from yesterday
+run replay --from "not a time" --to "2026-12-12 10:00"
+run replay --from "2026-12-12 10:00" --to "2026-12-12 09:00"
+run replay --from "2026-12-12 09:00" --to "2026-12-12 10:00" --rate 500
+run replay --from "2026-12-12 09:00" --to "2026-12-12 10:00" --tenant not-a-uuid
+run replay --from "2026-12-12 09:00" --to "2026-12-12 10:00" --type "Threat Event"
+run replay --from "2026-12-12 09:00" --to "2026-12-12 10:00" --what
+
+# --- what ESET sends, by sender and by event type (seen.sh): an audit log and a heartbeat log with messages of ESET
+# PROTECT (from both of its addresses) and of ESET Cloud Office Security in the last full hour, one of the day before
+# and one of a test source; what esetlog status and the state show. Not within the last ten seconds of an hour
+seen_fixture(){
+  local now lh
+  while [ "$(date -u +%M%S)" -ge 5950 ]; do sleep 1; done
+  now=$(date +%s); lh=$(( now / 3600 * 3600 - 3600 ))
+  at(){ date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000000+00:00; }
+  {
+    printf '%s peer=20.170.86.116 tenant=t-1 status=ok bytes=100 type=Threat_Event host=pc-1 sev=Warning\n' "$(at $(( lh - 86400 )))"
+    printf '%s peer=20.170.86.116 tenant=t-1 status=ok bytes=100 type=Audit_Event host=pc-1 sev=Information\n' "$(at $(( lh + 60 )))"
+    printf '%s peer=4.184.232.133 tenant=t-1 status=ok bytes=100 type=Audit_Event host=pc-2 sev=Information\n' "$(at $(( lh + 120 )))"
+    printf '%s peer=51.144.165.221 tenant=eu1.ecos.eset.com status=ok bytes=100 type=scanResultLog host= sev=\n' "$(at $(( lh + 180 )))"
+    printf '%s peer=198.51.100.50 tenant=t-1 status=ok bytes=100 type=Threat_Event host=pc-9 sev=Warning\n' "$(at $(( lh + 240 )))"
+  } > /var/log/esetlog/eset-audit.log
+  printf '%s peer=20.170.86.116 tenant=t-1 HEARTBEAT\n' "$(at $(( now - 30 )))" > /var/log/esetlog/heartbeat.log
+  chown esetlog:esetlog /var/log/esetlog/eset-audit.log /var/log/esetlog/heartbeat.log
+  chmod 0640 /var/log/esetlog/eset-audit.log /var/log/esetlog/heartbeat.log; rm -f /var/lib/esetlog/seen
+}
+seen_clean(){ rm -f /var/log/esetlog/eset-audit.log /var/log/esetlog/heartbeat.log /var/lib/esetlog/seen /var/lib/esetlog/heartbeat-seen; }
+PREP=seen_fixture
+POST='/usr/local/sbin/esetlog status | awk "/-- by sender/ { p = 1 } /-- last events/ { p = 0 } p"
+  /usr/local/sbin/esetlog-state | jq -c ".collector_state | {protect_heartbeat: (.protect_heartbeat_age_s >= 0), ecos_heartbeat_age_s,
+    protect_event: (.protect_event_age_s >= 0), ecos_event: (.ecos_event_age_s >= 0), senders_last_hour, types_last_hour,
+    types_last_event: (.types_last_event | gsub(\"[0-9]\"; \"n\")), types_daily}"; seen_clean'
+run --digits status --json
+# ... and the self-check: the summary as it was kept (nothing new in the logs): ESET Cloud Office Security's heartbeats
+# stopped three hours ago while ESET PROTECT's come; it sent every day and nothing for 50 hours (its types are not
+# named); an event type of ESET PROTECT that came every day, silent for 50 hours; the warning of a type no longer silent
+# goes. Then the same while ESET Cloud Office Security is not configured
+silence_fixture(){
+  local now h a b
+  now=$(date +%s); h=$(( now / 3600 ))
+  rm -rf /run/esetlog/selfcheck; mkdir -p /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log
+  touch /run/esetlog/selfcheck/silence-protect-Old_Event /var/lib/esetlog/heartbeat-seen
+  : > /var/log/esetlog/eset-audit.log; printf 'x peer=20.170.86.116 tenant=t-1 HEARTBEAT\n' > /var/log/esetlog/heartbeat.log
+  chown esetlog:esetlog /var/log/esetlog/eset-audit.log /var/log/esetlog/heartbeat.log
+  a=$(stat -c '%i %s' /var/log/esetlog/eset-audit.log); b=$(stat -c '%i %s' /var/log/esetlog/heartbeat.log)
+  printf '%s\n' "pos audit $a" "pos beat $b" \
+    "hb protect - $(( now - 60 )) 9 $h 20 -1 0" "hb ecos - $(( now - 3 * 3600 )) 9 $(( h - 3 )) 20 -1 0" \
+    "ev protect - $(( now - 600 )) 9 $h 50 -1 0" "ev protect Audit_Event $(( now - 600 )) 9 $h 50 -1 0" \
+    "ev protect FirewallAggregated_Event $(( now - 50 * 3600 )) 8 $(( h - 50 )) 4 -1 0" \
+    "ev ecos - $(( now - 50 * 3600 )) 9 $(( h - 50 )) 3 -1 0" "ev ecos scanResultLog $(( now - 50 * 3600 )) 9 $(( h - 50 )) 3 -1 0" \
+    > /var/lib/esetlog/seen
+}
+silence_look(){
+  grep -E 'heartbeat from|has sent no event|no [A-Za-z_]+ from' /var/log/esetlog/selfcheck.log | sed 's/^[^ ]* //'
+  echo "warnings kept: $(for f in /run/esetlog/selfcheck/heartbeat* /run/esetlog/selfcheck/silence*; do [ ! -e "$f" ] || printf '%s ' "${f##*/}"; done)"
+}
+PREP=silence_fixture; POST='silence_look; seen_clean; rm -rf /run/esetlog/selfcheck'
+run selfcheck-now
+PREP='silence_fixture; echo "ECOS_SOURCES=" >> /etc/esetlog/config'; POST='silence_look; seen_clean; rm -rf /run/esetlog/selfcheck'
+run selfcheck-now
 
 # --- the support bundle: a mark is planted in every secret and in every record of single events; none may be in the
 # bundle (its files are listed, and those holding a mark)
