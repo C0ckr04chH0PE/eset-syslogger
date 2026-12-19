@@ -19,6 +19,7 @@ lists the same commands:
 | `esetlog wazuh-log [n]` / `wazuh-restart` | agent log / queue an agent restart (its stop waits up to 45 seconds for the manager's confirmation of what was fed) |
 | `esetlog status --json` | the state of the appliance as one JSON object, for scripts and monitoring ("The state as JSON" below) |
 | `esetlog trace-event "<text>"` | where the events holding this text are on their way: written by the receiver, fed to the agent, confirmed by the manager ("Where an event is" below) |
+| `esetlog verify-store` | every event file against its hourly seal, and the chain of the seals: what changed, what the retention removed, what is not sealed yet ("Seals of the event store" below) |
 | `esetlog support-bundle` | an archive for whoever helps with the appliance: what the tools show, the end of the logs, positions and flags; no events, keys or passwords ("Support bundle" below) |
 | `esetlog replay --from <time> --to <time> [--type T] [--tenant U] [--id I] [--rate N] [--dry-run]` / `status` / `stop` | the events of those hours sent to the manager once more, marked as replayed and not mailed ("Replaying events" below) |
 | `esetlog retention-now` / `update-now` | run the retention job verbosely / run the OS update window now |
@@ -79,7 +80,7 @@ while nobody is logged in or logging in on tty1.
 | `/var/log/esetlog/update.log`, `trim.log`, `firstboot.log` | update window, post-boot trimming, first boot |
 | `/var/log/esetlog/rsyslog-stats.log` | rsyslog counters every 5 minutes |
 | `/var/ossec/logs/ossec.log` | the Wazuh agent's log, in UTC like the agent's state timestamps |
-| `/var/lib/esetlog/` | `delivered.json`: the positions in the event files up to which the Wazuh manager has confirmed everything (`delivered.json.prev`: the confirmation before); self-check markers ("heartbeat seen", "events seen"); `seen`: the summary of what ESET sends ("What ESET sends" below); kept across reboots and log rotations |
+| `/var/lib/esetlog/` | `delivered.json`: the positions in the event files up to which the Wazuh manager has confirmed everything (`delivered.json.prev`: the confirmation before); self-check markers ("heartbeat seen", "events seen"); `seen`: the summary of what ESET sends ("What ESET sends" below); `seals.log`: the seals of the event files ("Seals of the event store" below); kept across reboots and log rotations |
 | `/var/lib/esetlog-tasks/` | client task types: `learned` (from the audit entries that created tasks), `taught` (`esetlog set-task-type`), `unknown` (runs written without a type), `pending` (runs that waited for their task's creation when the receiver stopped) |
 | `/var/log/esetlog/tasks.log` | messages of `esetlog-tasks` (an object the local socket refused is kept and sent again) |
 | `/etc/esetlog/config` | the active configuration (from the wizard or `config.env`, secrets removed) |
@@ -124,6 +125,30 @@ confirmed them completely (a file with unconfirmed events waits), files older th
 the oldest files are deleted first. The current hour file and the pre-created next hour file are never touched.
 When a file is deleted that the manager had not confirmed completely, a warning is logged (rule 100594; deletions at
 the disk high-water mark raise rule 100595).
+
+## Seals of the event store
+
+At 7 minutes past every hour the appliance seals each hourly event file that has closed (its hour ended 5 minutes
+before and nothing wrote to it for 2 minutes), the empty ones too. A seal names the file, its count of lines and
+bytes, the SHA-256 of its content (of a packed file, unpacked), up to three `collector_id` of its ESET events (the
+first, the middle and the last) and the hash of the seal before it, so that the seals form a chain. They are kept
+on the appliance in `/var/lib/esetlog/seals.log`, and each goes to the Wazuh manager like an event: an object
+`collector_event: seal` in the event files, fed and confirmed by the delivery guard (rule 100628, level 3, no mail).
+The manager so keeps a copy of the chain off the appliance. A seal's hash is the SHA-256 of
+`eset-syslogger seal 1|<chain>|<file>|<lines>|<bytes>|<sha256>|<samples>|<prev>`, which can be computed again from
+the fields of its alert. `esetlog status` shows the newest seal and how many the receiver has not taken yet.
+
+`esetlog verify-store` checks every file against its seal, and the chain from its start: files as sealed, a file
+whose content changed (`CHANGED`, exit 1), a break in the chain (`BROKEN`, exit 1), files the retention removed,
+files gone before the retention would have removed them (the limits of the event store remove the oldest earlier,
+rules 100594 and 100595), and closed files without a seal yet. The self-check runs the same check once a day, at
+the lowest priority as it reads the whole event store, and warns when a sealed file changed or the chain is broken
+(rule 100629, level 12).
+
+A seal shows that a file has not changed since it was sealed, nothing more: whoever is root on the appliance can
+write a file and its seals anew. The seals are worth something as evidence through the copy at the manager, which
+the appliance cannot change once the manager has confirmed it. Each node of an HA pair seals its own files, in a
+chain of its own.
 
 ## Delivery to the manager
 
@@ -345,7 +370,7 @@ not known is -1.
 | `confirmed_time`, `confirmed_age_s` | the last confirmation and its age |
 | `receiver_listens`, `heartbeat_time`, `heartbeat_age_s` | the receiver's port 6514; the last heartbeat of ESET and its age |
 | `protect_heartbeat_age_s`, `ecos_heartbeat_age_s`, `protect_event_age_s`, `ecos_event_age_s` | the seconds since the last heartbeat and since the last event of ESET PROTECT and of ESET Cloud Office Security, each on its own (-1: none in the last 35 days) |
-| `events_last_hour` | the ESET events the receiver wrote in the last full hour, without heartbeats and without the appliance's own objects (`task_run`) |
+| `events_last_hour` | the ESET events the receiver wrote in the last full hour, without heartbeats and without the appliance's own objects (`task_run`, seals) |
 | `senders_last_hour`, `types_last_hour` | in the same hour: the messages of each sender (`protect`, `ecos`, `test`: the test sources, `other`: an address in none of the source lists) and the events of each type of the two ESET services, as `name:count` separated by spaces (empty: none) |
 | `types_last_event`, `types_daily` | the last event of each type of the two ESET services in the last 35 days (`type:time`), and the types that came on each of the last 7 days, which the self-check watches ("What ESET sends" below) |
 | `heartbeats_last_hour`, `truncated_last_hour`, `unparsed_last_hour` | in the same hour: ESET's heartbeats; the events ESET cut short (`collector_truncated`); the messages in another format than JSON (`collector_event` `unparsed`) |
@@ -356,7 +381,9 @@ not known is -1.
 | `restart_due`, `upgrade_staged` | a restart the update window still owes; the version of an upgrade package that waits |
 
 On the manager the values arrive as text, as every decoded field does in Wazuh: searches and tables work at once,
-a chart of a number needs that field mapped as a number in the index template of the alerts.
+a chart of a number needs that field mapped as a number in the index template of the alerts:
+`wazuh/eset-syslogger-check.sh template install` stores such a template ([wazuh/README.md](../wazuh/README.md),
+"Checks on the manager").
 
 ## Where an event is
 

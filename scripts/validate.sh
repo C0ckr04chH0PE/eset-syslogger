@@ -10,7 +10,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 in_container(){ [[ -f /.dockerenv ]] || grep -qE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; }
 
 echo "== shell syntax"
-SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/usr/local/lib/esetlog/*/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh tests/cli/*.sh tests/decide/*.sh tests/rates/*.sh tests/seen/*.sh tests/ha/*.sh tests/vm/*.sh tests/load/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
+SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/usr/local/lib/esetlog/*/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh tests/cli/*.sh tests/decide/*.sh tests/rates/*.sh tests/seen/*.sh tests/seal/*.sh tests/ha/*.sh tests/vm/*.sh tests/load/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
 for f in "${SH_FILES[@]}"; do
   [[ -f "$f" ]] || { fail "not a file: $f (a pattern of the list matched nothing: is the source tree complete?)"; continue; }
   if head -1 "$f" | grep -q bash; then bash -n "$f" && ok "bash $f" || fail "$f"; else dash -n "$f" && ok "sh   $f" || fail "$f"; fi
@@ -202,6 +202,25 @@ grep -q 'event_store_mb' rootfs/usr/local/sbin/esetlog-cleanup && ! grep -q 'du 
 
 echo "== Wazuh rules and pipeline"
 if command -v python3 >/dev/null; then python3 scripts/check-rules.py || rc=1; else echo "SKIP Wazuh rules (python3 not installed)"; fi
+# the rules name the release they belong to (wazuh/eset-syslogger-check.sh rules reads it)
+rv=$(sed -n 's/^.*eset-syslogger rules, version \([0-9][0-9.]*\).*$/\1/p' wazuh/eset-syslogger-rules.xml | head -n 1)
+[ "$rv" = "$(cat VERSION)" ] && ok "the rules name version $rv" || fail "the rules name version ${rv:-none}, VERSION is $(cat VERSION)"
+bash -n wazuh/eset-syslogger-check.sh && ok "wazuh/eset-syslogger-check.sh: syntax" || fail "wazuh/eset-syslogger-check.sh: syntax"
+# the list of components (scripts/sbom.py): the same input gives the same bytes, CycloneDX 1.6 with one component per
+# package, the Debian image and the Wazuh agent
+if command -v python3 >/dev/null; then
+  sb=$(mktemp -d)
+  printf 'acl\t2.3.2-2+b1\nlibc6:amd64\t2.41-12\n' > "$sb/p"
+  printf 'eset-syslogger installer 0\nsource date:   2026-12-09T18:00:00Z\nbase image:    debian-13.qcow2\nimage sha512:  %0128d\nwazuh agent:   4.14.11-1 (sha256 %064d)\n' 0 0 > "$sb/b"
+  python3 scripts/sbom.py installer 0 "$sb/p" "$sb/b" > "$sb/1" && python3 scripts/sbom.py installer 0 "$sb/p" "$sb/b" > "$sb/2" &&
+    cmp -s "$sb/1" "$sb/2" && python3 -c 'import json, sys
+b = json.load(open(sys.argv[1])); c = b["components"]
+assert b["bomFormat"] == "CycloneDX" and b["specVersion"] == "1.6" and b["metadata"]["timestamp"] == "2026-12-09T18:00:00Z"
+assert [x["purl"] for x in c if x["type"] == "library"] == ["pkg:deb/debian/acl@2.3.2-2%2Bb1?distro=debian-13", "pkg:deb/debian/libc6@2.41-12?arch=amd64&distro=debian-13"]
+assert {x["name"] for x in c if x["type"] != "library"} == {"debian-13.qcow2", "wazuh-agent"}' "$sb/1" \
+    && ok "scripts/sbom.py: the same lists give the same bytes, CycloneDX 1.6 with every package" || fail "scripts/sbom.py"
+  rm -rf "$sb"
+else echo "SKIP scripts/sbom.py (python3 not installed)"; fi
 
 echo "== maintainer documentation (docs/INTERNALS.md)"
 if command -v python3 >/dev/null; then python3 scripts/check-internals.py || rc=1; else echo "SKIP state files (python3 not installed)"; fi

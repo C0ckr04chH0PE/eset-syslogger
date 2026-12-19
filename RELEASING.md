@@ -15,20 +15,24 @@ an upgrade with the package of an appliance that runs the previous release. A re
 4. Build that commit on Linux, or anywhere with Docker: `./installer/build-iso.sh`. It writes
    `out/eset-syslogger-installer-<version>.iso` with the package list of its live system (`.packages`) and what
    the medium was built from (`.build-info`: the Debian image, the package snapshot, the build container, the
-   Wazuh agent), and `out/eset-syslogger-update-<version>.tar.xz` (the upgrade package for installed appliances).
+   Wazuh agent), the list of the medium's components (`.cdx.json`, CycloneDX, `scripts/sbom.py`), and
+   `out/eset-syslogger-update-<version>.tar.xz` (the upgrade package for installed appliances).
    The inputs of the build are pinned ([Pinned build inputs](#pinned-build-inputs)).
 5. Sign the upgrade package: `./installer/sign-update.sh <key id>`. It writes
    `out/eset-syslogger-update-<version>.pgp` and checks it against the keys the appliances trust.
 6. Try the signed files on virtual machines ([Tests before a release](#tests-before-a-release)). The run of `single`
    gives the package list of the installed appliance.
-7. Sign the checksums of the release: `./installer/sign-release.sh <key id>`. It writes `out/SHA256SUMS` (the ISO,
-   its `.packages` and `.build-info` files, the package list of an installed appliance when
-   `out/eset-syslogger-appliance-<version>.packages` is there, the signed upgrade package, the files for the Wazuh
-   manager) and its signature `out/SHA256SUMS.asc`, and checks the signature the same way.
+7. Sign the checksums of the release: `./installer/sign-release.sh <key id>`. When
+   `out/eset-syslogger-appliance-<version>.packages` is there, it first makes the list of the appliance's
+   components from it (`out/eset-syslogger-appliance-<version>.cdx.json`). It writes `out/SHA256SUMS` (the ISO,
+   its `.packages`, `.build-info` and `.cdx.json` files, the package list of the installed appliance and its
+   `.cdx.json`, the signed upgrade package, the files for the Wazuh manager) and its signature
+   `out/SHA256SUMS.asc`, and checks the signature the same way.
 8. Tag the commit `v<version>` and push the tag.
-9. Publish the ISO with its `.packages` and `.build-info` files, the package list of the installed appliance, the
-   signed package, `wazuh/eset-syslogger-rules.xml`, `wazuh/eset-syslogger-dedup.sh` with
-   `wazuh/eset-syslogger-dedup-pipeline.json`, `SHA256SUMS` and `SHA256SUMS.asc`.
+9. Publish the ISO with its `.packages`, `.build-info` and `.cdx.json` files, the package list of the installed
+   appliance and its `.cdx.json` (step 7 makes it), the signed package, `wazuh/eset-syslogger-rules.xml`,
+   `wazuh/eset-syslogger-dedup.sh` with `wazuh/eset-syslogger-dedup-pipeline.json`,
+   `wazuh/eset-syslogger-check.sh`, `SHA256SUMS` and `SHA256SUMS.asc`.
 10. Start the workflow `rebuild` for the new tag (Actions, "Run workflow"): it builds the tag again and compares
     the result with the published checksums ([Pinned build inputs](#pinned-build-inputs)).
 

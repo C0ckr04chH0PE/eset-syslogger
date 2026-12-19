@@ -7,7 +7,7 @@
 # or task_run for the appliance's objects of client task runs; <tenant>: a tenant_uuid; <id>: a collector_id; "-": any.
 # Sent are the ESET events and the task_run objects, each as it was written but without its collector_id, so that
 # the receiver gives it the same one again, through the receiver's local socket as program esetlog-replay with the
-# run as process id (rsyslog.conf adds "collector_replay":"<run>"). Not sent: heartbeats, messages in another format,
+# run as process id (rsyslog.conf adds "collector_replay":"<run>"). Not sent: heartbeats, seals, messages in another format,
 # events ESET cut short and earlier replays. The delivery guard then feeds them like any new event: the rate keeps
 # room for the events that come in meanwhile (it feeds about 420 a second).
 # Progress in /run/esetlog/replay: "<run> <sent> <total> <started> <rate>"; the start and the end in the system log.
@@ -36,7 +36,7 @@ pick(){ # pick <type> <tenant> <id> <mode>: the lines to send from stdin, withou
     BEGIN { ($type, $ten, $id, $mode) = @ARGV; @ARGV = () }
     chomp;
     next unless /,"collector_id":"(-?[0-9]+)"\}$/; $cid = $1;
-    next if index($_, "{\"collector_event\":\"heartbeat\"") == 0 or index($_, "{\"collector_event\":\"unparsed\"") == 0;
+    next if index($_, "{\"collector_event\":\"heartbeat\"") == 0 or index($_, "{\"collector_event\":\"unparsed\"") == 0 or index($_, "{\"collector_event\":\"seal\"") == 0;
     next if index($_, "\"collector_truncated\":\"yes\"") >= 0 or index($_, "\"collector_replay\":") >= 0;
     $t = /"event_type" *: *"([^"]*)"/ ? $1 : (/^\{"collector_event":"([^"]*)"/ ? $1 : "");
     next if $type ne "-" and $t ne $type;

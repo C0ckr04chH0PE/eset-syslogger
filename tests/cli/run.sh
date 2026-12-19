@@ -383,6 +383,23 @@ run selfcheck-now
 PREP='silence_fixture; echo "ECOS_SOURCES=" >> /etc/esetlog/config'; POST='silence_look; seen_clean; rm -rf /run/esetlog/selfcheck'
 run selfcheck-now
 
+# --- seals of the event store (seal.sh): two closed hourly files (one empty) sealed by esetlog-seal, which hands them
+# to the receiver's socket (logger, a stand-in here); then esetlog verify-store as sealed, and after a line was added
+SEAL_A=/var/log/eset/eset-20261213-10.json; SEAL_B=/var/log/eset/eset-20261213-11.json
+seal_fixture(){
+  printf '%s\n' '{"event_type":"Threat_Event","n":1,"collector_id":"11"}' '{"event_type":"Audit_Event","n":2,"collector_id":"-22"}' > "$SEAL_A"
+  : > "$SEAL_B"; chown esetlog:esetlog "$SEAL_A" "$SEAL_B"; chmod 0640 "$SEAL_A" "$SEAL_B"; touch -d '2026-12-13 11:30' "$SEAL_A" "$SEAL_B"
+  rm -f /var/lib/esetlog/seals.log /var/lib/esetlog/seal-sent; echo 00000000000000000000000000000000 > /var/lib/esetlog/seal-chain
+  /usr/local/sbin/esetlog-seal > /dev/null 2>&1
+}
+seal_clean(){ rm -f "$SEAL_A" "$SEAL_B" /var/lib/esetlog/seals.log /var/lib/esetlog/seal-sent /var/lib/esetlog/seal-chain; }
+PREP=seal_fixture
+POST='jq -c "{file, lines, bytes, samples, prev, seal}" /var/lib/esetlog/seals.log; /usr/local/sbin/esetlog status | grep "^seals:"; seal_clean'
+run verify-store
+PREP='seal_fixture; printf "%s\n" "{\"event_type\":\"Test\",\"n\":3,\"collector_id\":\"33\"}" >> "$SEAL_A"'; POST=seal_clean
+run verify-store
+run verify-store extra
+
 # --- the support bundle: a mark is planted in every secret and in every record of single events; none may be in the
 # bundle (its files are listed, and those holding a mark)
 bundle_fixture(){

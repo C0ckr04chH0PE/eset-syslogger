@@ -95,6 +95,10 @@ CHECK_LOC=/var/log/syslog check "fed again after a failure" 100614 7 "$(syslog e
 CHECK_LOC=/var/log/syslog check "the agent does not read the feed (mailed)" 100616 12 "$(syslog esetlog-watchdog "ERROR: the feed file /var/log/eset/feed/eset-20261211T120000-000007.json has not been opened by the agent's reader in 65 s: the Wazuh agent does not read the feed; restarting it")"
 CHECK_LOC=/var/log/syslog check "after the agent's start the unconfirmed events are fed again" 100618 5 "$(syslog esetlog-agent "agent start: 2048 bytes in 1 event file(s) the manager has not confirmed (2026-12-11T00:59:50Z) are fed again")"
 CHECK_LOC=/var/log/syslog check "another self-check warning" 100597 7 "$(syslog esetlog-selfcheck "WARNING: event store at 3900 MB of the 4096 MB cap")"
+CHECK_LOC=/var/log/syslog check "an event file no longer matches its seal (self-check, mailed)" 100629 12 "$(syslog esetlog-selfcheck "WARNING: the event store does not match its seals: CHANGED: eset-20261218-10.json does not match its seal (sealed: 5 lines, 300 bytes, sha256 aa; now: 6 301 bb -) (esetlog verify-store)")"
+# the seal of an hourly event file, as the receiver writes it into the event files (through its local socket)
+SEAL='{"collector_event":"seal","seal_version":1,"chain":"b6962ba89e7fefc0e91b5183efd55c56","file":"eset-20261218-10.json","hour":"2026-12-18T10:00:00Z","lines":5,"bytes":300,"sha256":"45a42f3bc2333d87160e698e4ca30896b4121d830da5cb274b7f8932693d8c64","samples":"-101,202,303","prev":"none","seal":"351932a59c78bacc762a28624d9c5bd6cda0a74fbeccc48e1464950df4f3cd25","sealed":"2026-12-18T11:07:00Z","collector_id":"-4242","eset_collector":"eset-syslogger"}'
+check "the seal of an hourly event file (not an alarm)" 100628 3 "$SEAL"
 CHECK_LOC=/var/log/syslog check "no heartbeat from ESET (mailed)" 100598 12 "$(syslog esetlog-selfcheck "WARNING: no ESET heartbeat for more than 30 minutes (last: 2026-12-11T00:20:00Z); check the ESET console, the certificate and the ESET source addresses")"
 CHECK_LOC=/var/log/syslog check "no heartbeat from one ESET service while the other sends (mailed)" 100598 12 "$(syslog esetlog-selfcheck "WARNING: no ESET heartbeat from ESET Cloud Office Security for more than 30 minutes (last: 2026-12-11T00:20:00Z), while ESET PROTECT still sends; check its syslog settings, the certificate and its source addresses")"
 CHECK_LOC=/var/log/syslog check "a service that sent every day has sent nothing for two days (mailed)" 100598 12 "$(syslog esetlog-selfcheck "WARNING: ESET Cloud Office Security has sent no event for more than 48 hours (last: 2026-12-09T00:20:00Z), although it sent every day before; check its syslog settings in the ESET console, the certificate and its source addresses")"
@@ -102,6 +106,59 @@ CHECK_LOC=/var/log/syslog check "an event type that came every day fell silent (
 # the state the appliance reports every 15 minutes (esetlog-state): JSON from a file of its own, not an alarm
 STATE='{"collector_event":"state","collector_state":{"time":"2026-01-01T12:00:00Z","version":"1.2.0","agent_status":"connected","guard":"on","feeding":"on","unfed_bytes":0,"unconfirmed_bytes":2048,"confirmed_age_s":12,"ha_mode":"single","warnings":0}}'
 CHECK_LOC=/var/log/esetlog/state.log check "the state report of the appliance" 100627 3 "$STATE"
+
+echo "== the checks on the manager (wazuh/eset-syslogger-check.sh): rules, logtest, and index and template on a stand-in"
+CHK="$SRC/wazuh/eset-syslogger-check.sh"
+PYM=$(command -v python3 || echo /var/ossec/framework/python/bin/python3)
+expect(){ # expect <what> <exit status> <text in the output> <command...>
+  local what=$1 want=$2 text=$3 out rc
+  shift 3
+  cases=$((cases + 1))
+  out=$("$@" 2>&1); rc=$?
+  if [ "$rc" = "$want" ] && grep -qF -- "$text" <<< "$out"; then echo "  ok   $what"
+  else echo "  FAIL $what: exit $rc, expected $want with \"$text\":"; sed 's/^/         /' <<< "$out" | head -n 12; fails=$((fails + 1)); fi
+}
+expect "logtest: every sample gets the rule and level these rules give it" 0 "as expected" bash "$CHK" logtest
+printf '%s  eset-syslogger-rules.xml\n' "$(sha256sum /var/ossec/etc/rules/eset-syslogger-rules.xml | cut -d' ' -f1)" > /tmp/sums-same
+printf '%s  eset-syslogger-rules.xml\n' "$(printf other | sha256sum | cut -d' ' -f1)" > /tmp/sums-other
+expect "rules: the installed file is the release's, and names its version" 0 "the file of that release" bash "$CHK" rules /tmp/sums-same
+expect "  its version line" 0 "version: $(cat "$SRC/VERSION")," bash "$CHK" rules
+expect "rules: another release's sums" 1 "NOT the file of that release" bash "$CHK" rules /tmp/sums-other
+# three seals of one chain as the indexer holds them (numbers as text, as the manager decodes them)
+seals(){ # seals <drop the second: 0|1> <lines of the second> <sample ids present...>: the stand-in's data
+  "$PYM" - "$@" > /tmp/fake-indexer.json <<'EOF'
+import hashlib, json, sys
+drop, lines2, present = sys.argv[1], sys.argv[2], sys.argv[3:]
+def h(*f):
+    return hashlib.sha256(("eset-syslogger seal 1|" + "|".join(f)).encode()).hexdigest()
+out, prev = [], "none"
+for i in range(3):
+    f, x = "eset-20261219-0%d.json" % i, "%d1,%d2" % (i, i)
+    s = h("c1", f, "2", "80", "aa", x, prev)
+    d = {"collector_event": "seal", "chain": "c1", "file": f, "lines": "2", "bytes": "80", "sha256": "aa", "samples": x, "prev": prev, "seal": s}
+    if i == 1:
+        d["lines"] = lines2
+    prev = s
+    if not (i == 1 and drop == "1"):
+        out.append(d)
+print(json.dumps({"seals": out, "present": present}))
+EOF
+}
+seals 0 2 01 02 11 12 21 22
+"$PYM" "$SRC/tests/rules/fake-indexer.py" 19200 /tmp/fake-indexer.json & FAKE=$!
+for _ in $(seq 1 25); do curl -s -o /dev/null http://127.0.0.1:19200/ && break; sleep 0.2; done
+export INDEXER_URL=http://127.0.0.1:19200 INDEXER_PASSWORD=test INDEXER_INSECURE=1
+expect "index: three seals, the chain without a gap, every sample event found" 0 "found among the alerts: 6" bash "$CHK" index 2
+seals 0 2 01 02 11 21 22
+expect "index: a sample event missing from the alerts" 1 "collector_id 12 (in eset-20261219-01.json)" bash "$CHK" index 2
+seals 0 3 01 02 11 12 21 22
+expect "index: a seal whose fields were changed" 1 "NOT as stored: the seal of eset-20261219-01.json" bash "$CHK" index 2
+seals 1 2 01 02 21 22
+expect "index: a seal missing in the chain" 1 "GAPS: 1 seal(s)" bash "$CHK" index 2
+expect "template status before it is installed" 0 "mapped as keyword" bash "$CHK" template status
+expect "template install" 0 "stored" bash "$CHK" template install
+expect "template status after" 0 "mapped as long" bash "$CHK" template status
+kill "$FAKE" 2>/dev/null; unset INDEXER_URL INDEXER_PASSWORD INDEXER_INSECURE
 
 echo
 if [ "$fails" = 0 ]; then echo "rules: $cases cases, all passed"; else echo "rules: $cases cases, $fails FAILED"; fi

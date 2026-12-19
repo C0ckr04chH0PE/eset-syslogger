@@ -9,7 +9,7 @@ cmd_status(){ # esetlog status
     c "== eset-syslogger $VERSION =="; hostname -f; uptime
     [ -f /etc/esetlog/state/firstboot.failed ] && c "FIRST BOOT FAILED at $(cat /etc/esetlog/state/firstboot.failed): see $META/firstboot.log"
     ha_units=""; [ -z "${HA_MODE:-}" ] || ha_units="keepalived esetlog-ha esetlog-peer-sshd"
-    c "-- services"; for s in rsyslog wazuh-agent nftables chrony ssh esetlog-fwlog esetlog-watchdog esetlog-cleanup.timer esetlog-update.timer esetlog-precreate.timer esetlog-rotate.timer esetlog-selfcheck.timer $ha_units; do
+    c "-- services"; for s in rsyslog wazuh-agent nftables chrony ssh esetlog-fwlog esetlog-watchdog esetlog-cleanup.timer esetlog-update.timer esetlog-precreate.timer esetlog-rotate.timer esetlog-selfcheck.timer esetlog-seal.timer $ha_units; do
       st=$(systemctl is-active "$s" 2>/dev/null)
       # chrony and ssh may be off on purpose: say so
       case "$s:$st:$(systemctl is-enabled "$s" 2>/dev/null)" in
@@ -75,6 +75,7 @@ cmd_status(){ # esetlog status
     echo "learned from the console: ${n1:-0}, set by hand: ${n2:-0}, runs written without a type: ${n3:-0}"
     c "-- last self-check warnings"; tail -3 $META/selfcheck.log 2>/dev/null || echo "none"
     c "-- event files ($LOGD), retention ${RETENTION_DAYS:-7} days"; ls -lh $LOGD/eset-*.json* 2>/dev/null | tail -5 || echo "none"; du -sh $LOGD 2>/dev/null
+    seal_lines
     c "-- firewall counters"; nft list chain inet filter input 2>/dev/null | grep -E 'counter' | sed 's/^ *//'
     c "-- disk"; df -h / | tail -1
 }
@@ -127,6 +128,15 @@ seen_lines(){ # what ESET sends, by sender and by event type (seen.sh): a line p
     NR == 2 { nt = split($0, a, " "); for (i = 1; i <= nt; i++) { p = index(a[i], ":"); T[i] = substr(a[i], 1, p - 1); L[T[i]] = substr(a[i], p + 1) } }
     NR == 3 { n = split($0, a, " "); for (i = 1; i <= n; i++) D[a[i]] = 1 }
     END { for (i = 1; i <= nt; i++) printf "  %-32s %7d  %s %s UTC%s\n", T[i], H[T[i]] + 0, substr(L[T[i]], 1, 10), substr(L[T[i]], 12, 5), (T[i] in D) ? "  daily" : "" }'
+}
+
+seal_lines(){ # the seals of the event store in one line: how many, the newest, how many the receiver has not taken yet
+  _sk_n=$(grep -c . "$ESETLOG_SEALS" 2>/dev/null); _sk_n=${_sk_n:-0}
+  if [ "$_sk_n" = 0 ]; then echo "seals: none yet (the first one at 7 minutes past the hour after the first event file closed)"; return 0; fi
+  _sk_l=$(tail -n 1 "$ESETLOG_SEALS" | jq -r '"\(.file), sealed \(.sealed)"' 2>/dev/null)
+  _sk_s=$(cat "$ESETLOG_SEAL_SENT" 2>/dev/null)
+  _sk_w=$(awk -v s="\"seal\":\"$_sk_s\"" 'f { n++ } index($0, s) { f = 1; n = 0 } END { print (f ? n + 0 : NR) }' "$ESETLOG_SEALS" 2>/dev/null)
+  echo "seals: $_sk_n, the newest of $_sk_l; not taken by the receiver yet: ${_sk_w:-?} (esetlog verify-store checks the files)"
 }
 
 cmd_doctor(){ # esetlog doctor

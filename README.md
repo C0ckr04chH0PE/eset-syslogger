@@ -106,6 +106,8 @@ certified with a trusted signature is expected. On Windows, Gpg4win provides `gp
 * Watches itself every 10 minutes and tells the manager when ESET goes quiet, the certificate is about to expire, a
   process is missing or the disk fills. It knows what each ESET service sends by event type, and warns when one of
   the two services or an event type that came every day falls silent while the rest still arrives.
+* Seals every hourly event file (SHA-256, count, a chain) and sends the seals to the manager, so that a file changed
+  later on the appliance shows (`esetlog verify-store`).
 * Runs locked down: a firewall that denies by default in both directions, SSH off unless you turn it on (LAN only,
   one account), outbound traffic only to the Wazuh manager, DNS, NTP and, in a daily update window, the Debian
   mirrors, the receiver in a systemd sandbox, Secure Boot, and the CIS Debian Linux 13 settings that fit an
@@ -167,11 +169,11 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 |---|---|
 | `installer/` | the installer wizard (`esetlog-install`), the ISO build (`build-iso.sh`), the upgrade package scripts |
 | `rootfs/` | files installed on the appliance: rsyslog, the firewall and Wazuh agent templates, systemd units, the `esetlog` tools |
-| `wazuh/` | manager rules, the optional indexer pipeline and their guide |
+| `wazuh/` | manager rules, the optional indexer pipeline, the checks on the manager (`eset-syslogger-check.sh`) and their guide |
 | `deploy/` | Hyper-V and Proxmox helpers, notes for other hypervisors |
-| `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`), a published release built again from its tag (`scripts/rebuild-release.sh`), what moved on outside the repository (`scripts/check-stale.sh`), whether the workflows passed on a release commit (`scripts/release-gate.py`) |
-| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the rates and what follows from them (`tests/rates/`), what ESET sends by sender and event type (`tests/seen/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`), the appliance installed from its ISO on virtual machines and put through streams, breaks, scans and upgrades (`tests/vm/`), a sender of numbered test events and their counter (`tests/load/`) |
-| `.github/workflows/` | the checks GitHub Actions runs on every push (`scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/rates/`, `tests/seen/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/`), for every tested agent version (`tests/agent-contract/`), every week and before each release (`tests/vm/` on virtual machines, `scripts/check-stale.sh`) and by hand (`scripts/rebuild-release.sh`) |
+| `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`), a published release built again from its tag (`scripts/rebuild-release.sh`), the lists of components (`scripts/sbom.py`), what moved on outside the repository (`scripts/check-stale.sh`), whether the workflows passed on a release commit (`scripts/release-gate.py`) |
+| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the rates and what follows from them (`tests/rates/`), what ESET sends by sender and event type (`tests/seen/`), the seals of the event store (`tests/seal/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`), the appliance installed from its ISO on virtual machines and put through streams, breaks, scans and upgrades (`tests/vm/`), a sender of numbered test events and their counter (`tests/load/`) |
+| `.github/workflows/` | the checks GitHub Actions runs on every push (`scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/rates/`, `tests/seen/`, `tests/seal/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/`), for every tested agent version (`tests/agent-contract/`), every week and before each release (`tests/vm/` on virtual machines, `scripts/check-stale.sh`) and by hand (`scripts/rebuild-release.sh`) |
 | `docs/` | the documentation listed above |
 
 ## License

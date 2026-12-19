@@ -29,6 +29,7 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
   trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  verify-store                         every event file against its hourly seal, and the chain of the seals
   support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
                                        no keys, no passwords)
 

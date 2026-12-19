@@ -1,13 +1,14 @@
 #!/bin/sh
 # esetlog-selfcheck - periodic self-check (timer, every 10 minutes): writes WARNING lines with a fixed tag to
-# /var/log/esetlog/selfcheck.log (forwarded to the Wazuh manager, rules 100597-100598), each condition at most once
-# per REPEAT_MIN minutes, and repairs what it can. Checks: ESET heartbeat (HEARTBEAT_MAX_MIN, once heartbeats were
-# seen; with ESET PROTECT and ESET Cloud Office Security both configured, of each on its own), a sender or event type
-# that came every day and fell silent (SILENCE_WARN_H; seen.sh, whose summary it keeps up to date), certificate
-# expiry (30 days), receiver and delivery guard (restarted), the agent and its reader (the feed
-# not taken up), feeding paused long (PAUSE_WARN_MIN) or stalled, nothing confirmed although the agent is connected
-# (CONFIRM_WARN_MIN), the delivery guard off or on the system's view alone (daily), event store near its cap, test
-# sources, tenant pinning, the HA pair (services restarted), ESET's products on the appliance.
+# /var/log/esetlog/selfcheck.log (forwarded to the Wazuh manager, rules 100597-100598, 100629), each condition at most
+# once per REPEAT_MIN minutes, and repairs what it can. Checks: ESET heartbeat (HEARTBEAT_MAX_MIN, once heartbeats
+# were seen; with ESET PROTECT and ESET Cloud Office Security both configured, of each on its own), a sender or event
+# type that came every day and fell silent (SILENCE_WARN_H; seen.sh, whose summary it keeps up to date), certificate
+# expiry (30 days), the event files against their seals (daily; seal.sh), receiver and delivery guard (restarted), the
+# agent and its reader (the feed not taken up), feeding paused long (PAUSE_WARN_MIN) or stalled, nothing confirmed
+# although the agent is connected (CONFIRM_WARN_MIN), the delivery guard off or on the system's view alone (daily),
+# event store near its cap, test sources, tenant pinning, the HA pair (services restarted), ESET's products on the
+# appliance.
 # shellcheck disable=SC2154  # D_at and L_conn come from delivery.sh
 set -u
 . /etc/esetlog/config 2>/dev/null || true
@@ -17,6 +18,7 @@ set -u
 . /usr/local/lib/esetlog/ha.sh
 . /usr/local/lib/esetlog/edr.sh
 . /usr/local/lib/esetlog/seen.sh
+. /usr/local/lib/esetlog/seal.sh
 LOG=/var/log/esetlog/selfcheck.log; ST=/run/esetlog/selfcheck; META=/var/log/esetlog; LOGD=/var/log/eset
 VAR=/var/lib/esetlog                     # survives reboots and log rotations: "seen" markers
 HEARTBEAT_MAX_MIN="${HEARTBEAT_MAX_MIN:-30}"; PAUSE_WARN_MIN="${PAUSE_WARN_MIN:-120}"; REPEAT_MIN="${REPEAT_MIN:-60}"
@@ -139,6 +141,16 @@ case "$vn" in "the agent's state file, the reader's statistics and the system's 
 # event store
 used=$(event_store_mb); cap="${EVENTS_MAX_MB:-4096}"
 if [ "${used:-0}" -gt $(( cap * 9 / 10 )) ]; then warn store "event store at ${used} MB of the ${cap} MB cap: oldest files are deleted early soon (lower RETENTION_DAYS or grow the disk)"; else clear store; fi
+# the seals of the event store (seal.sh): once a day every file against its seal and the chain of the seals; a
+# changed file or a broken chain is warned once a day (rule 100629) until a check finds everything as sealed
+if [ -z "$(find "$VAR/seal-verified" -mmin -1440 2>/dev/null)" ]; then
+  touch "$VAR/seal-verified"
+  # at the lowest priority: it reads the whole event store
+  if out=$(nice -n 19 ionice -c 3 sh -c '. /etc/esetlog/config 2>/dev/null; . /usr/local/lib/esetlog/seal.sh; seal_verify' 2>/dev/null); then clear seal
+  else
+    warn seal "the event store does not match its seals: $(printf '%s\n' "$out" | grep -E '^(CHANGED|BROKEN)' | head -n 3 | tr '\n' ' ')(esetlog verify-store)" 1440
+  fi
+fi
 
 # configuration hygiene
 if [ -n "${TEST_SOURCES:-}" ]; then warn testsrc "test sources still allowed on 6514 (${TEST_SOURCES}): esetlog set-test-sources \"\""; else clear testsrc; fi

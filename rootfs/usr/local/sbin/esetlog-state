@@ -52,6 +52,7 @@ if event_files | grep -qF " $prev"; then
     counts=$(as_receiver awk '
       index($0, "{\"collector_event\":\"heartbeat\"") == 1 { h++; next }
       index($0, "{\"collector_event\":\"task_run\"") == 1 { next }
+      index($0, "{\"collector_event\":\"seal\"") == 1 { next }
       { e++ }
       index($0, "{\"collector_event\":\"unparsed\"") == 1 { u++; next }
       index($0, "\"collector_truncated\":\"yes\"") { t++ }

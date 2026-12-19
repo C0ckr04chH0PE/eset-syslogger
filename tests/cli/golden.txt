@@ -24,6 +24,7 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
   trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  verify-store                         every event file against its hourly seal, and the chain of the seals
   support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
                                        no keys, no passwords)
 
@@ -126,6 +127,7 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
   trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  verify-store                         every event file against its hourly seal, and the chain of the seals
   support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
                                        no keys, no passwords)
 
@@ -260,6 +262,7 @@ esetlog-update.timer       active
 esetlog-precreate.timer    active
 esetlog-rotate.timer       active
 esetlog-selfcheck.timer    active
+esetlog-seal.timer         active
 [<n>m-- Wazuh agent[<n>m
 Wazuh agent <n>.<n>.<n>, a version this release was tested with
 status='connected'
@@ -308,6 +311,7 @@ learned from the console: <n>, set by hand: <n>, runs written without a type: <n
 none
 [<n>m-- event files (/var/log/eset), retention <n> days[<n>m
 <n>.<n>K	/var/log/eset
+seals: none yet (the first one at <n> minutes past the hour after the first event file closed)
 [<n>m-- firewall counters[<n>m
 [<n>m-- disk[<n>m
 overlay <n>G <n>G <n>G <n>% /
@@ -339,6 +343,8 @@ systemctl is-active esetlog-rotate.timer
 systemctl is-enabled esetlog-rotate.timer
 systemctl is-active esetlog-selfcheck.timer
 systemctl is-enabled esetlog-selfcheck.timer
+systemctl is-active esetlog-seal.timer
+systemctl is-enabled esetlog-seal.timer
 wazuh-control info -v
 wazuh-control info -v
 systemctl list-unit-files eraagent.service
@@ -1059,6 +1065,7 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
   fw-log [n]                           last n packets dropped by the firewall
   wazuh-log [n]                        last n lines of the Wazuh agent log
   trace-event "<text>"                 where the events holding this text are: written, fed, confirmed
+  verify-store                         every event file against its hourly seal, and the chain of the seals
   support-bundle                       an archive for whoever helps: tool output, logs, positions (no events,
                                        no keys, no passwords)
 
@@ -1531,7 +1538,34 @@ logger -t esetlog-selfcheck WARNING: ESET on this appliance: not installed (reco
 -- looked at:
 esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
 warnings kept: silence-protect-FirewallAggregated_Event 
-### 100: esetlog [support-bundle]
+### 100: esetlog [verify-store]
+exit 0
+2 seals, chain intact: 2 files as sealed, 0 changed, 0 removed by the retention, 0 removed earlier, 0 closed files not sealed yet
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+{"file":"eset-20261213-10.json","lines":2,"bytes":112,"samples":"11,-22","prev":"none","seal":"<HEX>"}
+{"file":"eset-20261213-11.json","lines":0,"bytes":0,"samples":"-","prev":"<HEX>","seal":"<HEX>"}
+seals: 2, the newest of eset-20261213-11.json, sealed <TIME>; not taken by the receiver yet: 0 (esetlog verify-store checks the files)
+### 101: esetlog [verify-store]
+exit 1
+CHANGED: eset-20261213-10.json does not match its seal (sealed: 2 lines, 112 bytes, sha256 <HEX>; now: 3 lines, 160 bytes, sha256 <HEX>)
+2 seals, chain intact: 1 files as sealed, 1 changed, 0 removed by the retention, 0 removed earlier, 0 closed files not sealed yet
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+### 102: esetlog [verify-store] [extra]
+exit 1
+usage: esetlog verify-store
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 103: esetlog [support-bundle]
 exit 0
 [<n>msupport bundle: /var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz (<n>K, <n> files)[<n>m
   not in it: events, keys, passwords. It names addresses, host names and ESET tenants: read it before you pass it on
@@ -1573,6 +1607,8 @@ systemctl is-active esetlog-rotate.timer
 systemctl is-enabled esetlog-rotate.timer
 systemctl is-active esetlog-selfcheck.timer
 systemctl is-enabled esetlog-selfcheck.timer
+systemctl is-active esetlog-seal.timer
+systemctl is-enabled esetlog-seal.timer
 wazuh-control info -v
 wazuh-control info -v
 systemctl list-unit-files eraagent.service
@@ -1587,8 +1623,6 @@ systemctl list-unit-files --no-legend efs.service
 nft list chain inet filter input
 systemctl is-active wazuh-agent
 wazuh-control info -v
-systemctl is-active rsyslog
-systemctl is-active wazuh-agent
 -- looked at:
 rights: the bundle 640 root:sysadmin, its directory 711 root:root
 ./README.txt
@@ -1608,6 +1642,8 @@ rights: the bundle 640 root:sysadmin, its directory 711 root:root
 ./packages.txt
 ./state.json
 ./state/run_esetlog/motd
+./state/run_esetlog/seal.lock
+./state/var_lib_esetlog/seal-verified
 ./state/var_lib_esetlog_ha/settings.version
 ./status.txt
 ./storage.txt

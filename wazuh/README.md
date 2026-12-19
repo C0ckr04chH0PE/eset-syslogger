@@ -113,6 +113,8 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100616 | 12 | the Wazuh agent on the appliance does not read the event feed; the guard restarts it |
 | 100626 | 5 | a statistics file of the installed agent does not fit: the guard confirms from the system's view (later, nothing lost) |
 | 100627 | 3 | the state the appliance reports every 15 minutes (`data.collector_state.*`: agent, delivery guard, what is not fed and not confirmed yet, event store, HA role; docs/OPERATIONS.md, "The state as JSON"); not an alarm |
+| 100628 | 3 | the seal of an hourly event file of the appliance (every hour: its lines, bytes, SHA-256, sample `collector_id` and the hash of the seal before; `data.*`) |
+| 100629 | 12 | an event file of the appliance changed after it was sealed, or its chain of seals is broken (self-check, once a day; `esetlog verify-store` on the appliance) |
 | 100617 | 3 | start or stop of the Wazuh agent on the appliance (parent of 100618-100620) |
 | 100618 | 5 | after the agent's start, the events the manager had not confirmed are fed again |
 | 100619 | 10 | an error at the start or stop of the agent on the appliance |
@@ -597,3 +599,25 @@ bash eset-syslogger-dedup.sh remove        # the call and the pipeline taken out
   of the 1500 events once, and the call stayed in place across the restart of the managers and Filebeat.
   `filebeat setup --pipelines` removed the call; `repair`, run with the account of `watch`, put it back. That
   account got 403 for a search of the alerts, the list of indices and the security API.
+
+## 7. Checks on the manager
+
+`eset-syslogger-check.sh` is run by hand by the administrator of the Wazuh manager, on a manager node; it is not a
+service. It needs bash, curl and python3 (Wazuh's own python3 serves). The credentials of the indexer stay on the
+side of the manager: the appliance never needs them.
+
+| Command | What it checks |
+|---|---|
+| `eset-syslogger-check.sh rules [SHA256SUMS]` | the installed rules file: the release it names (`eset-syslogger rules, version` in its header), its SHA-256 and, given the `SHA256SUMS` of a release (verified with gpg first), whether it is that release's file |
+| `eset-syslogger-check.sh logtest` | a sample of each kind the appliance delivers (a test message of ESET PROTECT and of ESET Cloud Office Security, a failed console login, a heartbeat, a seal, the state report, the warning of a silent feed) through `wazuh-logtest`: the rule and level each gets against the ones these rules give it |
+| `eset-syslogger-check.sh index [days]` | the seals of the last days (default 2) as the indexer holds them (rule 100628): each seal's hash computed again from its fields, the chain of each appliance without a gap, and the sample `collector_id` each seal names found among the alerts, so that the events of the sealed files are known to have reached the index |
+| `eset-syslogger-check.sh template install\|status` | an index template that maps the numbers of the state report (`data.collector_state.*`, rule 100627) as numbers, so that they can be charted; it applies to the daily indices made from then on, those made before keep text |
+
+`index` and `template` reach the indexer as `eset-syslogger-dedup.sh` does: `INDEXER_URL` (default
+`https://localhost:9200`), `INDEXER_USER` (default `admin`), `INDEXER_PASSWORD` (asked for when not set),
+`INDEXER_CA` (default: the CA in Filebeat's settings), `INDEXER_INSECURE=1` to skip the certificate check. The exit
+status is 0 when everything is as expected and 1 when not. A gap in a chain is a seal whose seal before is not in the
+indexer: it was lost on the way (the delivery guard confirms seals like events, so look at the appliance's
+`esetlog verify-store` and its feed), or it lies before the days asked for (ask for more days). A sample event
+missing from the alerts is an event of a sealed file that the manager received but the indexer does not hold, or one
+the rules did not raise an alert for.

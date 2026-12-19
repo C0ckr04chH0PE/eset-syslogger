@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # sign-release.sh - signs the checksums of a release with an OpenPGP release key (which may sit on a smartcard)
 #   installer/sign-release.sh <key id or fingerprint> [version]
-# Writes out/SHA256SUMS (the ISO with the package list of its live system and what it was built from, the package
-# list of an appliance installed from it when the release tests left one, the signed upgrade package when there is
-# one, the files for the Wazuh manager) and its detached signature out/SHA256SUMS.asc, and verifies it against
+# Writes out/SHA256SUMS (the ISO with the package list of its live system, what it was built from and the list of
+# its components, the package list of an appliance installed from it when the release tests left one and the list
+# of the appliance's components made from it here (scripts/sbom.py), the signed upgrade package when there is one,
+# the files for the Wazuh manager) and its detached signature out/SHA256SUMS.asc, and verifies it against
 # rootfs/usr/local/lib/esetlog/release-key.pgp.
 # GPG names the gpg program (default gpg), for example Gpg4win's from Git Bash on Windows.
 set -euo pipefail
@@ -16,9 +17,16 @@ ISO="out/eset-syslogger-installer-$VERSION.iso"
 FILES=("$ISO")
 [[ ! -f "out/eset-syslogger-installer-$VERSION.packages" ]] || FILES+=("out/eset-syslogger-installer-$VERSION.packages")
 [[ ! -f "out/eset-syslogger-installer-$VERSION.build-info" ]] || FILES+=("out/eset-syslogger-installer-$VERSION.build-info")
-[[ ! -f "out/eset-syslogger-appliance-$VERSION.packages" ]] || FILES+=("out/eset-syslogger-appliance-$VERSION.packages")
+[[ ! -f "out/eset-syslogger-installer-$VERSION.cdx.json" ]] || FILES+=("out/eset-syslogger-installer-$VERSION.cdx.json")
+# the components of an installed appliance (CycloneDX), from its package list and the medium's build-info
+if [[ -f "out/eset-syslogger-appliance-$VERSION.packages" ]]; then
+  FILES+=("out/eset-syslogger-appliance-$VERSION.packages")
+  python3 scripts/sbom.py appliance "$VERSION" "out/eset-syslogger-appliance-$VERSION.packages" \
+    "out/eset-syslogger-installer-$VERSION.build-info" > "out/eset-syslogger-appliance-$VERSION.cdx.json"
+  FILES+=("out/eset-syslogger-appliance-$VERSION.cdx.json")
+fi
 [[ ! -f "out/eset-syslogger-update-$VERSION.pgp" ]] || FILES+=("out/eset-syslogger-update-$VERSION.pgp")
-FILES+=(wazuh/eset-syslogger-rules.xml wazuh/eset-syslogger-dedup.sh wazuh/eset-syslogger-dedup-pipeline.json)
+FILES+=(wazuh/eset-syslogger-rules.xml wazuh/eset-syslogger-dedup.sh wazuh/eset-syslogger-dedup-pipeline.json wazuh/eset-syslogger-check.sh)
 # one line per file, under the name it has on the releases page; written beside the old file and moved over it, and
 # the old signature removed, so that a file of an earlier release that shares them by a hard link keeps its content
 for f in "${FILES[@]}"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$(basename "$f")"; done > out/SHA256SUMS.new

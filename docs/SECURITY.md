@@ -246,6 +246,9 @@ account names matched with a bracket expression the agent's regex engine lacks (
   appliance's disk is not encrypted: the appliance starts unattended, so a key for its disk would lie next to the
   data. Where the virtual disk, its snapshots or its backups leave your control, encrypt them where they are kept
   (the hypervisor or the storage).
+* The hourly seals of the event store ([OPERATIONS.md](OPERATIONS.md), "Seals of the event store") show that an
+  event file has not changed since it was sealed. They do not stop root on the appliance, who can write a file and
+  its seals anew: the copy of the seals at the Wazuh manager is what shows such a change.
 * `TEST_SOURCES` is a convenience for commissioning; empty it in production builds.
 * Keep the Wazuh manager's agent key for the appliance unique; re-deployments under the same name require removing
   the old agent on the manager.

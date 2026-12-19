@@ -2,7 +2,8 @@
   eset-syslogger-rules.xml - Wazuh manager rules for what the eset-syslogger appliance delivers: ESET PROTECT
   events, heartbeats and messages in other formats, ESET Cloud Office Security messages (JSON lines from
   /var/log/eset/eset-*.json, decoded by the built-in json decoder) and the appliance's own logs. Rule IDs
-  100500-100833.
+  100500-100889.
+  eset-syslogger rules, version 1.4.0 (wazuh/eset-syslogger-check.sh rules names it)
 
   Install: copy to /var/ossec/etc/rules/ on the manager, chown root:wazuh, chmod 660, check with wazuh-analysisd -t,
   restart the manager. Test: wazuh-logtest -l /var/log/eset/eset-20260101-00.json (rule 100600 requires that
@@ -753,6 +754,15 @@
     <field name="collector_event">^unparsed$</field>
     <description>ESET PROTECT: message from $(srcip) that is neither JSON, CEF nor LEEF (as received in the field message)</description>
     <group>eset_unparsed,</group>
+  </rule>
+  <!-- the seal of an hourly event file of the appliance (esetlog-seal, every hour): its lines, bytes and SHA-256,
+       a few collector_id of its events and the hash of the seal before. Not an alarm: the copy of the chain off the
+       appliance (wazuh/eset-syslogger-check.sh index checks it) -->
+  <rule id="100628" level="3">
+    <if_sid>100601</if_sid>
+    <field name="collector_event">^seal$</field>
+    <description>eset-syslogger: seal of $(file): $(lines) events, SHA-256 $(sha256)</description>
+    <group>eset_seal,</group>
   </rule>
   <!-- CEF and LEEF: the message as received, plus what its header says (category, name and severity_number:
        2 Information, 3 Notice, 5 Warning, 7 Error, 8 Critical, 10 Fatal). The rules above are written for JSON. -->
@@ -1780,6 +1790,13 @@
     <match>no ESET heartbeat|has sent no event</match>
     <description>eset-syslogger: ESET stopped sending (no heartbeat, or no event from a service that sent every day): check the ESET console, certificate and source addresses</description>
     <group>eset,availability,</group>
+  </rule>
+  <!-- an event file that no longer matches its seal, or a broken chain of seals (self-check, once a day) -->
+  <rule id="100629" level="12">
+    <if_sid>100597</if_sid>
+    <match>does not match its seals</match>
+    <description>eset-syslogger: an event file changed after it was sealed, or the chain of seals is broken (esetlog verify-store)</description>
+    <group>eset,integrity,</group>
   </rule>
   <!-- the daily reminder while the delivery guard is off; the moment it was set off is rule 100624 -->
   <rule id="100599" level="10">

@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.4.0 (2026-12-19)
+
+* Seals of the event store: at 7 minutes past every hour the appliance seals each closed hourly event file, with
+  its count of lines and bytes, the SHA-256 of its content (of a packed file unpacked), up to three `collector_id`
+  of its ESET events and the hash of the seal before, a chain (`esetlog-seal`, `/var/lib/esetlog/seals.log`).
+  Each seal goes to the Wazuh manager like an event, confirmed by the delivery guard (rule 100628, level 3): a copy
+  of the chain off the appliance. `esetlog verify-store` checks every file against its seal and the chain; the
+  self-check does it once a day and warns when a sealed file changed or the chain is broken (rule 100629, level
+  12). A seal shows that a file has not changed since it was sealed; whoever is root on the appliance can write a
+  file and its seals anew, which the copy at the manager shows (docs/OPERATIONS.md, "Seals of the event store").
+  Replay does not send seals again, and the state report does not count them as events.
+* `tests/seal/run.sh` (in `checks`): the seals, their chain, what is sent, and what `esetlog verify-store` finds.
+* Tests: `tests/receiver/run.sh` waits for the receiver's audit log before it checks it (the receiver writes it
+  after the event files, and the checks could come too early); `tests/seen/run.sh` and `tests/seal/run.sh` also run
+  as root where the account `esetlog` exists, and `tests/seal/run.sh` no longer depends on the minute it runs in.
+* `wazuh/eset-syslogger-check.sh`, run by hand by the administrator of the Wazuh manager (wazuh/README.md, "Checks
+  on the manager"): `rules` (the installed rules against the `SHA256SUMS` of a release, and the version they name:
+  the rules file now names its release in its header), `logtest` (sample events through `wazuh-logtest`), `index`
+  (the seals as the indexer holds them: hashes, the chain, and their sample events found among the alerts),
+  `template install|status` (the numbers of the state report mapped as numbers in new alerts indices). It is part of
+  the release's files. `tests/rules/run.sh` runs it on the manager, `index` and `template` against a stand-in of
+  the indexer.
+* SBOM: the list of components of the installer medium (`eset-syslogger-installer-<version>.cdx.json`, written by
+  the build) and of an installed appliance (`eset-syslogger-appliance-<version>.cdx.json`, made when the release is
+  signed from the appliance's package list) in CycloneDX 1.6: every Debian package with its version, the Debian
+  image and the Wazuh agent with their hashes (`scripts/sbom.py`). Both depend on the package lists and the
+  build-info only, are covered by `SHA256SUMS` and its signature, and `scripts/rebuild-release.sh` compares them bit
+  for bit.
+
 ## 1.3.0 (2026-12-17)
 
 * `esetlog status` and the state as JSON say how fast events are written, fed and confirmed (over about the last five

@@ -50,6 +50,11 @@ settle(){ # settle <lines>: wait until the event files hold that many lines
   for _ in $(seq 1 100); do [ "$(events | wc -l)" -ge "$1" ] && return 0; sleep 0.1; done; return 1
 }
 line(){ events | sed -n "${1}p"; }               # line <n> of the event files
+audit_lines(){ if [ -f "$T/esetlog/eset-audit.log" ]; then wc -l < "$T/esetlog/eset-audit.log"; else echo 0; fi; }   # lines of the audit log
+settle_audit(){ # settle_audit <lines>: wait until the audit log holds that many lines (the receiver writes it after
+  # the event files, so a check of the audit log right after settle can come too early)
+  for _ in $(seq 1 100); do [ "$(audit_lines)" -ge "$1" ] && return 0; sleep 0.1; done; return 1
+}
 val(){ printf '%s\n' "$1" | jq -r "$2" 2>/dev/null; }
 check(){ # check <what> <line> <jq condition>
   cases=$((cases + 1))
@@ -92,6 +97,7 @@ check "a client task created" "$(line 13)" '.event_type == "Audit_Event" and .do
 cases=$((cases + 1)); sleep 1
 grep -q '^create"' "$T/tasks-in.txt" 2>/dev/null && grep -q '^assign"' "$T/tasks-in.txt" 2>/dev/null && pass "client tasks: the creation and the run go to the task helper" || bad "the task helper got: $(cut -c1-120 "$T/tasks-in.txt" 2>/dev/null)"
 cases=$((cases + 1)); [ "$(wc -l < "$T/esetlog/heartbeat.log" 2>/dev/null)" = 1 ] && pass "heartbeat.log: one line" || bad "heartbeat.log: $(wc -l < "$T/esetlog/heartbeat.log" 2>/dev/null) lines"
+settle_audit 13
 cases=$((cases + 1)); st=$(grep -o 'status=[a-z]*' "$T/esetlog/eset-audit.log" | sort | uniq -c | tr -s ' ' | tr '\n' ',')
 case "$st" in *"8 status=ok,"*"1 status=truncated,"*"4 status=unparsed,"*) pass "audit log: $st" ;; *) bad "audit log statuses: $st" ;; esac
 cases=$((cases + 1)); ty=$(grep -o ' type=[^ ]*' "$T/esetlog/eset-audit.log" | sort | uniq -c | tr -s ' ' | tr '\n' ',')
@@ -126,13 +132,16 @@ echo "== a replayed event (esetlog replay): through the local socket, the same c
 rm -f "$T"/eset/* "$T"/esetlog/*
 start || { echo "the receiver did not start for the replay"; exit 1; }
 send "$(frame "$H5$BOM$threat")"; settle 1
-orig=$(events | tail -n 1); id=$(printf '%s' "$orig" | jq -r .collector_id); na=$(wc -l < "$T/esetlog/eset-audit.log")
+settle_audit 1
+orig=$(events | tail -n 1); id=$(printf '%s' "$orig" | jq -r .collector_id); na=$(audit_lines)
 # what esetlog-replay sends: the line as it was written, without its collector_id
 back=$(printf '%s' "$orig" | sed -E 's/,"collector_id":"-?[0-9]+"}$/}/')     # hash64 is signed
 logger -u "$T/inject.sock" -d --socket-errors=on --size 65000 -t esetlog-replay --id=4242 -- "$back"
 # an object of the appliance's own (esetlog-tasks) through the same socket: no mark
 logger -u "$T/inject.sock" -d --socket-errors=on --size 65000 -t esetlog-tasks -- '{"collector_event":"task_run","task_name":"replay-test"}'
 settle 3
+# the task object's audit line, then a second more: a line of the replay would have come with it
+settle_audit $((na + 1)); sleep 1
 rep=$(events | grep -F '"collector_replay"' | tail -n 1)
 check "the replayed event keeps its collector_id" "$rep" ".collector_id == \"$id\""
 check "  carries the replay's number" "$rep" '.collector_replay == "4242"'
@@ -143,13 +152,20 @@ cases=$((cases + 1)); [ "$(wc -l < "$T/esetlog/eset-audit.log")" = "$((na + 1))"
 cases=$((cases + 1)); own=$(tail -n 1 "$T/esetlog/eset-audit.log")
 case "$own" in *" peer=127.0.0.1 "*) pass "the appliance's own object has the peer 127.0.0.1 in the audit log (not counted as sent by ESET)" ;;
   *) bad "its audit line: ${own:0:120}" ;; esac
+# a seal of the event store (esetlog-seal) through the same socket: written as sent, with a collector_id, no mark
+seal='{"collector_event":"seal","seal_version":1,"chain":"c1","file":"eset-20261218-10.json","lines":2,"bytes":80,"sha256":"aa","samples":"1,2","prev":"none","seal":"bb","sealed":"2026-12-18T11:07:00Z"}'
+n0=$(events | wc -l)
+logger -u "$T/inject.sock" -d --socket-errors=on --size 65000 -t esetlog-seal -- "$seal"
+settle $((n0 + 1))
+check "a seal goes into the event files as sent, with a collector_id and no replay mark" "$(events | grep -F '"collector_event":"seal"' | tail -n 1)" \
+  '.collector_event == "seal" and .seal == "bb" and .lines == 2 and (.collector_id | test("^-?[0-9]+$")) and (has("collector_replay") | not)'
 stop
 
 echo "== ESET Cloud Office Security: its LogType is the type the audit log names"
 # without the tenant filter, which esetlog-render writes for the addresses of ESET PROTECT only
 rm -f "$T"/eset/* "$T"/esetlog/* "$T/tenant.conf"
 start || { echo "the receiver did not start for ESET Cloud Office Security"; exit 1; }
-send "$(frame "<14>1 $TS eu1.ecos.eset.com ECOS - - - $(tr -d '\r\n' < "$S/ecos-test.json")")"; settle 1
+send "$(frame "<14>1 $TS eu1.ecos.eset.com ECOS - - - $(tr -d '\r\n' < "$S/ecos-test.json")")"; settle 1; settle_audit 1
 check "a message of ESET Cloud Office Security as received, with collector_id" "$(line 1)" '.LogType == "scanResultLog" and (.collector_id | length) > 0'
 cases=$((cases + 1)); grep -q ' status=ok bytes=[0-9]* type=scanResultLog ' "$T/esetlog/eset-audit.log" 2>/dev/null &&
   pass "audit log: type=scanResultLog" || bad "its audit line: $(cut -c1-160 "$T/esetlog/eset-audit.log" 2>/dev/null)"

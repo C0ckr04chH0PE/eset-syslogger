@@ -344,6 +344,15 @@ single(){
   out=$(g a 'grep "^ev test " /var/lib/esetlog/seen' 2>&1)
   if grep -q '^ev test - ' <<< "$out" && grep -q '^ev test Test ' <<< "$out"; then ok "the summary of what ESET sends counts the stream: from the test source, type Test"
   else bad "the summary of what ESET sends: $(tr '\n' '|' <<< "$out")"; fi
+  # the seals of the event store (seal.sh): an empty hourly file of an hour long past (closed) is sealed by esetlog-seal
+  # (the current hour's file is not, it is still written); the seal reaches the manager like an event (rule 100628), and
+  # esetlog verify-store finds the files as sealed
+  out=$(g a 'f=/var/log/eset/eset-20261201-00.json; : > "$f"; chown esetlog:esetlog "$f"; chmod 0640 "$f"; touch -d "2026-12-01 01:00" "$f"; /usr/local/sbin/esetlog-seal | tail -n 1' 2>&1)
+  case "$out" in "seals sent to the receiver: "[1-9]*) ok "the hourly seal made and sent: ${out#seals sent to the receiver: }" ;; *) bad "the seal: $out" ;; esac
+  n=0; for _ in $(seq 1 24); do n=$(docker exec "$M" grep -c '"id":"100628"' /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
+  [ "${n:-0}" -gt 0 ] && ok "the seal arrived at the manager (rule 100628)" || bad "no seal at the manager (rule 100628)"
+  out=$(g a 'esetlog verify-store | tail -n 1' 2>&1)
+  case "$out" in *"chain intact"*", 0 changed, "*) ok "esetlog verify-store: $out" ;; *) bad "esetlog verify-store: $out" ;; esac
   g a 'systemctl start esetlog-state.service' >/dev/null 2>&1; n=0
   for _ in $(seq 1 12); do n=$(docker exec "$M" grep -c "\"id\":\"100627\"" /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
   [ "${n:-0}" -gt 0 ] && ok "the state of the appliance arrived at the manager (rule 100627)" || bad "no state of the appliance at the manager (rule 100627)"

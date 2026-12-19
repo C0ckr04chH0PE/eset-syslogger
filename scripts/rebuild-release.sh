@@ -15,8 +15,10 @@
 #   3. checks the signature of SHA256SUMS with the keys in the tag's own tree (release-key.pgp) and names the key
 #      that signed: compare it with the fingerprints in RELEASING.md;
 #   4. builds with the tag's installer/build-iso.sh (its pinned inputs, the agent named above);
-#   5. compares: the ISO and its package list with SHA256SUMS, the files for the Wazuh manager in the tree with
-#      SHA256SUMS, and the package the build wrote with what the release's signature covers.
+#   5. compares: the ISO, its package list, its build-info and the list of its components (CycloneDX) with
+#      SHA256SUMS, the list of an appliance's components made again from the published package list, the files for
+#      the Wazuh manager in the tree with SHA256SUMS, and the package the build wrote with what the release's
+#      signature covers. A file a release does not have (older releases) is said, not counted as a difference.
 # The releases before 1.2.0 were built from a folder that Docker Desktop shared into the build container, where
 # every file shows as executable, and their build carried the modes of a few files onto the medium: for them the
 # files of the clone are made executable before the build, so the medium comes out the same on any host. From 1.2.0
@@ -84,7 +86,14 @@ same(){ # same <file as the release names it> <the file built or in the tree>
 same "eset-syslogger-installer-$V.iso" "$W/src/out/eset-syslogger-installer-$V.iso"
 same "eset-syslogger-installer-$V.packages" "$W/src/out/eset-syslogger-installer-$V.packages"
 same "eset-syslogger-installer-$V.build-info" "$W/src/out/eset-syslogger-installer-$V.build-info"
-for f in eset-syslogger-rules.xml eset-syslogger-dedup.sh eset-syslogger-dedup-pipeline.json; do same "$f" "$W/src/wazuh/$f"; done
+same "eset-syslogger-installer-$V.cdx.json" "$W/src/out/eset-syslogger-installer-$V.cdx.json"
+# the components of the appliance: made again from the published package list and the build-info of this build
+if awk -v f="eset-syslogger-appliance-$V.cdx.json" '$2 == f {found = 1} END {exit !found}' "$W/SHA256SUMS" &&
+   curl -fsSL -o "$W/appliance.packages" "$DL/eset-syslogger-appliance-$V.packages" 2>/dev/null; then
+  ( cd "$W/src" && python3 scripts/sbom.py appliance "$V" "$W/appliance.packages" "out/eset-syslogger-installer-$V.build-info" ) > "$W/appliance.cdx.json"
+  same "eset-syslogger-appliance-$V.cdx.json" "$W/appliance.cdx.json"
+fi
+for f in eset-syslogger-rules.xml eset-syslogger-dedup.sh eset-syslogger-dedup-pipeline.json eset-syslogger-check.sh; do same "$f" "$W/src/wazuh/$f"; done
 # the signed package: the file as downloaded, and what its signature covers against the package of this build
 same "eset-syslogger-update-$V.pgp" "$W/eset-syslogger-update-$V.pgp"
 if "$GPG" --homedir "$G" --no-autostart --quiet --output "$W/signed-content" --decrypt "$W/eset-syslogger-update-$V.pgp" 2>/dev/null \

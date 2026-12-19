@@ -8,6 +8,9 @@ set -u
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$SRC/rootfs/usr/local/lib/esetlog/seen.sh"
 W=$(mktemp -d) || exit 2
+# readable for the receiver's account: run as root where the account esetlog exists (as after the tests that
+# install the appliance's files), the library reads the store with its rights
+chmod 755 "$W"
 trap 'rm -rf -- "${W:?}"' EXIT
 ESETLOG_SEEN=$W/seen; ESETLOG_SEEN_AUDIT=$W/eset-audit.log; ESETLOG_SEEN_BEAT=$W/heartbeat.log
 ESET_SYSLOG_SOURCES="20.170.86.116 4.184.232.0/24"; ECOS_SOURCES="51.144.165.221"; TEST_SOURCES="198.51.100.50"

@@ -4,6 +4,11 @@
 # Sourced by esetlog (rootfs/usr/local/sbin/esetlog), which sets CFG, TLS, PKI, LOGD, META, LIB, TASKD, TAUGHT
 # and VERSION, reads the configuration and the libraries first and runs as root (POSIX sh).
 
+cmd_verify_store(){ # esetlog verify-store: every event file against its seal and the chain of the seals (seal.sh)
+    [ $# -le 1 ] || { echo "usage: esetlog verify-store"; exit 1; }
+    seal_verify || exit 1
+}
+
 cmd_trace_event(){ # esetlog trace-event
     # where an event is on its way to the manager: the hourly file the receiver wrote it to, and whether it was fed
     # to the agent and confirmed by the manager (the positions of delivery/store.sh). The event files are read with

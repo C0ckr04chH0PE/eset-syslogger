@@ -12,7 +12,8 @@
 # The inputs are pinned in installer/build.env (a dated Debian image with its SHA-512, a snapshot.debian.org time
 # for the build tools and the live system, the container by digest, the Wazuh agent: the newest one or a version of
 # your choice), and SOURCE_DATE_EPOCH (default: the snapshot time) dates every file the build writes;
-# out/eset-syslogger-installer-<version>.packages lists the live system, BUILD-INFO on the medium the agent taken.
+# out/eset-syslogger-installer-<version>.packages lists the live system, BUILD-INFO on the medium the agent taken;
+# out/eset-syslogger-installer-<version>.cdx.json is the list of the medium's components (CycloneDX, scripts/sbom.py).
 # The ISO holds a minimal live system with the wizard (no network services, firewall drops everything), the
 # unmodified Debian cloud image as the appliance disk and the payload (rootfs/): everything the installation needs,
 # so the installer never touches the network.
@@ -308,6 +309,8 @@ OUT="out/eset-syslogger-installer-$VERSION${ANSWERS:+-unattended}.iso"; mv "$LB/
 [[ ! -f "$LB/live-image-amd64.packages" ]] || cp "$LB/live-image-amd64.packages" "${OUT%.iso}.packages"
 # what the medium was built from, as its BUILD-INFO says: a release publishes it next to the ISO
 cp "$LB/config/includes.binary/appliance/BUILD-INFO" "${OUT%.iso}.build-info"
+# the components of the medium as CycloneDX (scripts/sbom.py): from those two files only, so a rebuild gives the same
+[[ ! -f "${OUT%.iso}.packages" ]] || python3 scripts/sbom.py installer "$VERSION" "${OUT%.iso}.packages" "${OUT%.iso}.build-info" > "${OUT%.iso}.cdx.json"
 rm -rf --one-file-system "$LB"
 echo "== [5/5] done: $OUT ($(du -h "$OUT" | cut -f1)), Wazuh agent $WAZUH_VERSION"
 ( cd out && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" )
