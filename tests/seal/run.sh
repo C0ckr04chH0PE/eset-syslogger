@@ -56,7 +56,7 @@ check "what was printed" "$F1: sealed|$F2: sealed|$F3: sealed|seals sent to the 
 : > "$SENT"; seal_run "$NOW" > /dev/null
 check "a second run: nothing new, nothing sent again" "3 0" "$(grep -c . "$ESETLOG_SEALS") $(grep -c . "$SENT")"
 touch -d "@$(( NOW - 300 ))" "$ESETLOG_SEAL_STORE/$F4"; REFUSE=1; out=$(seal_run "$NOW"); rc=$?
-check "the receiver refuses: the seal is kept, the run fails" "4 1 0" "$(grep -c . "$ESETLOG_SEALS") $rc $(grep -c . "$SENT")"
+check "the receiver refuses: the seal is kept, the run stops early with nothing lost (2)" "4 2 0" "$(grep -c . "$ESETLOG_SEALS") $rc $(grep -c . "$SENT")"
 REFUSE=0; seal_run "$NOW" > /dev/null
 check "  and the next run sends it" "$F4 $(field "$F4" seal)" "$(jq -r .file "$SENT") $(cat "$ESETLOG_SEAL_SENT")"
 

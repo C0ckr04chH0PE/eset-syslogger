@@ -8,7 +8,9 @@
 # A seal proves that a file has not changed since it was sealed. Whoever is root on the appliance can write a file
 # and its seals anew; the copy at the manager is what shows it.
 #   seal_run [<now>]      seal every closed file that has none yet, oldest first, then send the seals not sent yet;
-#                         prints a line per seal; false when a seal could not be sent (it is sent with the next run)
+#                         prints a line per seal; 1 when a seal could not be made, 2 when the run stopped early with
+#                         nothing lost: another sealing runs, or the receiver did not take a seal (it is sent with
+#                         the next run)
 #   seal_verify [<now>]   check every file against its seal and the chain from its start: a line per finding and a
 #                         summary; false when a file's content changed or the chain is broken
 #   seal_content <file>   "<lines> <bytes> <sha256> <samples>" of the uncompressed content (samples: up to three
@@ -75,7 +77,7 @@ seal_run(){ # seal_run [<now>]: see the header; one run at a time (the timer and
   mkdir -p "$(dirname "$ESETLOG_SEAL_LOCK")" 2>/dev/null
   (
     if command -v flock >/dev/null 2>&1; then
-      exec 9> "$ESETLOG_SEAL_LOCK" && flock -w 60 9 || { echo "another sealing runs: nothing done"; exit 1; }
+      exec 9> "$ESETLOG_SEAL_LOCK" && flock -w 60 9 || { echo "another sealing runs: nothing done"; exit 2; }
     fi
     _seal_run_locked "$@"
   )
@@ -113,7 +115,7 @@ _seal_run_locked(){ # _seal_run_locked [<now>]: seal_run while the lock is held
   _sz_ok=0
   while IFS= read -r _sz_line; do
     [ -n "$_sz_line" ] || continue
-    _seal_send "$_sz_line" || { echo "the receiver did not take the seal of $(printf '%s' "$_sz_line" | jq -r .file): sent with the next run"; return 1; }
+    _seal_send "$_sz_line" || { echo "the receiver did not take the seal of $(printf '%s' "$_sz_line" | jq -r .file): sent with the next run"; return 2; }
     printf '%s\n' "$_sz_line" | jq -r .seal > "$ESETLOG_SEAL_SENT.new" && mv -f "$ESETLOG_SEAL_SENT.new" "$ESETLOG_SEAL_SENT"
     _sz_ok=$((_sz_ok + 1))
   done <<EOF

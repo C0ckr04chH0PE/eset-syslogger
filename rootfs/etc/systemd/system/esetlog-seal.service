@@ -1,5 +1,7 @@
 [Unit]
 Description=eset-syslogger: seals of the hourly event files (SHA-256, lines, a chain), sent to the Wazuh manager
+# the seals go into the receiver's local socket: after it, also when the timer catches up a missed run at a start
+After=rsyslog.service
 
 [Service]
 Type=oneshot
