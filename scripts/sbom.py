@@ -7,7 +7,8 @@
 A package list has one "<name>[:<arch>]<TAB><version>" line per Debian package (the live system of the installer,
 written by the build; the packages of an appliance installed from it, written by the release tests). The build-info
 file of the installer gives the date of the build's sources, the Debian image the appliance is made of and the Wazuh
-agent on the medium. The output depends on these files only: the same files give the same bytes (the serial number
+agent on the medium; the agent is listed once, as Wazuh's package with its hash, also when the package list of an
+appliance holds it. The output depends on these files only: the same files give the same bytes (the serial number
 is derived from them, the timestamp is the source date), so a rebuild of a release gives the same list.
 """
 import hashlib
@@ -52,8 +53,11 @@ def main():
     if len(sys.argv) != 5 or sys.argv[1] not in ("installer", "appliance"):
         raise SystemExit(__doc__)
     kind, version, plist, binfo = sys.argv[1:]
-    pkgs = packages(plist)
     info = build_info(binfo)
+    agent = re.match(r"^([0-9][0-9.]*(?:-[0-9]+)?)(?: \(sha256 ([0-9a-f]{64})\))?", info.get("wazuh agent", ""))
+    # the Wazuh agent is Wazuh's package, not Debian's: it is listed once, from the build-info with its hash, also when
+    # the package list (an installed appliance's) holds it
+    pkgs = [p for p in packages(plist) if not (agent and p[0] == "wazuh-agent")]
     components = [{"type": "library", "bom-ref": purl(n, a, v), "name": n, "version": v, "purl": purl(n, a, v)}
                   for n, a, v in pkgs]
     image = info.get("base image")
@@ -63,7 +67,6 @@ def main():
         if info.get("image sha512"):
             c["hashes"] = [{"alg": "SHA-512", "content": info["image sha512"]}]
         components.append(c)
-    agent = re.match(r"^([0-9][0-9.]*(?:-[0-9]+)?)(?: \(sha256 ([0-9a-f]{64})\))?", info.get("wazuh agent", ""))
     if agent:
         c = {"type": "application", "bom-ref": "wazuh-agent", "name": "wazuh-agent", "version": agent.group(1),
              "purl": f"pkg:deb/wazuh/wazuh-agent@{quote(agent.group(1), safe='')}?arch=amd64"}

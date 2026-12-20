@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.4.1 (2026-12-20)
+
+* SBOM of an installed appliance: the Wazuh agent was listed twice, once from the appliance's package list as if it
+  were a Debian package (`pkg:deb/debian/wazuh-agent`); it is now listed once, as Wazuh's package with its hash
+  (`pkg:deb/wazuh/wazuh-agent`). The list of the installer medium did not change.
+* `wazuh/eset-syslogger-check.sh index` shows a branch in a chain of seals (a seal followed by two, or a file sealed
+  twice: the event store written anew, or the appliance back from an older copy of its disk), with the line counts
+  of both seals of the file; in 1.4.0 it looked for gaps and wrong hashes only and reported such a chain as
+  without a gap. A second chain under the same agent name is named (an appliance installed again, or seals started
+  anew). `tests/rules/run.sh` fails a check that ends in a Python error.
+* HA pair, shared settings: a change made on a node always counts as newer than the settings it took from the other
+  node, also when its clock is behind the other node's (the version of a change is the time, but always above the
+  version held). When the other node keeps its own, newer settings (both nodes changed before either heard of the
+  other), `esetlog` says that this change will be undone and exits with 1; before, it said that the other node had
+  taken the change. A send of the settings that did not work is tried again after 15 seconds instead of a minute.
+  The pair test of `tests/vm` shows the pair log, the clocks and the settings version of both nodes when a setting
+  does not reach the other node.
+* `tests/vm`: the test build has a third key, which the ISO trusts and the later version takes away; a package
+  signed with it is refused after the upgrade and still after its rollback (the trusted keys never go back with
+  one).
+* Documentation:
+  * Restoring from a backup of the virtual machine (docs/OPERATIONS.md, "Restoring an appliance"; docs/HA.md): the
+    backup keeps the events that wait for the manager, static MAC addresses, what comes a second time, what the
+    seals show.
+  * Vulnerabilities in the appliance's components (docs/SECURITY.md): the manager's vulnerability detection with
+    the appliance's package inventory, Debian's security tracker, the Wazuh agent, the lists of components, no VEX.
+  * A compromised release key (RELEASING.md): the advisory, the revocation certificate, the release with the other
+    key, what administrators do, both keys lost.
+  * Rebuilds of the releases (docs/AUDIT.md): a table of every release's rebuild, how anyone builds a release again
+    outside GitHub, and how this compares with SLSA provenance.
+
 ## 1.4.0 (2026-12-19)
 
 * Seals of the event store: at 7 minutes past every hour the appliance seals each closed hourly event file, with

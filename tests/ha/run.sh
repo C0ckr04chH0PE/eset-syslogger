@@ -422,6 +422,10 @@ run a 'arping_free; rm -f /etc/esetlog/tls/server.crt' setup
 # the administration tool on a node of the pair: a change of a shared setting goes to the other node at once
 run_cli a '' set-retention 9
 run_cli a 'answer settings "ERROR the settings of this node count"' set-retention 10
+# the other node changed its settings before it heard of this change and keeps them: they come back and undo it
+run_cli a 'answer settings "OK not applied: the settings of this node count (version 1765900000, sent 1765400001)"' set-retention 10
+# settings taken over from the other node whose clock is ahead: the change made here still gets a newer version
+run_cli a 'echo 4102444800 > $V/settings.version' set-retention 9
 run_cli a '' ssh-keys-only
 run_cli a '' ssh-enable
 run_cli a '' ssh-disable

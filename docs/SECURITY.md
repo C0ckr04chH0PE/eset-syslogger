@@ -13,6 +13,35 @@ releases are not changed. A package upgrades an appliance of version 1.0.0 or la
 notes name a version to pass through. Between releases the appliance installs Debian's updates itself, every day
 ("Updates" there); the Wazuh agent keeps its version until `esetlog agent-upgrade`.
 
+## Release keys
+
+The upgrade package and the checksums of each release are signed with one of two OpenPGP release keys, each made on
+a smartcard of its own ([RELEASING.md](../RELEASING.md), "Release keys"). An appliance installs only a package signed
+with a key it trusts, and a rollback never brings back a key that a later version took away. When a release key is
+lost or compromised, an advisory on the Security tab of this repository says what to do (RELEASING.md, "A
+compromised release key").
+
+## Vulnerabilities in the appliance's components
+
+* The packages of a running appliance: its Wazuh agent reports them to the manager every day and at its start (the
+  system inventory, syscollector), and the manager's vulnerability detection, on by default since Wazuh 4.8, matches
+  them against Wazuh's vulnerability feed; Wazuh names Debian 13 among the systems it covers. What it finds is a
+  lead, not a verdict: Debian is the authority on its own packages, and its security tracker
+  (security-tracker.debian.org) says which vulnerabilities Debian fixed, in which version, and which do not affect
+  its packages.
+* Debian's packages are updated by the appliance itself every day (the update window), so between releases they are
+  as current as Debian's fixes. An ISO carries the packages of the day it was built; a new installation takes the
+  current ones in its first update window, within a day.
+* The Wazuh agent keeps its version: a release brings the newest Wazuh 4 agent of the day it was built, and `esetlog
+  agent-upgrade` changes it in between. An advisory of Wazuh about the agent is a reason for a release.
+* The lists of components of a release (CycloneDX, beside the ISO) name what the installer medium and an appliance
+  installed from it held on the day of the release, for the administrator's own tools. They name Debian's binary
+  packages, and Debian keeps its vulnerability data by source package, so the inventory that a running appliance
+  reports is the better input for a scanner.
+* No VEX documents are published: Debian's tracker holds the decisions about Debian's packages (fixed, not affected,
+  minor issue), and the project's own code (shell scripts and Wazuh rules) bundles no libraries: what it uses comes
+  as Debian's packages.
+
 ## Threat model
 
 The appliance sits between the internet (ESET's data centers) and the SIEM network. It is the only system that

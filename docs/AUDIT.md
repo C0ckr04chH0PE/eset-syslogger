@@ -55,11 +55,40 @@ the results of its file integrity monitoring and of the CIS configuration assess
 | Question | Evidence |
 |---|---|
 | Are these the published files? | `SHA256SUMS` and its signature `SHA256SUMS.asc`, made with one of the two release keys ([README.md](../README.md), "Verifying a download") |
-| Do they come from the published source? | a build of the release's tag gives the same ISO, package list and upgrade package bit for bit: `scripts/rebuild-release.sh`, or the workflow `rebuild` in a fork ([RELEASING.md](../RELEASING.md), "Pinned build inputs") |
+| Do they come from the published source? | a build of the release's tag gives the same ISO, package list and upgrade package bit for bit: `scripts/rebuild-release.sh`, or the workflow `rebuild` in a fork ([RELEASING.md](../RELEASING.md), "Pinned build inputs"); the rebuild of each release: "Rebuilds of the releases" below |
 | What went into the ISO? | `eset-syslogger-installer-<version>.build-info` (the Debian image with its checksum, the package snapshot, the build container, the Wazuh agent) and `.packages` (the installer's live system) |
 | What does an installed appliance consist of? | `eset-syslogger-appliance-<version>.packages`: the packages of an appliance installed from the ISO on the day of the release (an appliance takes Debian's updates every day, so a later one is newer; the manager's inventory shows the current state) |
 | How was it tested? | the release notes list the tests of the release; GitHub Actions runs the offline checks and the tools' transcripts on every push, the delivery through a real agent and manager for every tested agent version whenever the delivery code changes, and every week the appliance on virtual machines (`tests/vm`: installation, Secure Boot, streams with every event counted, restart, power cut, port scan, upgrade and rollback, HA pair, full event store, the upgrade from the latest release); from 1.2.1 on, a release is built only from a commit on which these workflows passed ([RELEASING.md](../RELEASING.md)) |
 | What changed? | [CHANGELOG.md](../CHANGELOG.md) |
+
+## Rebuilds of the releases
+
+Each release is built again from its tag after it is published, and the result is compared with what its signed
+`SHA256SUMS` names: the ISO, the package list of its live system and the content of the signed upgrade package, from
+1.4.0 on also the lists of components and the files for the Wazuh manager.
+
+| Release | Built again | Date | Result |
+|---|---|---|---|
+| 1.4.0 | workflow `rebuild`, [run 50587040791](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/50587040791) | 2026-12-20 | the same, bit for bit |
+| 1.3.0 | workflow `rebuild`, [run 50335147038](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/50335147038) | 2026-12-18 | the same, bit for bit |
+| 1.2.1 | workflow `rebuild`, [run 49713331582](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/49713331582) | 2026-12-16 | the same, bit for bit |
+| 1.2.0 | workflow `rebuild`, [run 49267336525](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/49267336525); the first run, 49265516167, stopped in the validation (the runner's AppArmor profile of rsyslogd: RELEASING.md, "Pinned build inputs") | 2026-12-14 | the same, bit for bit |
+| 1.1.1 | its tag built by hand on a Linux file system, as `scripts/rebuild-release.sh` does it | 2026-12-13 | the same ISO and upgrade package content |
+| 1.0.0 to 1.1.0 | not built again | | |
+
+These rebuilds run on GitHub or on the maintainer's machine. Anyone can do the same without them: the workflow
+`rebuild` in a fork of this repository, or on any Linux machine with git, curl, gpg and Docker
+`scripts/rebuild-release.sh https://github.com/C0ckr04chH0PE/eset-syslogger <tag>` (several gigabytes of space while
+it runs; exit status 0 when everything is the same). It checks the signature of the release's checksums with the
+keys in the tag's own tree and names the key that signed: compare it with the fingerprints in
+[RELEASING.md](../RELEASING.md).
+
+No provenance file in the format of SLSA is published. What such a file states is there in other forms: the source
+(the tag and its commit), the inputs of the build (the `.build-info` file: the Debian image with its checksum, the
+package snapshot, the build container, the Wazuh agent with its checksum), both covered by the release's signature,
+and the rebuilds above, which anyone can repeat, show that the tag gives the published files. The difference: a
+release is built on the maintainer's machine and signed with a key on a smartcard, not by a hosted build platform
+that signs what it built.
 
 ## Limits
 

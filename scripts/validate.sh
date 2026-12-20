@@ -207,18 +207,22 @@ rv=$(sed -n 's/^.*eset-syslogger rules, version \([0-9][0-9.]*\).*$/\1/p' wazuh/
 [ "$rv" = "$(cat VERSION)" ] && ok "the rules name version $rv" || fail "the rules name version ${rv:-none}, VERSION is $(cat VERSION)"
 bash -n wazuh/eset-syslogger-check.sh && ok "wazuh/eset-syslogger-check.sh: syntax" || fail "wazuh/eset-syslogger-check.sh: syntax"
 # the list of components (scripts/sbom.py): the same input gives the same bytes, CycloneDX 1.6 with one component per
-# package, the Debian image and the Wazuh agent
+# package, the Debian image and the Wazuh agent (once, as Wazuh's package, also when the package list of an installed
+# appliance holds it)
 if command -v python3 >/dev/null; then
   sb=$(mktemp -d)
-  printf 'acl\t2.3.2-2+b1\nlibc6:amd64\t2.41-12\n' > "$sb/p"
+  printf 'acl\t2.3.2-2+b1\nlibc6:amd64\t2.41-12\nwazuh-agent\t4.14.11-1\n' > "$sb/p"
   printf 'eset-syslogger installer 0\nsource date:   2026-12-09T18:00:00Z\nbase image:    debian-13.qcow2\nimage sha512:  %0128d\nwazuh agent:   4.14.11-1 (sha256 %064d)\n' 0 0 > "$sb/b"
   python3 scripts/sbom.py installer 0 "$sb/p" "$sb/b" > "$sb/1" && python3 scripts/sbom.py installer 0 "$sb/p" "$sb/b" > "$sb/2" &&
+    python3 scripts/sbom.py appliance 0 "$sb/p" "$sb/b" > "$sb/3" &&
     cmp -s "$sb/1" "$sb/2" && python3 -c 'import json, sys
-b = json.load(open(sys.argv[1])); c = b["components"]
-assert b["bomFormat"] == "CycloneDX" and b["specVersion"] == "1.6" and b["metadata"]["timestamp"] == "2026-12-09T18:00:00Z"
-assert [x["purl"] for x in c if x["type"] == "library"] == ["pkg:deb/debian/acl@2.3.2-2%2Bb1?distro=debian-13", "pkg:deb/debian/libc6@2.41-12?arch=amd64&distro=debian-13"]
-assert {x["name"] for x in c if x["type"] != "library"} == {"debian-13.qcow2", "wazuh-agent"}' "$sb/1" \
-    && ok "scripts/sbom.py: the same lists give the same bytes, CycloneDX 1.6 with every package" || fail "scripts/sbom.py"
+for f in sys.argv[1:]:
+    b = json.load(open(f)); c = b["components"]
+    assert b["bomFormat"] == "CycloneDX" and b["specVersion"] == "1.6" and b["metadata"]["timestamp"] == "2026-12-09T18:00:00Z"
+    assert [x["purl"] for x in c if x["type"] == "library"] == ["pkg:deb/debian/acl@2.3.2-2%2Bb1?distro=debian-13", "pkg:deb/debian/libc6@2.41-12?arch=amd64&distro=debian-13"]
+    assert {x["name"] for x in c if x["type"] != "library"} == {"debian-13.qcow2", "wazuh-agent"}
+    assert [x["purl"] for x in c if x["name"] == "wazuh-agent"] == ["pkg:deb/wazuh/wazuh-agent@4.14.11-1?arch=amd64"]' "$sb/1" "$sb/3" \
+    && ok "scripts/sbom.py: the same lists give the same bytes, CycloneDX 1.6 with every package, the Wazuh agent once" || fail "scripts/sbom.py"
   rm -rf "$sb"
 else echo "SKIP scripts/sbom.py (python3 not installed)"; fi
 

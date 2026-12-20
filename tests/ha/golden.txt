@@ -1772,7 +1772,95 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 105: node a: esetlog [ssh-keys-only]
+### 105: node a: esetlog [set-retention] [10]
+case: answer settings "OK not applied: the settings of this node count (version 1765900000, sent 1765400001)"
+exit 1
+[1mretention: 10 days[0m
+note: the other node of the HA pair kept its own settings, which changed there after it last heard from this node (there: version <EPOCH>, this change: version <EPOCH>); they come back here within about a minute and undo this change: make it again then (esetlog ha status shows when both nodes are in step)
+-- files:
+  changed /etc/esetlog/config
+    < RETENTION_DAYS='7'
+    > RETENTION_DAYS='10'
+  changed /var/lib/esetlog/ha/settings.version
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	MTA=
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	<EPOCH>
+  | __FROM	a
+  | __FRESH	no
+### 106: node a: esetlog [set-retention] [9]
+case: echo 4102444800 > $V/settings.version
+exit 0
+[1mretention: 9 days[0m
+[1mthe other node of the HA pair took the change too[0m
+-- files:
+  changed /etc/esetlog/config
+    < RETENTION_DAYS='7'
+    > RETENTION_DAYS='9'
+  changed /var/lib/esetlog/ha/settings.version
+    < 4102444800
+    > 4102444802
+-- calls:
+ssh request settings
+  | FQDN	c3lzbG9nLmV4YW1wbGUudGVzdA==
+  | CERT_IP_SAN	
+  | CERT_DAYS	NzMw
+  | ESET_REGION	ZGU=
+  | ESET_SYSLOG_SOURCES	MjAuMTcwLjg2LjExNiA0LjE4NC4yMzIuMTMz
+  | ECOS_REGION	
+  | ECOS_SOURCES	
+  | TEST_SOURCES	
+  | ESET_TENANT_ID	MDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAx
+  | WAZUH_MANAGER	MTkyLjAuMi4yMA==
+  | WAZUH_AGENT_GROUP	ZXNldA==
+  | RETENTION_DAYS	OQ==
+  | EVENTS_MAX_MB	NDA5Ng==
+  | DISK_HIGHWATER	ODA=
+  | APT_MIRRORS	
+  | UPDATE_HOUR	NA==
+  | AUTO_REBOOT	eWVz
+  | HA_VIP	MTk4LjUxLjEwMC4yMC8yNA==
+  | HA_PREFER	
+  | EDR_RECOMMEND	
+  | TIMEZONE	VVRD
+  | DNS_SERVERS	MTk4LjUxLjEwMC41Mw==
+  | NTP_SERVERS	
+  | SSH_ALLOWED_FROM	MTkyLjAuMi4wLzI0
+  | SSH_PASSWORD_LOGIN	bm8=
+  | __AUTHD	ZW5yb2xsLXBhc3N3b3Jk
+  | __TAUGHT	TmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEK
+  | __SSHKEYS	c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSVRFU1RLRVlURVNUS0VZVEVTVEtFWVRFU1RLRVlURVNUS0VZVEVTVCB0ZXN0QGV4YW1wbGUK
+  | __VERSION	4102444802
+  | __FROM	a
+  | __FRESH	no
+### 107: node a: esetlog [ssh-keys-only]
 exit 0
 SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
 [1mSSH accepts keys only from now on[0m
@@ -1821,7 +1909,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 106: node a: esetlog [ssh-enable]
+### 108: node a: esetlog [ssh-enable]
 exit 0
 SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
 rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
@@ -1883,7 +1971,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 107: node a: esetlog [ssh-disable]
+### 109: node a: esetlog [ssh-disable]
 exit 0
 rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
 [1mSSH disabled (server stopped and masked; esetlog ssh-enable turns it on again) and the administrator's key removed[0m
@@ -1941,7 +2029,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 108: node a: esetlog [ssh-keys-only]
+### 110: node a: esetlog [ssh-keys-only]
 case: touch $SIM/no-openssh $SIM/apt-fails
 exit 1
 ERROR: the SSH setup failed: the configuration is unchanged
@@ -1950,9 +2038,9 @@ ERROR: the SSH setup failed: the configuration is unchanged
 -- calls:
 dpkg-query --status -- openssh-server
 apt-get -y -q install openssh-server
-### 109: node a: esetlog-state, its HA part
+### 111: node a: esetlog-state, its HA part
 {"ha_mode":"a","ha_role":"BACKUP","ha_role_since":"<TIME>","ha_hold":"no","ha_paired":"yes","ha_peer_role":"MASTER","ha_peer_age_s":"under 15","ha_settings":"same","ha_certificate":"same"}
-### 110: node a: esetlog [set-state-report] [off]
+### 112: node a: esetlog [set-state-report] [off]
 exit 0
 [1mstate report off: nothing is written for the Wazuh manager (esetlog status --json still shows the state)[0m
 [1mthe other node of the HA pair took the change too[0m
@@ -1994,7 +2082,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 111: node a: esetlog-ha [daemon]
+### 113: node a: esetlog-ha [daemon]
 case: settings_from 1765500000 TEST_SOURCES=20.170.0.0/16 > $V/inbox/113.settings; chown esetlog-peer $V/inbox/113.settings
 exit 143
 -- files:

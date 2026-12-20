@@ -610,7 +610,7 @@ side of the manager: the appliance never needs them.
 |---|---|
 | `eset-syslogger-check.sh rules [SHA256SUMS]` | the installed rules file: the release it names (`eset-syslogger rules, version` in its header), its SHA-256 and, given the `SHA256SUMS` of a release (verified with gpg first), whether it is that release's file |
 | `eset-syslogger-check.sh logtest` | a sample of each kind the appliance delivers (a test message of ESET PROTECT and of ESET Cloud Office Security, a failed console login, a heartbeat, a seal, the state report, the warning of a silent feed) through `wazuh-logtest`: the rule and level each gets against the ones these rules give it |
-| `eset-syslogger-check.sh index [days]` | the seals of the last days (default 2) as the indexer holds them (rule 100628): each seal's hash computed again from its fields, the chain of each appliance without a gap, and the sample `collector_id` each seal names found among the alerts, so that the events of the sealed files are known to have reached the index |
+| `eset-syslogger-check.sh index [days]` | the seals of the last days (default 2) as the indexer holds them (rule 100628): each seal's hash computed again from its fields, the chain of each appliance without a gap and without a branch, and the sample `collector_id` each seal names found among the alerts, so that the events of the sealed files are known to have reached the index |
 | `eset-syslogger-check.sh template install\|status` | an index template that maps the numbers of the state report (`data.collector_state.*`, rule 100627) as numbers, so that they can be charted; it applies to the daily indices made from then on, those made before keep text |
 
 `index` and `template` reach the indexer as `eset-syslogger-dedup.sh` does: `INDEXER_URL` (default
@@ -618,6 +618,9 @@ side of the manager: the appliance never needs them.
 `INDEXER_CA` (default: the CA in Filebeat's settings), `INDEXER_INSECURE=1` to skip the certificate check. The exit
 status is 0 when everything is as expected and 1 when not. A gap in a chain is a seal whose seal before is not in the
 indexer: it was lost on the way (the delivery guard confirms seals like events, so look at the appliance's
-`esetlog verify-store` and its feed), or it lies before the days asked for (ask for more days). A sample event
-missing from the alerts is an event of a sealed file that the manager received but the indexer does not hold, or one
-the rules did not raise an alert for.
+`esetlog verify-store` and its feed), or it lies before the days asked for (ask for more days). A branch is a seal
+followed by two seals, or a file sealed twice: an appliance seals one file at a time and never seals a file again, so
+its event store was written anew from that point, or the appliance came back from an older copy of its disk (a
+restored backup of its virtual machine). The line counts of the two seals of a file show what the indexer holds that
+the appliance no longer has. A sample event missing from the alerts is an event of a sealed file that the manager
+received but the indexer does not hold, or one the rules did not raise an alert for.

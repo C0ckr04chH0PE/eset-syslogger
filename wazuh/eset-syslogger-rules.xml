@@ -3,7 +3,7 @@
   events, heartbeats and messages in other formats, ESET Cloud Office Security messages (JSON lines from
   /var/log/eset/eset-*.json, decoded by the built-in json decoder) and the appliance's own logs. Rule IDs
   100500-100889.
-  eset-syslogger rules, version 1.4.0 (wazuh/eset-syslogger-check.sh rules names it)
+  eset-syslogger rules, version 1.4.1 (wazuh/eset-syslogger-check.sh rules names it)
 
   Install: copy to /var/ossec/etc/rules/ on the manager, chown root:wazuh, chmod 660, check with wazuh-analysisd -t,
   restart the manager. Test: wazuh-logtest -l /var/log/eset/eset-20260101-00.json (rule 100600 requires that

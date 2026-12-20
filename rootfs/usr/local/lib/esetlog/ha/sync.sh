@@ -192,7 +192,9 @@ reconcile(){
   if [ "$P_SDIG" != "$C_SDIG" ]; then
     _v=$(ha_settings_version)
     if [ "$_rk_me" -gt "$_rk_pe" ] || { [ "$_rk_me" = "$_rk_pe" ] && { [ "$_v" -gt "$P_SVER" ] || { [ "$_v" = "$P_SVER" ] && [ "${HA_MODE:-}" = a ]; }; }; }; then
-      if [ $(( _t - PUSH_S )) -ge 60 ]; then PUSH_S=$_t; send settings; fi
+      # once a minute; after a send that did not work (send-settings.err), again after 15 seconds
+      _spw=60; [ ! -s "$RUN/send-settings.err" ] || _spw=15
+      if [ $(( _t - PUSH_S )) -ge "$_spw" ]; then PUSH_S=$_t; send settings; fi
     fi
     [ "$SDIFF" -gt 0 ] || SDIFF=$_t
     if [ $(( _t - SDIFF )) -ge 600 ] && [ "$SDIFF_REP" = 0 ]; then ha_log "SETTINGS DIFFER between the nodes for 10 minutes (esetlog ha status; esetlog ha sync sends this node's settings)"; SDIFF_REP=1; fi

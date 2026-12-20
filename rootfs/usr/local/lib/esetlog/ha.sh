@@ -113,8 +113,12 @@ ha_settings_digest(){ ha_settings_dump | sha256sum | cut -c1-16; }
 # ha_settings_version: when the shared settings last changed here or were taken over
 # (epoch seconds; 0: the installer's)
 ha_settings_version(){ cat "$ESETLOG_HA_VAR/settings.version" 2>/dev/null || echo 0; }
-ha_settings_touch(){ # the shared settings change on this node now (esetlog set-..., by hand): the newer version wins
-  { mkdir -p "$ESETLOG_HA_VAR" && date +%s > "$ESETLOG_HA_VAR/settings.version.$$" && mv -f "$ESETLOG_HA_VAR/settings.version.$$" "$ESETLOG_HA_VAR/settings.version"; } 2>/dev/null; }
+ha_settings_touch(){ # the shared settings change on this node now (esetlog set-..., by hand): the newer version wins.
+  # The time now, but always above the version held: settings taken over from the other node carry its version, and a
+  # change made here after them has to count as newer also when this node's clock is behind the other one's
+  _ha_sv=$(ha_settings_version); case "$_ha_sv" in ''|*[!0-9]*) _ha_sv=0 ;; esac
+  _ha_sn=$(date +%s); [ "$_ha_sn" -gt "$_ha_sv" ] || _ha_sn=$((_ha_sv + 1))
+  { mkdir -p "$ESETLOG_HA_VAR" && echo "$_ha_sn" > "$ESETLOG_HA_VAR/settings.version.$$" && mv -f "$ESETLOG_HA_VAR/settings.version.$$" "$ESETLOG_HA_VAR/settings.version"; } 2>/dev/null; }
 # ha_identity_fp: the server certificate's SHA-256 fingerprint, shortened to 32 hex digits
 ha_identity_fp(){ openssl x509 -in /etc/esetlog/tls/server.crt -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d ':' | cut -c1-32; }
 ha_identity_version(){ # when the certificate changed on this node (renewal, import, restore: the time of its file);

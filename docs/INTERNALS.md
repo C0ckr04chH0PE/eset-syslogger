@@ -210,6 +210,7 @@ kept.
 | `/run/esetlog/ha/agent-down-since` | the agent has had no manager since |
 | `/run/esetlog/ha/takeover-planned`, `/run/esetlog/ha/switchover-out` | a planned switchover in progress |
 | `/run/esetlog/ha/update-requested`, `/run/esetlog/ha/settings.applied` | the other node asked for the update window; settings it sent were applied |
+| `/run/esetlog/ha/send-settings.err` | the answer of the other node to the last send of the settings that did not work (gone after one that did); while it is there, the settings are sent again after 15 seconds instead of a minute |
 | `/run/esetlog/ha/update-ready` | the rounds in a row in which this node was found healthy after its update restart (it reports after fifteen) |
 | `/run/esetlog/ha/upgrade-runs-here` | the other node sent a package of the version this node runs already: its next update window is answered at once |
 | `/run/esetlog/ha/pair-status`, `/run/esetlog/ha/pair-www` | the pairing's progress |

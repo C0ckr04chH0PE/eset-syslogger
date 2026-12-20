@@ -147,8 +147,10 @@ the lowest priority as it reads the whole event store, and warns when a sealed f
 
 A seal shows that a file has not changed since it was sealed, nothing more: whoever is root on the appliance can
 write a file and its seals anew. The seals are worth something as evidence through the copy at the manager, which
-the appliance cannot change once the manager has confirmed it. Each node of an HA pair seals its own files, in a
-chain of its own.
+the appliance cannot change once the manager has confirmed it: seals written anew after the manager holds the old
+ones leave a gap or a branch in the chain there, or a second chain of the appliance's agent
+(`eset-syslogger-check.sh index`, [wazuh/README.md](../wazuh/README.md) section 7). Each node of an HA pair seals its
+own files, in a chain of its own.
 
 ## Delivery to the manager
 
@@ -264,6 +266,10 @@ upgrade package (see below). The two nodes of an HA pair update in step, so that
 address: the standby node first, then the active node, which hands the address over first when its update restarts
 the receiver or the machine ([HA.md](HA.md), "Updates"). With ESET's products on the appliance a new kernel gets
 ESET's kernel modules built and signed before the restart ([EDR.md](EDR.md)).
+
+The vulnerability detection of the Wazuh manager matches the package inventory the appliance's agent reports against
+Wazuh's feed; Debian's security tracker says what Debian has fixed and in which version ([SECURITY.md](SECURITY.md),
+"Vulnerabilities in the appliance's components").
 
 ## Upgrading the appliance
 
@@ -438,8 +444,12 @@ replaces it.
 
 ## Restoring an appliance
 
-The appliance holds nothing that needs a backup of its own: the events are in the Wazuh indexer, and an appliance
-whose disk is lost is installed again. Keep, outside the appliance:
+The events are in the Wazuh indexer once the manager has confirmed them; until then they wait on the appliance's
+disk, seconds while the manager answers and everything since it stopped answering during an outage of the manager.
+A backup of the appliance's virtual machine, or the hypervisor's replication of its disk (Hyper-V Replica, the
+storage replication of Proxmox), keeps those as well: that is the reason to back the appliance up ("From a backup of
+the virtual machine" below). Without one, an appliance whose disk is lost is installed again. Keep, outside the
+appliance:
 
 * the answers of the installation (the answers file, which holds passwords, or the values `esetlog show-config`
   prints) and what was changed later with `esetlog set-...`;
@@ -464,6 +474,24 @@ minutes in the tests; longer breaks are not known).
 A node of an HA pair: [HA.md](HA.md), "Replacing a node". The node that kept running gives the reinstalled one the
 certificate of the pair and the shared settings, so the ESET consoles need nothing new. Both nodes lost at once:
 as two new nodes, with a new root CA for the consoles.
+
+### From a backup of the virtual machine
+
+* Give the appliance's network adapters static MAC addresses: the appliance finds its interfaces by the MAC
+  addresses it saw at its first start, and comes up without network when they change. Hyper-V gives dynamic ones by
+  default, which can change when a machine is restored or moved; Proxmox and VMware keep them in the machine's
+  configuration.
+* The restored appliance feeds what had not been confirmed at the time of the backup, and goes on as before. What it
+  received after the backup and the manager had not confirmed is lost; what the manager confirmed between the
+  backup and the restore comes a second time. The indexer can keep each ESET event once
+  ([wazuh/README.md](../wazuh/README.md), section 6); a copy of a mailing alert that comes more than 15 minutes
+  later is mailed again (section 1 there, "The same event twice").
+* Its chain of seals goes on from the newest seal in the backup, while the manager's index also holds the seals made
+  after it: `eset-syslogger-check.sh index` shows that as a branch, with the line counts of both seals of the hour
+  of the backup.
+* A node of an HA pair restored this way comes back as standby: it takes the newer shared settings and certificate
+  from the other node and feeds its own waiting events through its agent. When the pair was upgraded after the
+  backup, upgrade the restored node too (`esetlog ha status` shows the versions of both nodes).
 
 ## Troubleshooting
 

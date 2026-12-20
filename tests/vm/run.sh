@@ -5,7 +5,8 @@
 #   tests/vm/run.sh <scenario> <directory>     <directory>: a test build made by tests/vm/build.sh
 # The directory holds installer.iso and the file versions (this version, a later one), and what a scenario needs
 # of: update-next.pgp (the later version), update-this.pgp (this version), update-other.pgp and update-broken.pgp
-# (packages an appliance must refuse), test-key.pgp. The steps that need a missing file are left out, so a
+# (packages an appliance must refuse), update-removed.pgp (signed with a key the later version takes away: refused
+# after the upgrade and after its rollback), test-key.pgp. The steps that need a missing file are left out, so a
 # directory with the signed files of a release (its ISO as installer.iso, its package as update-this.pgp, no test
 # key) tries the release itself: single installs it, from-release upgrades the release before it with its package.
 # Scenarios:
@@ -135,7 +136,7 @@ docker run -d --init --name "$C" --network "$NET" --device /dev/kvm --device /de
   -v "$(dv "$SRC"):/src:ro" "$IMG" sleep infinity >/dev/null || exit 2
 # the files go in with docker cp (a large file read through a shared folder fails on some hosts)
 docker cp -q "$(dv "$ISO")" "$C:/iso/installer.iso" || exit 2
-for f in update-this update-next update-other update-broken test-key; do
+for f in update-this update-next update-other update-removed update-broken test-key; do
   [ ! -f "$B/$f.pgp" ] || docker cp -q "$(dv "$B/$f.pgp")" "$C:/pkg/$f.pgp" || exit 2
 done
 vm net "$MIP" "$PASSWORD" "$RUN" || { echo "the test network could not be made"; exit 2; }
@@ -262,6 +263,15 @@ stream(){ # stream <what> <sender> <target> <marker> <rate> <seconds>: a stream 
 hastate(){ # hastate <node>: paired, role, the other node's role, settings and certificate in step, as the state says
   g "$1" 'esetlog status --json | jq -r ".collector_state | \"\(.ha_paired) \(.ha_role) \(.ha_peer_role) \(.ha_settings) \(.ha_certificate)\""' 2>/dev/null; }
 role(){ g "$1" 'esetlog ha role --short' 2>/dev/null; }
+ha_diag(){ # ha_diag <what esetlog said to the change>: why a shared setting did not reach the other node: the end of
+  # esetlog's answer, then the clock and the settings version of each node beside the host's clock, and its pair log
+  echo "       esetlog said: $(printf '%s' "$1" | tail -n 2 | tr '\n' ' ' | cut -c1-400)"
+  for n in a b; do
+    echo "       node $n (host clock $(date +%s.%N)):"
+    g "$n" 'echo "clock $(date +%s.%N), settings version $(cat /var/lib/esetlog/ha/settings.version 2>/dev/null)"; esetlog-ha log 20' 2>/dev/null \
+      | cut -c1-300 | sed 's/^/         /'
+  done
+}
 connected(){ # connected <node> <seconds>: until the appliance's agent is connected to the manager
   local t0; t0=$(date +%s)
   while [ $(( $(date +%s) - t0 )) -lt "$2" ]; do
@@ -303,7 +313,7 @@ upgrade_under_stream(){ # upgrade_under_stream <package> <version> <sender> <mar
 
 # --- scenarios --------------------------------------------------------------------------------------------------
 single(){
-  local out boot now before s n
+  local out boot now before s n iv
 
   phase "installation from the ISO, unattended, and the first start (variant $VARIANT)"
   vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
@@ -413,12 +423,20 @@ single(){
 
     phase "upgrade to $NEXT under a stream"
     upgrade_under_stream update-next "$NEXT" s5 "${R}E"
+    # a key the new version no longer trusts (a lost or compromised release key: RELEASING.md, "Release keys")
+    if [ -f "$B/update-removed.pgp" ]; then
+      iv=$IVER; IVER=$NEXT
+      upgrade_refused a update-removed "a package signed with the key $NEXT took away" "does not verify"
+      IVER=$iv
+    fi
 
     phase "rollback to $V"
     boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
     out=$(g a 'esetlog upgrade rollback' 2>&1); echo "       $(grep . <<< "$out" | tail -n 1)"
     if version_is a "$V" 300 && vm wait-up a 300 "$boot"; then ok "version $V is back, the appliance restarted"; else bad "version $V did not come back"; fi
     settled a 240 || true
+    # the trusted keys do not go back with a rollback: the key stays away although version $V trusted it
+    [ ! -f "$B/update-removed.pgp" ] || upgrade_refused a update-removed "after the rollback, a package signed with that key" "does not verify"
     doctor a "after the rollback"
     stream "stream after the rollback" s6 "$WANA" "${R}F" 10 20
   fi
@@ -458,18 +476,18 @@ pair(){
   stream "stream to the shared address" s1 "$VIP" "${R}A" 10 30
 
   phase "a setting changed on one node reaches the other"
-  g "$sby" 'esetlog set-test-sources "198.51.100.1 198.51.100.7"' >/dev/null 2>&1; x=""
+  said=$(g "$sby" 'esetlog set-test-sources "198.51.100.1 198.51.100.7"' 2>&1); x=""
   for _ in $(seq 1 12); do x=$(g "$act" 'esetlog show-config | grep TEST_SOURCES' 2>/dev/null); case "$x" in *198.51.100.7*) break ;; esac; sleep 5; done
-  case "$x" in *198.51.100.7*) ok "set on the standby node, in the configuration of the active node: $x" ;; *) bad "a setting of the standby node did not reach the active node: ${x:-no answer}" ;; esac
-  g "$act" 'esetlog set-test-sources "198.51.100.1"' >/dev/null 2>&1; x=""
+  case "$x" in *198.51.100.7*) ok "set on the standby node, in the configuration of the active node: $x" ;; *) bad "a setting of the standby node did not reach the active node: ${x:-no answer}"; ha_diag "$said" ;; esac
+  said=$(g "$act" 'esetlog set-test-sources "198.51.100.1"' 2>&1); x=""
   for _ in $(seq 1 12); do x=$(g "$sby" 'esetlog show-config | grep TEST_SOURCES' 2>/dev/null); case "$x" in *198.51.100.7*|"") ;; *) break ;; esac; sleep 5; done
-  case "$x" in *198.51.100.7*|"") bad "a setting of the active node did not reach the standby node: ${x:-no answer}" ;; *) ok "set back on the active node, in the configuration of the standby node: $x" ;; esac
-  g "$act" 'esetlog set-state-report off' >/dev/null 2>&1; x=""
+  case "$x" in *198.51.100.7*|"") bad "a setting of the active node did not reach the standby node: ${x:-no answer}"; ha_diag "$said" ;; *) ok "set back on the active node, in the configuration of the standby node: $x" ;; esac
+  said=$(g "$act" 'esetlog set-state-report off' 2>&1); x=""
   for _ in $(seq 1 12); do x=$(g "$sby" 'esetlog show-config | grep STATE_REPORT' 2>/dev/null); case "$x" in *no*) break ;; esac; sleep 5; done
-  case "$x" in *no*) ok "the state report turned off on the active node is off on the standby node ($x)" ;; *) bad "the state report turned off on the active node: the standby node has ${x:-no answer}" ;; esac
-  g "$act" 'esetlog set-state-report on' >/dev/null 2>&1; x=""
+  case "$x" in *no*) ok "the state report turned off on the active node is off on the standby node ($x)" ;; *) bad "the state report turned off on the active node: the standby node has ${x:-no answer}"; ha_diag "$said" ;; esac
+  said=$(g "$act" 'esetlog set-state-report on' 2>&1); x=""
   for _ in $(seq 1 12); do x=$(g "$sby" 'esetlog show-config | grep STATE_REPORT' 2>/dev/null); case "$x" in *yes*) break ;; esac; sleep 5; done
-  case "$x" in *yes*) ok "and on again on both ($x)" ;; *) bad "the state report turned on again on the active node: the standby node has ${x:-no answer}" ;; esac
+  case "$x" in *yes*) ok "and on again on both ($x)" ;; *) bad "the state report turned on again on the active node: the standby node has ${x:-no answer}"; ha_diag "$said" ;; esac
 
   phase "power cut of the active node (node $act) under a stream of 20 events a second to the shared address"
   vm send s2 "$VIP" "${R}B" --rate 20 --seconds 200 --ca /w/ca.pem --name syslog.vm.test

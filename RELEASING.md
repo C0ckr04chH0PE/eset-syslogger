@@ -34,7 +34,9 @@ an upgrade with the package of an appliance that runs the previous release. A re
    `wazuh/eset-syslogger-dedup.sh` with `wazuh/eset-syslogger-dedup-pipeline.json`,
    `wazuh/eset-syslogger-check.sh`, `SHA256SUMS` and `SHA256SUMS.asc`.
 10. Start the workflow `rebuild` for the new tag (Actions, "Run workflow"): it builds the tag again and compares
-    the result with the published checksums ([Pinned build inputs](#pinned-build-inputs)).
+    the result with the published checksums ([Pinned build inputs](#pinned-build-inputs)). Add its run to the table
+    in [docs/AUDIT.md](docs/AUDIT.md), "Rebuilds of the releases", with the next commit; the release notes link
+    that table.
 
 The signing scripts call `gpg`; `GPG` names another one, for example Gpg4win's from Git Bash on Windows:
 `GPG="/c/Program Files/GnuPG/bin/gpg.exe" ./installer/sign-release.sh <key id>`.
@@ -54,6 +56,29 @@ Either key signs, so a lost or broken smartcard does not stop upgrades: the next
 key, carries a `release-key.pgp` without the lost key and with a new second one. The keys do not expire: an
 appliance knows only the copy built into its ISO, and a key that has expired there makes it refuse every later
 package.
+
+### A compromised release key
+
+A release key counts as compromised when its smartcard is stolen, its PIN is known to someone else, or a package
+or a `SHA256SUMS.asc` turns up that its holder did not sign. Whoever holds such a key can sign packages that every
+appliance trusting it installs, so the key has to leave the appliances:
+
+1. A security advisory on this repository (Security tab) and a notice at the top of the README name the key's
+   fingerprint and the releases it signed that stay genuine, with their `SHA256SUMS`. Any other file signed with
+   that key is not to be trusted, whatever date its signature carries.
+2. The key's revocation certificate, made when the key was generated and kept offline, is published with the
+   advisory: `gpg --import` of it makes `gpg --verify` report the key as revoked.
+3. A release signed with the other key carries a `release-key.pgp` without the compromised key and with a new second
+   key. An appliance that installs it no longer trusts the compromised key, also after a rollback: the trusted keys
+   never go back with one (`esetlog-upgrade`; `tests/vm` checks both).
+4. Administrators check which key signed the files they keep (`gpg --verify` names it), look in each appliance's
+   upgrade log (`/var/log/esetlog/upgrade.log`) for a version that is not on the releases page, install the new
+   release on every appliance, and install no file signed with the compromised key that the advisory does not name.
+
+When both keys are compromised or lost, no signed package can move the appliances to new keys. Each appliance then
+needs either a new installation from an ISO with the new keys ([OPERATIONS.md](docs/OPERATIONS.md), "Restoring an
+appliance"), or root on it puts the public part of the new keys into `/usr/local/lib/esetlog/release-key.pgp`,
+after checking their fingerprints against the advisory.
 
 To use your own key, export its public part (one or more keys) before you build the ISO:
 

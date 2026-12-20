@@ -115,7 +115,8 @@ expect(){ # expect <what> <exit status> <text in the output> <command...>
   shift 3
   cases=$((cases + 1))
   out=$("$@" 2>&1); rc=$?
-  if [ "$rc" = "$want" ] && grep -qF -- "$text" <<< "$out"; then echo "  ok   $what"
+  # (a Python error in the check ends it with 1 too, after what it printed: never as expected)
+  if [ "$rc" = "$want" ] && grep -qF -- "$text" <<< "$out" && ! grep -q '^Traceback' <<< "$out"; then echo "  ok   $what"
   else echo "  FAIL $what: exit $rc, expected $want with \"$text\":"; sed 's/^/         /' <<< "$out" | head -n 12; fails=$((fails + 1)); fi
 }
 expect "logtest: every sample gets the rule and level these rules give it" 0 "as expected" bash "$CHK" logtest
@@ -125,13 +126,15 @@ expect "rules: the installed file is the release's, and names its version" 0 "th
 expect "  its version line" 0 "version: $(cat "$SRC/VERSION")," bash "$CHK" rules
 expect "rules: another release's sums" 1 "NOT the file of that release" bash "$CHK" rules /tmp/sums-other
 # three seals of one chain as the indexer holds them (numbers as text, as the manager decodes them)
-seals(){ # seals <drop the second: 0|1> <lines of the second> <sample ids present...>: the stand-in's data
+seals(){ # seals <drop the second: 0|1, or branch: the second hour sealed once more after the first, as an older copy
+  # of the disk does, or chain2: a second chain of the same agent> <lines of the second> <sample ids present...>: the
+  # stand-in's data
   "$PYM" - "$@" > /tmp/fake-indexer.json <<'EOF'
 import hashlib, json, sys
 drop, lines2, present = sys.argv[1], sys.argv[2], sys.argv[3:]
 def h(*f):
     return hashlib.sha256(("eset-syslogger seal 1|" + "|".join(f)).encode()).hexdigest()
-out, prev = [], "none"
+out, prev, made = [], "none", []
 for i in range(3):
     f, x = "eset-20261219-0%d.json" % i, "%d1,%d2" % (i, i)
     s = h("c1", f, "2", "80", "aa", x, prev)
@@ -139,8 +142,17 @@ for i in range(3):
     if i == 1:
         d["lines"] = lines2
     prev = s
+    made.append(s)
     if not (i == 1 and drop == "1"):
         out.append(d)
+if drop == "branch":
+    f, x = "eset-20261219-01.json", "11,12"
+    out.append({"collector_event": "seal", "chain": "c1", "file": f, "lines": "1", "bytes": "40", "sha256": "bb", "samples": x,
+                "prev": made[0], "seal": h("c1", f, "1", "40", "bb", x, made[0])})
+if drop == "chain2":
+    f, x = "eset-20261219-02.json", "21,22"
+    out.append({"collector_event": "seal", "chain": "c2", "file": f, "lines": "2", "bytes": "80", "sha256": "cc", "samples": x,
+                "prev": "none", "seal": h("c2", f, "2", "80", "cc", x, "none")})
 print(json.dumps({"seals": out, "present": present}))
 EOF
 }
@@ -155,6 +167,14 @@ seals 0 3 01 02 11 12 21 22
 expect "index: a seal whose fields were changed" 1 "NOT as stored: the seal of eset-20261219-01.json" bash "$CHK" index 2
 seals 1 2 01 02 21 22
 expect "index: a seal missing in the chain" 1 "GAPS: 1 seal(s)" bash "$CHK" index 2
+seals branch 2 01 02 11 12 21 22
+expect "index: a file sealed again after an older seal (store written anew, or an older copy of the disk)" 1 \
+  "BRANCH: 1 seal(s) followed by more than one, 1 file(s) sealed more than once" bash "$CHK" index 2
+expect "  the file and its two seals" 1 "eset-20261219-01.json: sealed 2 times, with 2 lines, 1 lines" bash "$CHK" index 2
+expect "  and the sample events are looked for all the same" 1 "found among the alerts: 6" bash "$CHK" index 2
+seals chain2 2 01 02 11 12 21 22
+expect "index: a second chain of the same agent (installed again, or seals started anew) is named, not wrong" 0 \
+  "note: agent eset-syslogger sealed in 2 chains" bash "$CHK" index 2
 expect "template status before it is installed" 0 "mapped as keyword" bash "$CHK" template status
 expect "template install" 0 "stored" bash "$CHK" template install
 expect "template status after" 0 "mapped as long" bash "$CHK" template status

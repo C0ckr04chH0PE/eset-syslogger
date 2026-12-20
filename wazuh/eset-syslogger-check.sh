@@ -10,8 +10,10 @@
 #     logtest   sample events of each kind the appliance delivers through wazuh-logtest: the rule and level each gets,
 #               against the ones these rules give them (on a manager node)
 #     index     the seals of the last days (default 2) as the indexer holds them (rule 100628): each seal's hash
-#               computed again from its fields, the chain of each appliance without a gap, and the sample
-#               collector_id of each seal found among the alerts: the events of the sealed files reached the index
+#               computed again from its fields, the chain of each appliance without a gap and without a branch (a
+#               seal followed by two, a file sealed twice: the event store written anew, or the appliance back from
+#               an older copy of its disk), and the sample collector_id of each seal found among the alerts: the
+#               events of the sealed files reached the index
 #     template  install: an index template that maps the numbers of the state report (data.collector_state.*) as
 #               numbers, for the daily indices made from then on (indices made before keep text); status: whether
 #               it is there and how the newest alerts index maps those fields
@@ -144,11 +146,39 @@ with open(out, "w") as f:
             print(f"  GAPS: {len(starts) - 1} seal(s) whose seal before is not in the indexer:")
             for s in starts[1:6]:
                 print(f"    before the seal of {seals[s].get('file')}")
-        bad += len(wrong) + max(0, len(starts) - 1)
+        # a chain has one line: sealing on an appliance takes a lock, so two seals after the same one, or two seals of
+        # the same file, mean that the event store was written anew or the appliance came back from an older copy
+        after, sealed = {}, {}
+        for s in c["order"]:
+            after.setdefault(seals[s].get("prev"), []).append(s)
+            sealed.setdefault(seals[s].get("file"), []).append(s)
+        forks = [p for p in after if len(after[p]) > 1]
+        twice = [n for n in sealed if len(sealed[n]) > 1]
+        if forks or twice:
+            print(f"  BRANCH: {len(forks)} seal(s) followed by more than one, {len(twice)} file(s) sealed more than once: the"
+                  " event store was written anew, or the appliance came back from an older copy of its disk")
+            for p in forks[:5]:
+                where = ("the start of the chain" if p == "none" else
+                         f"the seal of {seals[p].get('file')}" if p in seals else "a seal before these days")
+                print(f"    after {where}: " + ", ".join(
+                    f"{seals[s].get('file')} ({seals[s].get('lines')} lines, sha256 {str(seals[s].get('sha256'))[:12]})"
+                    for s in after[p]))
+            for n in twice[:5]:
+                print(f"    {n}: sealed {len(sealed[n])} times, with " + ", ".join(f"{seals[s].get('lines')} lines" for s in sealed[n]))
+        bad += len(wrong) + max(0, len(starts) - 1) + len(forks) + len(twice)
         for s, d in seals.items():
             for i in str(d.get("samples", "-")).split(","):
                 if i and i != "-":
                     f.write(f"{i} {d.get('file')}\n")
+# one chain per appliance: a second one under the same agent name is an appliance installed again, or seals that were
+# started anew (not counted as wrong: a reinstalled appliance keeps its agent name)
+per_agent = {}
+for chain, c in chains.items():
+    for a in c["agents"]:
+        per_agent.setdefault(a, []).append(chain)
+for a, cs in sorted(per_agent.items()):
+    if len(cs) > 1:
+        print(f"note: agent {a} sealed in {len(cs)} chains: the appliance was installed again, or its seals were started anew")
 sys.exit(1 if bad else 0)
 PYEOF
   # the sample events among the alerts, 500 at a time

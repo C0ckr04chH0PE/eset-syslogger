@@ -4,11 +4,17 @@
 # and VERSION, reads the configuration and the libraries first and runs as root (POSIX sh).
 
 # HA pair: a change of a shared setting goes to the other node too (after it worked here; a change that came from the
-# other node is not sent back)
+# other node is not sent back). The other node keeps its own settings when they are newer (changed there before it
+# heard of this change): they come back here and undo the change, so it is no success (exit 1)
 ha_after_change(){ _rc=$?
   if [ "$_rc" -eq 0 ] && [ "${HA_FROM_PEER:-}" != 1 ] && command -v ha_enabled >/dev/null 2>&1 && ha_enabled && ha_paired; then
     _ha=$(/usr/local/sbin/esetlog-ha push settings --changed 2>&1 | tail -n 1)   # the last line holds the result
-    case "$_ha" in OK*) c "the other node of the HA pair took the change too" ;;
+    case "$_ha" in
+      "OK not applied"*) # the answer ends "(version <the other node's>, sent <this change's>)"
+        _hv=${_ha##*(version }; _hv=${_hv%%,*}; _hs=${_ha##*sent }; _hs=${_hs%)}
+        echo "note: the other node of the HA pair kept its own settings, which changed there after it last heard from this node (there: version $_hv, this change: version $_hs); they come back here within about a minute and undo this change: make it again then (esetlog ha status shows when both nodes are in step)"
+        _rc=1 ;;
+      OK*) c "the other node of the HA pair took the change too" ;;
       *) echo "note: the other node of the HA pair did not take the change now (${_ha:-no answer}); it is sent again when that node answers (esetlog ha status)" ;; esac
   fi
   exit "$_rc"; }

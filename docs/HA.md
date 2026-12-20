@@ -100,8 +100,10 @@ connection breaks and ESET connects again to the same address, now on the other 
 received but the manager had not confirmed stays on its disk and is delivered when it comes back (delivery at least
 once, as on one appliance). The nodes do not copy events to each other: a node that never comes back takes along
 what it had not delivered (seconds of events while the manager answers; everything it received since the manager
-stopped answering otherwise), so keep its disk when you replace a failed node. What a sender writes into its
-connection while the address moves reaches neither node.
+stopped answering otherwise), so keep its disk when you replace a failed node. A backup of the node's virtual
+machine or the hypervisor's replication of its disk keeps those events too, and a disk that survived starts in a new
+machine with the node's MAC addresses ([OPERATIONS.md](OPERATIONS.md), "Restoring an appliance"). What a sender
+writes into its connection while the address moves reaches neither node.
 In the drills, at five test events a second: up to three events in a planned switchover, a WAN link failure or a
 stopped receiver, and the events of the 3.5 seconds until the standby node notices that the active node went down
 (19 events). In the release tests of 1.1.1, at twenty a second: 23 events (1.2 seconds) in the switchover of a pair
@@ -131,7 +133,7 @@ go as requests into the other node's inbox, where its daemon (`esetlog-ha`, root
 
 | Kept in step | How |
 |---|---|
-| shared settings: ESET services and sources, tenants, test sources, Wazuh nodes and group, enrollment password, retention, event cap, disk high-water mark, mirrors, update hour, automatic restart, shared address, the delivery guard's setting (`DELIVERY_GUARD`), client task types set by hand | an `esetlog set-...` on either node goes to the other node, and so does a change by hand in `/etc/esetlog/config`; the node that changed last wins, and a node that was unreachable gets the change when it answers again |
+| shared settings: ESET services and sources, tenants, test sources, Wazuh nodes and group, enrollment password, retention, event cap, disk high-water mark, mirrors, update hour, automatic restart, shared address, the delivery guard's setting (`DELIVERY_GUARD`), client task types set by hand | an `esetlog set-...` on either node goes to the other node, and so does a change by hand in `/etc/esetlog/config`; the node that changed last wins (a change counts as later than the settings the node took from the other one, whatever the two clocks say), and a node that was unreachable gets the change when it answers again; when both nodes changed before either heard of the other, the later change wins and `esetlog` on the other node says that its change will be undone (exit 1) |
 | the server certificate (with its key and the root CA) | node A's at the pairing; afterwards the certificate that changed last on a node (`esetlog cert-renew` on the node that holds the CA key, a restored backup) goes to the other node: the time of its file decides, and a certificate taken over keeps the sender's time |
 | client task types learned from the console | the active node (only it gets the audit log) sends them every ten minutes |
 | DNS resolvers, time servers, time zone | `esetlog set-dns`, `set-ntp`, `set-timezone` on either node (both nodes reach them through the same WAN segment) |
