@@ -62,12 +62,14 @@ from ESET PROTECT, installed at the first start), or `esetlog edr-install` later
 first. Each node is a device of its own in ESET PROTECT.
 
 **Replacing a node.** Install the failed node again from the ISO with the same mode, addresses and a pairing
-password, then run `esetlog ha pair` with the same password on the node that kept running. A node installed from
-scratch is fresh: until it holds the same certificate and settings as the other node, the node that kept running
-wins, so the reinstalled node takes the certificate of the pair (the one the ESET consoles trust) and the shared
-settings from it; two fresh nodes take node A's. Node A also holds the key of the root CA: export it after the
-first installation (`esetlog cert-export-ca`) and import it on a reinstalled node A (`esetlog cert-import-ca`), or
-renewals of the server certificate need a new root CA in the ESET consoles.
+password (the answers file `esetlog config-export` wrote on that node holds them, but the passwords; the export of
+the other node holds the shared settings too: change `HA_MODE` and the addresses), then run `esetlog ha pair` with
+the same password on the node that kept running. A node installed from scratch is fresh: until it holds the same
+certificate and settings as the other node, the node that kept running wins, so the reinstalled node takes the
+certificate of the pair (the one the ESET consoles trust) and the shared settings from it; two fresh nodes take node
+A's. Node A also holds the key of the root CA: export it after the first installation (`esetlog cert-export-ca`) and
+import it on a reinstalled node A (`esetlog cert-import-ca`), or renewals of the server certificate need a new root
+CA in the ESET consoles.
 
 ## Roles
 

@@ -138,6 +138,8 @@ tests/vm/run.sh single <directory>             # installation, streams, restart,
 VARIANT=pve-bios tests/vm/run.sh single <directory>
 tests/vm/run.sh pair <directory>               # an HA pair: pairing, power cut of the active node, upgrade of the pair
 tests/vm/run.sh store <directory>              # a full event store while the manager is away
+VARIANT=pve-bios tests/vm/run.sh firstboot <directory>   # the first start without the Debian mirrors, run again
+tests/vm/run.sh restore <directory>            # an appliance installed again from its exported settings
 PREVIOUS=<ISO of the last release> tests/vm/run.sh from-release <directory>        # the upgrade from the last release
 PREVIOUS=<ISO of the last release> tests/vm/run.sh pair-from-release <directory>   # the same for an HA pair
 ```

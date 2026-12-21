@@ -19,6 +19,10 @@ This document describes the workflow where the seed is generated on a build host
   (set `CERT_IP_SAN` so the certificate carries the IP too). ESET's backend rejects some dynamic-DNS style
   names; a regular domain name or the IP address works.
 * The host clock: enable the hypervisor time synchronization, or set `NTP_SERVERS` (reachable via `eth0`).
+* The first boot needs the Debian mirror (`APT_MIRRORS`) and the DNS servers through `eth0`: the base packages and
+  the appliance's other packages come from there. When they do not answer, the first boot stops with FIRST BOOT
+  FAILED and names the packages it could not install; allow the access and run `sudo esetlog firstboot-retry`
+  (section 4). The daily update window needs the same access.
 
 ## 2. Build
 
@@ -64,8 +68,11 @@ VM and its seed copy again).
    server, installs the base packages from the configured Debian mirror, `APT_MIRRORS` (before the firewall is
    loaded, with no inbound service listening), unpacks the appliance payload and runs `esetlog-firstboot`: firewall
    first, then the Wazuh agent (from packages.wazuh.com, verified by apt with the repository key shipped in the
-   appliance; the installer ISO carries the package instead), rsyslog, hardening, timers; then it reboots. A
-   failure leaves a FIRST BOOT FAILED line on the banner and no reboot.
+   appliance; the installer ISO carries the package instead), rsyslog, hardening, timers; then it reboots. It does
+   not finish while a package the appliance needs is missing: base packages that the package stage could not
+   install (no mirror answered) it installs itself, and a failure leaves a FIRST BOOT FAILED line on the banner and
+   no reboot. Once the cause is fixed, `sudo esetlog firstboot-retry` runs it again and restarts the appliance
+   when it has finished.
 2. On the second boot `esetlog-trim` removes cloud-init, netplan and python (unless a protected package depends on
    them) and the appliance settles. Total time: 2-6 minutes depending on the mirror speed (an appliance installed
    from the ISO shows a notice and its progress on the console meanwhile, see [INSTALLER.md](INSTALLER.md)).

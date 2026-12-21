@@ -2,13 +2,21 @@
 # esetlog-firstboot - one-time configuration of Debian 13 after cloud-init installed the base packages
 # Fails closed: the firewall is loaded before this script touches the network (an error before that loads a fallback
 # ruleset that drops all inbound traffic), and any error leaves a FAILED marker (console banner, no reboot); cloud-init
-# reboots only when the "done" marker exists.
+# reboots only when the "done" marker exists. The one exception: base packages that cloud-init's package stage could
+# not install (no Debian mirror answered; that stage does not stop this script) are installed first, under the same
+# conditions as that stage (no inbound service listening yet), or through the firewall with the mirrors opened when
+# an earlier run loaded it. The first boot does not finish while a package the appliance needs is missing
+# (packages.sh). Run again after a failure with: esetlog firstboot-retry (it restarts the appliance when this ends).
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 . /etc/esetlog/config
 . /usr/local/lib/esetlog/wazuh.env 2>/dev/null || true
 . /usr/local/lib/esetlog/nodes.sh
 . /usr/local/lib/esetlog/agentconf.sh
+. /usr/local/lib/esetlog/packages.sh
+# one run at a time (cloud-init's, or esetlog firstboot-retry); a second one ends here without touching the markers
+mkdir -p /run/esetlog; exec 8> /run/esetlog/firstboot.lock
+flock -n 8 || { echo "the first boot is already running (/var/log/esetlog/firstboot.log)"; exit 1; }
 # every step also goes to the hypervisor console (tty1), below the first-start notice of /etc/issue, so the operator
 # sees the appliance working until it restarts by itself; nothing goes there while somebody is logged in or logging in
 CON=/dev/tty1; [ -c "$CON" ] && [ -w "$CON" ] || CON=""
@@ -39,10 +47,29 @@ on_exit(){ rc=$?
     if nft list set inet filter eset_src >/dev/null 2>&1; then fw="with its firewall loaded"
     elif fallback_fw >/dev/null 2>&1; then fw="WITHOUT its firewall: a fallback ruleset drops all inbound traffic except loopback and replies"
     else fw="WITHOUT any firewall (nftables is not installed or the fallback ruleset did not load)"; fi
-    log "FAILED (exit $rc): see /var/log/esetlog/firstboot.log; the appliance stays up $fw, no reboot"
+    log "FAILED (exit $rc): see /var/log/esetlog/firstboot.log; the appliance stays up $fw, no reboot. Fix the cause, then: sudo esetlog firstboot-retry"
     /usr/local/sbin/esetlog-banner --no-redraw 2>/dev/null || true
   fi; }
 trap on_exit EXIT
+
+# the base packages (packages.sh): cloud-init's package stage installs them, and a stage that failed does not stop this
+# script. What is missing comes from the configured Debian mirror now: before the firewall is loaded, under the same
+# conditions as that stage, or through the firewall with the mirrors opened when an earlier run loaded it
+# shellcheck disable=SC2086
+MISS=$(pkg_missing $ESETLOG_BASE_PACKAGES)
+if [ -n "$MISS" ]; then
+  log "base packages missing, cloud-init's package stage could not install them: $MISS (installing them now)"
+  if nft list set inet filter mirror >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    /usr/local/sbin/esetlog-open-mirrors 2 ${APT_MIRRORS:-deb.debian.org security.debian.org} || true
+  fi
+  # shellcheck disable=SC2086
+  if ! { apt-get -q -o APT::Update::Error-Mode=any update && $APT install $MISS; }; then
+    log "ERROR: the base packages could not be installed: $MISS. The first boot needs the Debian mirror (${APT_MIRRORS:-deb.debian.org security.debian.org}) through the WAN interface and the DNS servers (${DNS_SERVERS:-none set}): docs/DEPLOYMENT.md, \"Plan the network\""
+    exit 1
+  fi
+  log "base packages installed: $MISS"
+fi
 
 log "accounts: unprivileged service user for rsyslog, administrator with sudo, root locked"
 getent passwd esetlog >/dev/null || adduser --system --group --no-create-home --home /var/spool/rsyslog --shell /usr/sbin/nologin esetlog
@@ -257,6 +284,16 @@ fi
 
 log "CIS settings: /tmp and /dev/shm, banners, PAM, sudo, auditd, GRUB (esetlog-harden, /var/log/esetlog/harden.log)"
 /usr/local/sbin/esetlog-harden || log "WARNING: esetlog-harden ended with an error (/var/log/esetlog/harden.log)"
+
+# every package the appliance needs (packages.sh), as dpkg sees it now: the base packages, the agent, sudo and the SSH
+# server, those of esetlog-harden, keepalived on a node of a pair. A missing one fails the first boot here: the receiver
+# without rsyslog-openssl runs but does not listen, and a pair without jq never pairs
+MISS=$(pkg_missing)
+if [ -n "$MISS" ]; then
+  log "ERROR: packages the appliance needs are not installed: $MISS (details above and in /var/log/esetlog/harden.log; the Debian mirror ${APT_MIRRORS:-deb.debian.org security.debian.org} must answer during the first boot)"
+  exit 1
+fi
+log "every package the appliance needs is installed"
 
 log "console: status banner"
 /usr/local/sbin/esetlog-banner --no-redraw

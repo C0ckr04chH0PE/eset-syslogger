@@ -12,11 +12,15 @@
 # address over first when its update restarts the receiver or the machine, and does not update when the standby node
 # did not come back healthy (docs/HA.md, "Updates"). A new kernel gets ESET's kernel modules built and signed before
 # the restart (esetlog-edr kernel).
+# First of all, on every node and in every window: a package the appliance needs that is missing (packages.sh; a
+# first boot whose Debian mirror did not answer, before version 1.5.0, or a package removed by hand) is installed, and
+# the restart it needs is noted as due (the pair's own steps need jq, so this comes before them).
 set -u
 export DEBIAN_FRONTEND=noninteractive
 . /etc/esetlog/config 2>/dev/null || true
 . /usr/local/lib/esetlog/outage.sh
 . /usr/local/lib/esetlog/ha.sh
+. /usr/local/lib/esetlog/packages.sh
 MIRRORS="${APT_MIRRORS:-deb.debian.org security.debian.org}"
 LOG="/var/log/esetlog/update.log"
 log(){ printf '%s %s\n' "$(date -Iseconds)" "$*" | tee -a "$LOG" | logger -t esetlog-update; }
@@ -63,6 +67,20 @@ apply_upgrade(){ # the staged upgrade of the appliance; a restart is due after i
   /usr/local/sbin/esetlog-upgrade apply >>"$LOG" 2>&1 || { log "ERROR: the upgrade to version $UPG failed and was undone (esetlog upgrade status)"; return 1; }
   UPGRADED=$UPG; NEED_REBOOT=1
   [ -f "$DUE" ] || { mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; }
+}
+repair_packages(){ # the packages the appliance needs from the Debian mirror that are missing: installed, and a
+  # restart noted as due (the receiver, the firewall and the pair start with them); the Wazuh agent is not among them
+  # (esetlog agent-upgrade)
+  # shellcheck disable=SC2046  # one word per package
+  _rp=$(pkg_missing $(pkg_debian)); [ -n "$_rp" ] || return 0
+  log "packages the appliance needs are missing: $_rp; installing them"
+  # shellcheck disable=SC2086
+  if open_mirrors && apt_index && apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $_rp >>"$LOG" 2>&1; then
+    log "installed the missing packages: $_rp (a restart is due: the services start with them)"
+    [ -f "$DUE" ] || { mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; }
+  else
+    log "ERROR: the missing packages could not be installed: $_rp (Debian mirror not reachable? details in $LOG)"; return 1
+  fi
 }
 reboot_or_defer(){ # reboot_or_defer [ha]: the restart a window owes, or why it waits
   [ -f "$DUE" ] || return 0
@@ -180,8 +198,8 @@ active_window(){
     *) ha_upd_set skipped "no result from the other node"; log "UPDATE STOPPED: no result of node $other's update within an hour; this node does not update today"; exit 1 ;;
   esac
   open_mirrors && apt_index || { ha_upd_set failed "apt"; exit 1; }
-  pending=$(apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade 2>/dev/null | awk '/^Inst /{print $2}' | tr '\n' ' ')
-  crit=$(printf '%s' "$pending" | tr ' ' '\n' | grep -E "$ESETLOG_HA_CRITICAL" | tr '\n' ' ')
+  pending=$(apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade 2>/dev/null | awk '/^Inst /{print $2}' | tr '\n' ' ' | sed 's/ $//')
+  crit=$(printf '%s' "$pending" | tr ' ' '\n' | grep -E "$ESETLOG_HA_CRITICAL" | tr '\n' ' ' | sed 's/ $//')
   # a restart owed from before (deferred by an earlier window, or asked for by a package) is made in this window too
   if [ -f /run/reboot-required ] && [ ! -f "$DUE" ]; then mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; fi
   owed=no; if [ -f "$DUE" ] && [ "${AUTO_REBOOT:-yes}" = yes ]; then owed=yes; fi
@@ -203,6 +221,7 @@ active_window(){
   ha_upd_set done-ok "${CHANGED:+updated}"; exit 0
 }
 
+repair_packages || true
 if ha_enabled && ha_paired; then
   case "$(ha_role)" in
     MASTER) active_window ;;

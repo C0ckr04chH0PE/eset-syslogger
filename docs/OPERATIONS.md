@@ -22,7 +22,9 @@ lists the same commands:
 | `esetlog verify-store` | every event file against its hourly seal, and the chain of the seals: what changed, what the retention removed, what is not sealed yet ("Seals of the event store" below) |
 | `esetlog support-bundle` | an archive for whoever helps with the appliance: what the tools show, the end of the logs, positions and flags; no events, keys or passwords ("Support bundle" below) |
 | `esetlog replay --from <time> --to <time> [--type T] [--tenant U] [--id I] [--rate N] [--dry-run]` / `status` / `stop` | the events of those hours sent to the manager once more, marked as replayed and not mailed ("Replaying events" below) |
-| `esetlog retention-now` / `update-now` | run the retention job verbosely / run the OS update window now |
+| `esetlog retention-now` / `update-now` | run the retention job verbosely / run the OS update window now (it also installs a package the appliance needs that is missing, "Updates" below) |
+| `esetlog config-export` | the settings as an answers file of the installer, for a new installation that takes them over ("Restoring an appliance" below): no password (left empty to be filled in), key or certificate; what the installer does not take follows as `esetlog` commands |
+| `esetlog firstboot-retry` | after FIRST BOOT FAILED, the cause fixed: the first boot once more (it installs the packages cloud-init's package stage could not), then the restart it ends with; refused on an appliance whose first boot finished |
 | `esetlog upgrade <file>` / `upgrade status` / `upgrade rollback` | install a signed upgrade package of the appliance / show the versions / go back to the version before the last upgrade ("Upgrading the appliance") |
 | `esetlog agent-upgrade <version>` | install any Wazuh 4 agent version from packages.wazuh.com (4.14.11 or 4.14.11-1) and pin it again, also an older one for an older manager (an agent of a newer minor version than its manager is refused there); the agent's configuration is written for that version; the repository is opened in the firewall for this run only and apt verifies it with the key shipped in the appliance |
 | `esetlog set-state-report on\|off` | the state report for the Wazuh manager, every 15 minutes (rule 100627; on by default; "The state as JSON" below) |
@@ -246,7 +248,9 @@ line in 2001 (`esetlog status` notes it).
 
 ## Updates
 
-A daily window (`UPDATE_HOUR` local, random delay up to 45 minutes) writes the configured mirror into apt's mirror
+A daily window (`UPDATE_HOUR` local, random delay up to 45 minutes) first installs a package the appliance needs that
+is missing (a first boot whose Debian mirror did not answer could finish without one before version 1.5.0; a package
+removed by hand) and notes the restart it needs as due; then it writes the configured mirror into apt's mirror
 lists, resolves the mirror names, opens them in the firewall for the run (closed again when it ends), runs
 `apt-get update` with every warning treated as a failure (rule 100593; a blocked mirror never passes as "no new
 packages"), then `apt-get dist-upgrade`, and reboots if the kernel, libc, OpenSSL, rsyslog, nftables or systemd
@@ -451,20 +455,30 @@ storage replication of Proxmox), keeps those as well: that is the reason to back
 the virtual machine" below). Without one, an appliance whose disk is lost is installed again. Keep, outside the
 appliance:
 
-* the answers of the installation (the answers file, which holds passwords, or the values `esetlog show-config`
-  prints) and what was changed later with `esetlog set-...`;
-* the passphrase of the root CA; for an HA pair also the export of node A's CA key (`esetlog cert-export-ca`).
+* the settings as an answers file of the installer, from `sudo esetlog config-export > answers.env` (after every
+  change: it holds what was set later with `esetlog set-...` as well, no password, key or certificate, and is
+  kept like an inventory record: addresses and tenant identifiers);
+* the passwords it leaves empty, and the passphrase of the root CA; for an HA pair also the export of node A's CA
+  key (`esetlog cert-export-ca`).
 
-A single appliance: install it again from the ISO with the same answers, then
+A single appliance: fill in the passwords in the exported file and install it again from the ISO with it as the
+answers file ([INSTALLER.md](INSTALLER.md), "Unattended installation"; check `TARGET_DISK`, `WAN_IF` and `LAN_IF`
+against the new virtual machine), then
 
 1. on the Wazuh manager remove the agent of the lost appliance, or give the new one another agent name (the manager
    refuses a second agent of the same name; `esetlog doctor` names that case);
 2. paste the new root CA into the ESET consoles again (`esetlog show-ca` for ESET PROTECT, `esetlog show-chain`
    for ESET Cloud Office Security; [ESET.md](ESET.md)). The wizard makes a new root CA, and the CA key exported
    from the lost appliance cannot be imported: an appliance takes only the key of the root CA it presents;
-3. set again what was changed after the first installation, the task types set by hand included (`esetlog
-   task-types`; the learned ones are learned again), and the agent version if the manager is older than the agent
-   on the ISO (`esetlog agent-upgrade`).
+3. run the `esetlog` commands listed at the end of the exported file: what the installer does not take (the task
+   types set by hand, the learned ones are learned again; the delivery guard and the state report when they were
+   switched off; the manager's CA certificate; the agent version if the manager is older than the agent on the
+   ISO).
+
+From the start of the unattended installation to a ready appliance, the first start and its restart included, the
+test of the restore took 3 to 3.5 minutes (tests/vm: KVM, one virtual processor, 1 GB of memory; it measures it on
+every run of the machine tests). A slow virtual DVD drive or mirror takes longer; the ESET consoles and the manager are
+the steps by hand around it.
 
 What the lost appliance had received and the manager had not confirmed is lost with its disk: seconds of events
 while the manager answered, everything since the manager had stopped answering otherwise. What ESET could not
@@ -508,6 +522,8 @@ as two new nodes, with a new root CA for the consoles.
 | retention warnings (rules 100594, 100595) | `esetlog retention-now` | more events than planned: lower `RETENTION_DAYS` or grow the disk |
 | "event feeding PAUSED" in `esetlog status` | `esetlog wazuh-log`, `journalctl -t esetlog-watchdog` | manager unreachable from the LAN interface (1514/tcp), manager down, or the manager refuses the enrollment (`esetlog doctor` names the reason: agent name still registered, group missing, wrong password); the events wait on disk |
 | rules 100590-100592 (firewall drops) | `esetlog fw-log` | scans from the internet or the LAN; an outbound drop (100592) means unexpected traffic from the appliance |
-| FIRST BOOT FAILED on the banner | `/var/log/esetlog/firstboot.log` | mirrors unreachable during the first boot, wrong values in the configuration; fix the cause, then run `sudo /usr/local/sbin/esetlog-firstboot` again and reboot |
+| FIRST BOOT FAILED on the banner | `/var/log/esetlog/firstboot.log`, `esetlog doctor` | the Debian mirror or the DNS servers did not answer during the first boot (the log names the packages it could not install), or a wrong value in the configuration; fix the cause, then `sudo esetlog firstboot-retry`: it runs the first boot again, installs what is missing and restarts the appliance when it has finished |
+| PACKAGES MISSING on the banner, rule 100687 | `esetlog doctor` | a package the appliance needs is not installed: a first boot whose Debian mirror did not answer (before version 1.5.0 it could finish so), or a package removed by hand. Without `rsyslog-openssl` the receiver runs but does not listen; without `jq` the delivery guard keeps no confirmed positions and an HA pair does not pair. The update window installs it once the mirror answers (`esetlog update-now`) and restarts the appliance (rule 100593 when it cannot) |
+| `rsyslog: active, NOT listening on 6514` on the banner, rule 100686 | `journalctl -u rsyslog`, `esetlog doctor` | the receiver could not load its TLS driver (`rsyslog-openssl` missing, see the row above) or its certificate; ESET cannot deliver until it listens |
 | rule 100596 (tenant rejected) | `esetlog rejected` | another ESET tenant sends to your appliance, or your own tenant identifier changed (compare `esetlog status`) |
 | rule 100597/100598 (self-check) | `esetlog selfcheck-now` | the message names the condition: silent ESET feed (no heartbeat, of either service while both are configured; a service or an event type that came every day and fell silent, "What ESET sends"), certificate, processes, the agent not reading the feed, long pause, feeding stalled, storage, test sources, tenant not pinned |

@@ -40,6 +40,12 @@ pair(){
   ha_enabled || exit 0
   ha_paired && { echo "already paired"; exit 0; }
   [ -n "${HA_PAIR_PASSWORD:-}" ] || { ha_log "pairing: no pairing password in the configuration (esetlog ha pair asks for it)"; exit 1; }
+  # the other node's state is JSON: without jq the keys would be exchanged and the two never count as paired. Said
+  # once and left (the restart that follows the update window's installation of jq starts the pairing again)
+  if ! command -v jq >/dev/null 2>&1; then
+    mkdir -p "$RUN"; echo "not started: jq is not installed (esetlog doctor)" > "$RUN/pair-status"
+    ha_log "pairing: NOT started: jq is not installed, the pair cannot work without it (esetlog doctor names what installs it)"; exit 0
+  fi
   keys; prepare_dirs
   PSK=$(psk); [ ${#PSK} -eq 64 ] || die "cannot derive the pairing key"
   W="$RUN/pair-www"; rm -rf "$W"; mkdir -p "$W"; chmod 0700 "$W"

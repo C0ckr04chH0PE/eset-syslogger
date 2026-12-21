@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.5.0 (2026-12-21)
+
+* First boot without a Debian mirror: when the access to the mirror was blocked during the first start, cloud-init's
+  package stage installed nothing, and the first start went on all the same. Run again as the documentation said, it
+  finished without the packages that only that stage installs, and the appliance came up looking healthy: without
+  `rsyslog-openssl` the receiver ran but did not listen on 6514 (`rsyslogd -N1` does not notice the missing TLS
+  driver), without `jq` an HA pair never paired. Now:
+  * the first start installs the base packages that stage could not, and does not finish while a package the
+    appliance needs is missing (FIRST BOOT FAILED with the packages and the mirror named, no restart);
+  * `esetlog firstboot-retry` runs the first start again once the cause is fixed, and restarts the appliance when
+    it has finished;
+  * `esetlog doctor`, `esetlog status`, the banner and the self-check (rule 100687, level 10) name a missing
+    package; the daily update window installs it once the mirror answers and restarts the appliance (`esetlog
+    update-now` does it at once);
+  * the banner and the self-check (rule 100686, level 12) show a receiver that runs without listening on 6514;
+  * `esetlog ha pair` and `ha enable` refuse without `jq`, and the pairing service says so instead of waiting;
+  * an upgrade installs a missing package before its restart: an appliance without `rsyslog-openssl` would otherwise
+    fail the check after the restart, and the upgrade would go back;
+  * both seeds take the list of base packages from one file (`packages.sh`).
+* `esetlog config-export`: the settings as an answers file of the installer, for a new installation that takes them
+  over; no password (left empty to be filled in), key or certificate; what the installer does not take follows as
+  the `esetlog` commands that set it (docs/OPERATIONS.md, "Restoring an appliance").
+* Tests:
+  * `tests/ha`: the update window (`esetlog-update`) with stand-ins: a single appliance, the standby and the
+    active node of a pair, an upgrade of the pair and one that stopped half-way, a node not eligible, the packages
+    the appliance needs; the stand-in of `logger` reads a message on its input to the end (a writer into the pipe
+    lost its line now and then).
+  * `tests/vm`: `firstboot` (installed while the way out to the Debian mirrors is refused, the first start run again
+    from the machine's console, then two packages removed and installed again by the update window) and `restore`
+    (an appliance exported, lost and installed again from its export, with the time it takes).
+* The update window of the active node of a pair named its critical packages with a space before the bracket.
+* Documentation:
+  * Continuing the project in a fork (docs/TAKEOVER.md): what it depends on, building a release, your own release
+    keys and how installed appliances move to them, the dates that do not wait.
+  * ESET Cloud Office Security (docs/SECURITY.md): no field of its messages names the customer reliably, so a
+    filter by mail domain would not help; the residual risk stays as described.
+
 ## 1.4.1 (2026-12-20)
 
 * SBOM of an installed appliance: the Wazuh agent was listed twice, once from the appliance's package list as if it

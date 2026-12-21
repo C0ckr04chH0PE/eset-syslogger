@@ -148,6 +148,10 @@ tar -C "$STAGE" --owner=0 --group=0 --numeric-owner -cf work/rootfs.tar .
 # the first boot takes its packages from the configured mirror, like every later update (one rule for the URLs)
 # shellcheck source=rootfs/usr/local/lib/esetlog/regions.env
 . rootfs/usr/local/lib/esetlog/regions.env
+# the base packages of cloud-init's package stage: one list, which the first boot checks too
+# shellcheck source=rootfs/usr/local/lib/esetlog/packages.sh
+. rootfs/usr/local/lib/esetlog/packages.sh
+export ESETLOG_BASE_PACKAGES
 read -r apt_main apt_sec _ <<<"${APT_MIRRORS:-deb.debian.org security.debian.org}"
 APT_PRIMARY_URL="$(apt_mirror_url "$apt_main")/debian"; APT_SECURITY_URL="$(apt_mirror_url "${apt_sec:-security.debian.org}")/debian-security"
 export APT_PRIMARY_URL APT_SECURITY_URL
@@ -161,7 +165,8 @@ tar_b64 = base64.b64encode(open('work/rootfs.tar', 'rb').read()).decode()
 ud = rd('seed/user-data.tpl')
 for k, v in {'@@BUILD_ID@@': bid, '@@HOSTNAME@@': host, '@@FQDN@@': seed_fqdn, '@@TIMEZONE@@': cfg.get('TIMEZONE') or 'UTC',
              '@@ADMIN_USER@@': cfg['ADMIN_USER'], '@@ADMIN_PASSWORD_HASH@@': cfg['ADMIN_HASH'], '@@ROOTFS_TAR_B64@@': tar_b64,
-             '@@APT_PRIMARY@@': cfg['APT_PRIMARY_URL'], '@@APT_SECURITY@@': cfg['APT_SECURITY_URL']}.items():
+             '@@APT_PRIMARY@@': cfg['APT_PRIMARY_URL'], '@@APT_SECURITY@@': cfg['APT_SECURITY_URL'],
+             '@@BASE_PACKAGES@@': ', '.join(cfg['ESETLOG_BASE_PACKAGES'].split())}.items():
     ud = ud.replace(k, v)
 wr('work/user-data', ud)
 wr('work/meta-data', rd('seed/meta-data.tpl').replace('@@BUILD_ID@@', bid).replace('@@HOSTNAME@@', host))

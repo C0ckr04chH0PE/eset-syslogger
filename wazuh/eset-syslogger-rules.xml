@@ -3,7 +3,7 @@
   events, heartbeats and messages in other formats, ESET Cloud Office Security messages (JSON lines from
   /var/log/eset/eset-*.json, decoded by the built-in json decoder) and the appliance's own logs. Rule IDs
   100500-100889.
-  eset-syslogger rules, version 1.4.1 (wazuh/eset-syslogger-check.sh rules names it)
+  eset-syslogger rules, version 1.5.0 (wazuh/eset-syslogger-check.sh rules names it)
 
   Install: copy to /var/ossec/etc/rules/ on the manager, chown root:wazuh, chmod 660, check with wazuh-analysisd -t,
   restart the manager. Test: wazuh-logtest -l /var/log/eset/eset-20260101-00.json (rule 100600 requires that
@@ -1812,6 +1812,22 @@
     <match>are not fed to the agent|do not reach it|nothing fed to the Wazuh agent</match>
     <description>eset-syslogger: the ESET events do not reach the Wazuh agent on the appliance (the message says why); they wait on the appliance within the retention</description>
     <group>eset,availability,</group>
+  </rule>
+  <!-- the receiver runs but does not listen on 6514 (its TLS driver or certificate could not be loaded; systemd reports
+       it active): ESET cannot deliver -->
+  <rule id="100686" level="12">
+    <if_sid>100597</if_sid>
+    <match>does not listen on 6514</match>
+    <description>eset-syslogger: the receiver runs but does not listen on 6514, ESET cannot deliver (esetlog doctor on the appliance)</description>
+    <group>eset,availability,</group>
+  </rule>
+  <!-- a Debian package the appliance needs is missing (a first boot whose Debian mirror did not answer, a package
+       removed by hand): a part stops working without a service stopping -->
+  <rule id="100687" level="10">
+    <if_sid>100597</if_sid>
+    <match>packages the appliance needs are missing</match>
+    <description>eset-syslogger: packages the appliance needs are missing (the message names them and what installs them)</description>
+    <group>availability,</group>
   </rule>
 
   <!-- delivery to the manager: the delivery guard (esetlog-watchdog) and the hooks of the agent's unit

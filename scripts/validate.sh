@@ -34,12 +34,16 @@ grep -rlI $'\xEF\xBB\xBF' rootfs scripts tests build.sh seed installer deploy wa
 
 echo "== templates"
 # every placeholder of the seed templates must be one build.sh replaces
-known='BUILD_ID|HOSTNAME|FQDN|TIMEZONE|ADMIN_USER|ADMIN_PASSWORD_HASH|ROOTFS_TAR_B64|WAN_MAC|LAN_MAC|WAN_BLOCK|LAN_ADDR|LAN_ROUTES|APT_PRIMARY|APT_SECURITY'
+known='BUILD_ID|HOSTNAME|FQDN|TIMEZONE|ADMIN_USER|ADMIN_PASSWORD_HASH|ROOTFS_TAR_B64|WAN_MAC|LAN_MAC|WAN_BLOCK|LAN_ADDR|LAN_ROUTES|APT_PRIMARY|APT_SECURITY|BASE_PACKAGES'
 unk=$(grep -ohE '@@[A-Z_]+@@' seed/*.tpl | sort -u | grep -vE "^@@($known)@@$" || true)
 [[ -z "$unk" ]] && ok "seed template placeholders" || fail "placeholders without a value in build.sh: $(echo "$unk" | tr '\n' ' ')"
 # the first start takes its packages from the configured mirror: both seeds name it, with one rule for the URLs
 got=$(dash -c '. rootfs/usr/local/lib/esetlog/regions.env; apt_mirror_url deb.debian.org; echo; apt_mirror_url security.debian.org; echo; apt_mirror_url ftp.pl.debian.org')
 [[ "$got" == $'https://deb.debian.org\nhttps://security.debian.org\nhttp://ftp.pl.debian.org' ]] && ok "mirror helper: URL of a mirror name" || fail "mirror helper: apt_mirror_url printed '$got'"
+# the base packages of cloud-init's package stage: both seeds take the one list the first boot checks (packages.sh)
+grep -qxF 'packages: [ @@BASE_PACKAGES@@ ]' seed/user-data.tpl && grep -qxF 'packages: [ ${ESETLOG_BASE_PACKAGES// /, } ]' installer/esetlog-install &&
+  grep -q '^\. "\$LIB/packages.sh"' installer/esetlog-install && grep -q 'regions.env pki.sh addr.sh packages.sh' installer/build-iso.sh &&
+  ok "both seeds take the base packages from packages.sh" || fail "a seed names its own list of base packages (seed/user-data.tpl, installer/esetlog-install: packages.sh)"
 for f in seed/user-data.tpl installer/esetlog-install; do
   [[ $(grep -cE '^  (primary|security):$' "$f") == 2 ]] && grep -q '^  generate_mirrorlists: true$' "$f" && ok "first start uses the configured mirror: $f" || fail "$f: the cloud-init seed does not name the configured mirror (apt: primary, security)"
 done

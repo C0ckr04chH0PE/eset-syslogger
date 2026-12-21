@@ -192,6 +192,8 @@ cmd_ha(){ # esetlog ha
         /usr/local/sbin/esetlog-ha push settings --changed; ha_identity_placeholder || /usr/local/sbin/esetlog-ha push identity ;;
       pair)
         ha_enabled || { echo "not a node of an HA pair (esetlog ha enable)"; exit 1; }
+        # the pair reads the other node's state as JSON: without jq the two would never count as paired
+        pm=$(pkg_missing jq); [ -z "$pm" ] || { echo "jq is not installed: the HA pair cannot work without it ($(pkg_hint "$pm"))"; exit 1; }
         read_secret P "pairing password (the same on both nodes, at least 16 characters)"; [ ${#P} -ge 16 ] || { echo "too short"; exit 1; }
         /usr/local/sbin/esetlog-ha unpair; setcfg HA_PAIR_PASSWORD "$P"; unset P
         systemctl reset-failed esetlog-ha-pair 2>/dev/null; systemctl restart esetlog-ha-pair && c "pairing started: run 'esetlog ha pair' with the same password on the other node; esetlog ha status shows when the two are paired" ;;
@@ -201,6 +203,7 @@ cmd_ha(){ # esetlog ha
         { [ "$n" = a ] || [ "$n" = b ]; } && valid_ip "$peer" && re "$vip" '^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|30)$' || {
           echo "usage: esetlog ha enable a|b <LAN address of the other node> <shared WAN address/prefix>"; exit 1; }
         [ -z "${HA_MODE:-}" ] || { echo "already node ${HA_MODE} of an HA pair"; exit 1; }
+        pm=$(pkg_missing jq); [ -z "$pm" ] || { echo "jq is not installed: the HA pair cannot work without it ($(pkg_hint "$pm"))"; exit 1; }
         node_on_lan "$peer" "$LAN_ADDR" && [ "$peer" != "${LAN_ADDR%/*}" ] || { echo "the other node must have another address inside the LAN subnet $(lan_net)"; exit 1; }
         valid_ip "${vip%/*}" && [ "${vip#*/}" = "${WAN_ADDR#*/}" ] && node_on_lan "${vip%/*}" "$WAN_ADDR" && [ "${vip%/*}" != "${WAN_ADDR%/*}" ] && [ "${vip%/*}" != "${WAN_GW:-}" ] || {
           echo "the shared address must be another free address of the WAN subnet with its prefix (/${WAN_ADDR#*/})"; exit 1; }

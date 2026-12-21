@@ -49,6 +49,28 @@ fi
 agent_conf_write
 # up to 1.0.1 the installation of ESET's products left a mail transfer agent that cannot start (exim4 binds ::1)
 /usr/local/sbin/esetlog-edr no-mta || true
+# the packages the appliance needs (packages.sh) that are missing: before 1.5.0 a first boot whose Debian mirror did
+# not answer could finish without some of them (without rsyslog-openssl the receiver does not listen, and the check
+# after the restart would take this version back); installed from the mirrors now, before that restart
+. /usr/local/lib/esetlog/packages.sh
+# shellcheck disable=SC2046  # one word per package
+M=$(pkg_missing $(pkg_debian))
+if [ -n "$M" ]; then
+  opened=0
+  if ! nft list set inet filter mirror 2>/dev/null | grep -q 'elements = '; then
+    opened=1   # closed again below
+    # shellcheck disable=SC2086
+    /usr/local/sbin/esetlog-open-mirrors 1 ${APT_MIRRORS:-deb.debian.org security.debian.org} > /dev/null 2>&1 || true
+  fi
+  # shellcheck disable=SC2086
+  if apt-get -q -o APT::Update::Error-Mode=any update > /dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive \
+     apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $M > /dev/null 2>&1; then
+    echo "installed the packages the appliance needs that were missing: $M"
+  else
+    echo "WARNING: the packages the appliance needs could not be installed: $M (no Debian mirror answered; the update window tries again)"
+  fi
+  [ "$opened" = 0 ] || /usr/local/sbin/esetlog-open-mirrors --close > /dev/null 2>&1 || true
+fi
 # the CIS settings of this version (packages from the mirrors when they are missing)
 /usr/local/sbin/esetlog-harden || echo "esetlog-harden ended with an error (/var/log/esetlog/harden.log)"
 rsyslogd -N1 -f /etc/rsyslog.conf > /dev/null 2>&1 || { echo "the new rsyslog.conf does not validate"; exit 1; }

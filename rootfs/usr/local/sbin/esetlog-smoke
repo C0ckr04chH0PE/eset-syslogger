@@ -9,7 +9,12 @@ rc=0; ok(){ echo "OK   $*"; }; fail(){ echo "FAIL $*"; rc=1; }
 . /usr/local/lib/esetlog/guard.sh
 . /usr/local/lib/esetlog/ha.sh
 . /usr/local/lib/esetlog/edr.sh
-[ -f /etc/esetlog/state/firstboot.failed ] && fail "first boot FAILED at $(cat /etc/esetlog/state/firstboot.failed): see /var/log/esetlog/firstboot.log"
+. /usr/local/lib/esetlog/packages.sh
+[ -f /etc/esetlog/state/firstboot.failed ] && fail "first boot FAILED at $(cat /etc/esetlog/state/firstboot.failed): see /var/log/esetlog/firstboot.log; fix the cause, then: sudo esetlog firstboot-retry"
+# every package the appliance needs (packages.sh): without rsyslog-openssl the receiver runs but does not listen;
+# without jq the delivery guard keeps no confirmed positions, no seal is written and an HA pair does not pair
+pm=$(pkg_missing)
+[ -z "$pm" ] && ok "every package the appliance needs is installed" || fail "packages the appliance needs are missing: $pm ($(pkg_hint "$pm"))"
 for s in rsyslog wazuh-agent nftables esetlog-fwlog esetlog-watchdog esetlog-cleanup.timer esetlog-precreate.timer esetlog-update.timer esetlog-banner.timer esetlog-selfcheck.timer esetlog-rotate.timer logrotate.timer $( [ -z "${HA_MODE:-}" ] || echo keepalived esetlog-ha esetlog-peer-sshd ); do
   [ "$(systemctl is-active "$s")" = active ] && ok "$s active" || fail "$s not active"
 done

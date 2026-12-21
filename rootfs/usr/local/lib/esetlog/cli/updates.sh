@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# cli/updates.sh - esetlog: updates: the OS update window and upgrades of the appliance itself
+# cli/updates.sh - esetlog: updates: the OS update window, upgrades of the appliance itself, the first boot run again
 # Sourced by esetlog (rootfs/usr/local/sbin/esetlog), which sets CFG, TLS, PKI, LOGD, META, LIB, TASKD, TAUGHT
 # and VERSION, reads the configuration and the libraries first and runs as root (POSIX sh).
 
@@ -10,6 +10,25 @@ update_timer(){ # the update window's timer follows UPDATE_HOUR
 cmd_update_now(){ # esetlog update-now
     # through its unit: one window at a time, also with the timer or a request of the other node
                  systemctl start esetlog-update.service; tail -n 15 $META/update.log 2>/dev/null
+}
+
+cmd_firstboot_retry(){ # esetlog firstboot-retry
+    # the first boot once more after FIRST BOOT FAILED, the cause fixed (a Debian mirror or DNS server that did not
+    # answer, a wrong value): it installs what cloud-init's package stage could not, and the appliance restarts when it
+    # has finished, as after the first run. Not on an appliance whose first boot finished
+    st=/etc/esetlog/state
+    if [ -f $st/firstboot.done ] && [ ! -f $st/firstboot.failed ]; then
+      echo "the first boot finished on $(cut -c1-19 $st/firstboot.done): nothing to run again (esetlog doctor; a missing package: esetlog update-now)"
+      exit 1
+    fi
+    c "Running the first boot again (also written to $META/firstboot.log); the appliance restarts when it has finished"
+    /usr/local/sbin/esetlog-firstboot 2>&1 | tee -a $META/firstboot.log
+    if [ -f $st/firstboot.done ] && [ ! -f $st/firstboot.failed ]; then
+      c "The first boot has finished: restarting the appliance"; systemctl reboot
+    else
+      echo "the first boot did not finish: the lines above and $META/firstboot.log name the cause; fix it and run esetlog firstboot-retry again"
+      exit 1
+    fi
 }
 
 cmd_upgrade(){ # esetlog upgrade

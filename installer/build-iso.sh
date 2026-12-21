@@ -227,7 +227,7 @@ chmod 0755 config/hooks/normal/9000-esetlog-boot-menu.hook.binary
 # efibootmgr: the wizard registers the installed disk as the first UEFI boot entry
 echo "whiptail openssl qemu-utils parted util-linux e2fsprogs dosfstools iproute2 ethtool nftables jq ca-certificates kbd console-setup whois eject efibootmgr" > config/package-lists/esetlog.list.chroot
 cp "$REPO/installer/esetlog-install" config/includes.chroot/usr/local/sbin/esetlog-install; chmod 0755 config/includes.chroot/usr/local/sbin/esetlog-install
-for f in regions.env pki.sh addr.sh; do cp "$REPO/rootfs/usr/local/lib/esetlog/$f" config/includes.chroot/usr/local/lib/esetlog/; done
+for f in regions.env pki.sh addr.sh packages.sh; do cp "$REPO/rootfs/usr/local/lib/esetlog/$f" config/includes.chroot/usr/local/lib/esetlog/; done
 cp "$REPO/VERSION" config/includes.chroot/usr/local/lib/esetlog/VERSION
 # the wizard replaces the login prompt on tty1; no other getty, no ssh, no network configuration in the live system
 cat > config/includes.chroot/etc/systemd/system/esetlog-installer.service <<'UNIT'

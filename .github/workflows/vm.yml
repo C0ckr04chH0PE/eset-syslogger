@@ -1,9 +1,10 @@
 # The appliance on virtual machines (tests/vm/run.sh): a test build of this tree, signed with a key made for the run
 # and thrown away with it (tests/vm/build.sh), is installed from its ISO in QEMU with KVM and put through streams of
 # counted events, a restart, a power cut, port scans, an upgrade and a rollback; as a single appliance on UEFI with
-# Secure Boot and on BIOS, as an HA pair, and with a full event store. A single appliance and a pair installed from
-# the ISO of the latest release are upgraded to this tree. Started by hand and once a week, not on every push: a
-# run takes about an hour on seven runners. On a runner without KVM a job fails: it tested nothing. No secrets; the
+# Secure Boot and on BIOS, as an HA pair, with a full event store, installed while its way out to the Debian
+# mirrors is refused (the first start stops, is run again and finishes), and restored from its exported settings. A
+# single appliance and a pair installed from the ISO of the latest release are upgraded to this tree. Started by
+# hand and once a week, not on every push: a run takes about an hour on nine runners. On a runner without KVM a job fails: it tested nothing. No secrets; the
 # token can only read.
 name: vm
 
@@ -54,6 +55,10 @@ jobs:
             variant: pve-uefi-sb
           - scenario: store
             variant: pve-bios
+          - scenario: firstboot
+            variant: pve-bios
+          - scenario: restore
+            variant: pve-uefi-sb
           - scenario: from-release
             variant: pve-uefi-sb
           - scenario: pair-from-release
@@ -83,7 +88,7 @@ jobs:
         run: |
           # the machines' network adapters are tap devices of the test container, which also forwards their way
           # out with nftables: the kernel modules are loaded here, a container may not load them
-          sudo modprobe -a tun nf_tables nft_chain_nat nft_masq 2>/dev/null || true
+          sudo modprobe -a tun nf_tables nft_chain_nat nft_masq nft_reject nft_reject_ipv4 2>/dev/null || true
           # ended by its own clock before the job's: the run then still saves the machines' logs for the next step
           rc=0; timeout -s TERM -k 3m 105m bash tests/vm/run.sh "$SCENARIO" "$RUNNER_TEMP/vmbuild" || rc=$?
           # without KVM nothing was tested: a failure, not a pass

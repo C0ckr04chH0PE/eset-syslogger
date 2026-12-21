@@ -81,11 +81,18 @@ mkdir -p "$STUB"
 stub(){ # stub <name> [shell code run after the call is noted]
   printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >> %s\n%s\nexit 0\n' "$1" "$CALLS" "${2:-}" > "$STUB/$1"; chmod 0755 "$STUB/$1"
 }
-stub systemctl 'case "$1" in is-active) echo active ;; is-enabled) echo enabled ;; show) echo "" ;; esac'
+# when a unit became active: from /tmp/cli-rs-since when a case writes it (the receiver's listener check), else unknown
+stub systemctl 'case "$1" in is-active) echo active ;; is-enabled) echo enabled ;;
+  show) case "$*" in *ActiveEnterTimestamp*) cat /tmp/cli-rs-since 2>/dev/null ;; *) echo "" ;; esac ;; esac'
 for s in nft rsyslogd keepalived sshd resolvectl networkctl chronyc timedatectl apt-get apt-mark logger journalctl agetty \
          hostnamectl systemd-run update-ca-certificates visudo systemd-analyze dig curl wget host; do stub "$s"; done
 stub ip 'case "$*" in *"-o addr show"*|*"addr show"*|*"route show"*|*"-4 route"*) ;; esac'
-stub dpkg-query 'case "$*" in *wazuh-agent*) printf "4.14.11-1" ;; esac'
+# dpkg's view of the packages (packages.sh): every package asked about is installed, except those a case lists in
+# /tmp/cli-missing-pkgs; the version of the agent for the other questions
+stub dpkg-query 'case "$*" in
+  *db:Status-Status*) for a in "$@"; do case "$a" in -*|*"{"*) ;; *) grep -qxF -- "$a" /tmp/cli-missing-pkgs 2>/dev/null || printf "%s installed\n" "$a" ;; esac; done ;;
+  *wazuh-agent*) printf "4.14.11-1" ;;
+esac'
 printf '#!/bin/sh\nprintf "%%s %%s\\n" wazuh-control "$*" >> %s\ncase "$*" in "info -v") echo v4.14.11 ;; info) echo WAZUH_VERSION=\\"v4.14.11\\" ;; esac\nexit 0\n' "$CALLS" \
   > /var/ossec/bin/wazuh-control; chmod 0755 /var/ossec/bin/wazuh-control
 export PATH="$STUB:$PATH"
@@ -105,7 +112,7 @@ normalize(){ # what differs from run to run: times, dates, durations, fingerprin
     -e 's/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +[0-9]+ [0-9:]+ [0-9]{4}( GMT)?/<DATE>/g' \
     -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}/<DAY>/g' \
     -e 's/([0-9A-F]{2}:){8,}[0-9A-F]{2}/<FP>/g' -e 's/\b[0-9A-Fa-f]{32,}\b/<HEX>/g' \
-    -e 's/^[A-Za-z0-9+\/=]{40,}$/<PEM>/' \
+    -e 's/^(#   )?[A-Za-z0-9+\/=]{40,}$/\1<PEM>/' \
     -e 's/\/tmp\/tmp\.[A-Za-z0-9]+/<TMP>/g' -e "s/$(hostname)/<HOST>/g" \
     -e 's/[0-9]+ s ago/<N> s ago/g' -e 's/\(([0-9]+) s\)/(<N> s)/g'
 }
@@ -431,6 +438,59 @@ bundle_look(){
 }
 PREP=bundle_fixture; POST=bundle_look
 run --digits support-bundle
+
+# --- the packages the appliance needs (packages.sh) and the first boot run again: two packages missing after a first
+# boot whose Debian mirror did not answer; the first boot run again by esetlog firstboot-retry (a stand-in that ends
+# as the real one does), not on an appliance whose first boot finished; the pair refused without jq
+# on an appliance whose first boot finished (the update window installs them), and on one whose first boot failed
+PREP='printf "jq\nrsyslog-openssl\n" > /tmp/cli-missing-pkgs; mkdir -p /etc/esetlog/state; date -Iseconds > /etc/esetlog/state/firstboot.done'
+POST='rm -f /tmp/cli-missing-pkgs'
+run --digits doctor
+PREP='printf "jq\nrsyslog-openssl\n" > /tmp/cli-missing-pkgs; mkdir -p /etc/esetlog/state; date -Iseconds > /etc/esetlog/state/firstboot.failed'
+POST='rm -f /tmp/cli-missing-pkgs'
+run --digits status
+fb_standin(){ # fb_standin ok|fail: the first boot replaced by a stand-in that finishes, or fails as the real one does
+  mkdir -p /etc/esetlog/state; echo "2026-12-21T10:00:00+00:00" > /etc/esetlog/state/firstboot.failed
+  cp -p /usr/local/sbin/esetlog-firstboot /tmp/cli-firstboot.real
+  if [ "$1" = ok ]; then
+    printf '#!/bin/sh\necho "[firstboot] stand-in: done"\nrm -f /etc/esetlog/state/firstboot.failed\ndate -Iseconds > /etc/esetlog/state/firstboot.done\n' > /usr/local/sbin/esetlog-firstboot
+  else
+    printf '#!/bin/sh\necho "[firstboot] stand-in: ERROR: the base packages could not be installed"\ndate -Iseconds > /etc/esetlog/state/firstboot.failed\nexit 1\n' > /usr/local/sbin/esetlog-firstboot
+  fi
+  chmod 0755 /usr/local/sbin/esetlog-firstboot
+}
+fb_back(){ cp -p /tmp/cli-firstboot.real /usr/local/sbin/esetlog-firstboot; ls /etc/esetlog/state; }
+PREP='mkdir -p /etc/esetlog/state; echo "2026-12-21T10:00:00+00:00" > /etc/esetlog/state/firstboot.done'
+run firstboot-retry
+PREP='fb_standin ok'; POST=fb_back
+run firstboot-retry
+PREP='fb_standin fail'; POST=fb_back
+run firstboot-retry
+# the receiver active for five minutes and nothing listening on 6514 in this container: the self-check warns
+PREP='rm -rf /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log; date -d "-5 minutes" "+%a %Y-%m-%d %H:%M:%S UTC" > /tmp/cli-rs-since'
+POST='grep -c "does not listen on 6514" /var/log/esetlog/selfcheck.log; rm -rf /tmp/cli-rs-since /run/esetlog/selfcheck'
+run selfcheck-now
+PREP='printf "jq\n" > /tmp/cli-missing-pkgs; printf "%s\n" "HA_MODE='"'"'a'"'"'" "HA_PEER='"'"'192.0.2.11'"'"'" "HA_VIP='"'"'198.51.100.20/24'"'"'" >> /etc/esetlog/config'
+PREP="$PREP; mkdir -p /etc/esetlog/state; date -Iseconds > /etc/esetlog/state/firstboot.done"; POST='rm -f /tmp/cli-missing-pkgs'
+run ha pair
+PREP='printf "jq\n" > /tmp/cli-missing-pkgs; mkdir -p /etc/esetlog/state; date -Iseconds > /etc/esetlog/state/firstboot.done'
+POST='rm -f /tmp/cli-missing-pkgs'
+run ha enable a 192.0.2.11 198.51.100.20/24
+
+# --- the settings as an answers file (config-export): as the first boot leaves them (the administrator's key in the
+# account's authorized_keys, a note in the configuration); with what the installer does not take (a task type set
+# by hand, the delivery guard and the state report off, the manager's CA); node B of a pair
+admin_key(){ # the key as esetlog-ssh-setup leaves it: in authorized_keys (an earlier case removed it), a note in the file
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEYTESTKEYTESTKEYTESTKEYTESTKEYTEST test@example\n' > /home/sysadmin/.ssh/authorized_keys
+  chown sysadmin:sysadmin /home/sysadmin/.ssh/authorized_keys
+  echo "SSH_ADMIN_PUBKEY='(installed in /home/sysadmin/.ssh/authorized_keys)'" >> /etc/esetlog/config; }
+PREP=admin_key
+run --digits config-export
+PREP='admin_key; printf "%s\n" "Nightly scan\"Run command\"2026-12-01" "Mail '"'"'quoted'"'"'\"On-demand scan\"2026-12-02" > /etc/esetlog/tasks-taught
+  printf "%s\n" "STATE_REPORT='"'"'no'"'"'" "DELIVERY_GUARD='"'"'off'"'"'" >> /etc/esetlog/config; cp /etc/esetlog/tls/ca.pem /var/ossec/etc/manager-ca.pem'
+run --digits config-export
+PREP='printf "%s\n" "HA_MODE='"'"'b'"'"'" "HA_PEER='"'"'192.0.2.11'"'"'" "HA_VIP='"'"'198.51.100.20/24'"'"'" "HA_PORT='"'"'6515'"'"'" "HA_VRID='"'"'65'"'"'" >> /etc/esetlog/config'
+run --digits config-export
 
 if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "cli: $case_n commands, golden file written ($GOLD)"; exit 0; fi
 if diff -u "$GOLD" "$OUT" > /tmp/cli.diff; then echo "cli: $case_n commands, all as in the golden file"; exit 0; fi

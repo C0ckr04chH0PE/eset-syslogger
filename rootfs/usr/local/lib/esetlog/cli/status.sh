@@ -7,7 +7,8 @@ cmd_status(){ # esetlog status
     # --json: the state as one JSON object, for scripts and monitoring (esetlog-state; docs/OPERATIONS.md)
     if [ "${2:-}" = --json ]; then /usr/local/sbin/esetlog-state; exit $?; fi
     c "== eset-syslogger $VERSION =="; hostname -f; uptime
-    [ -f /etc/esetlog/state/firstboot.failed ] && c "FIRST BOOT FAILED at $(cat /etc/esetlog/state/firstboot.failed): see $META/firstboot.log"
+    [ -f /etc/esetlog/state/firstboot.failed ] && c "FIRST BOOT FAILED at $(cat /etc/esetlog/state/firstboot.failed): see $META/firstboot.log; fix the cause, then: esetlog firstboot-retry"
+    pm=$(pkg_missing); [ -z "$pm" ] || c "PACKAGES MISSING: $pm ($(pkg_hint "$pm"))"
     ha_units=""; [ -z "${HA_MODE:-}" ] || ha_units="keepalived esetlog-ha esetlog-peer-sshd"
     c "-- services"; for s in rsyslog wazuh-agent nftables chrony ssh esetlog-fwlog esetlog-watchdog esetlog-cleanup.timer esetlog-update.timer esetlog-precreate.timer esetlog-rotate.timer esetlog-selfcheck.timer esetlog-seal.timer $ha_units; do
       st=$(systemctl is-active "$s" 2>/dev/null)
@@ -145,6 +146,84 @@ cmd_doctor(){ # esetlog doctor
 
 cmd_show_config(){ # esetlog show-config
     c "$CFG (secrets removed):"; grep -vE '^(WAZUH_ENROLL_PASSWORD|SSH_ADMIN_PUBKEY|HA_PAIR_PASSWORD|EDR_MOK_PASSWORD|EDR_INSTALL_LINK)=' $CFG
+}
+
+cmd_config_export(){ # esetlog config-export
+    # the settings as an answers file of the installer (docs/INSTALLER.md, "Unattended installation"): a new
+    # installation from the ISO takes them over (docs/OPERATIONS.md, "Restoring an appliance"). No password, key or
+    # certificate: the passwords are left empty to be filled in, and what the installer does not take follows as the
+    # esetlog commands that set it on the new appliance. Nothing on the appliance changes
+    xq(){ printf "%s='%s'\n" "$1" "$(printf '%s' "$2" | sed "s/'/'\\\\''/g")"; }        # KEY='value' for the shell
+    xsq(){ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }                   # a quoted argument
+    xdisk=$(lsblk -dno PKNAME "$(findmnt -no SOURCE / 2>/dev/null)" 2>/dev/null | head -n 1)
+    # the mirror tag of the installer (regions.env) whose hosts are APT_MIRRORS
+    xmirror=$(sed -n 's/^MIRROR_\([a-z]*\)="[^|]*|\(.*\)"$/\1 \2/p' "$LIB/regions.env" |
+      awk -v a="${APT_MIRRORS:-deb.debian.org security.debian.org}" '{t = $1; $1 = ""; sub(/^ /, ""); if ($0 == a) {print t; exit}}')
+    # the validity of the root CA and of the server certificate in years, as the installer asks for them
+    xs=$(date -d "$(openssl x509 -in $TLS/ca.pem -noout -startdate 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)
+    xe=$(date -d "$(openssl x509 -in $TLS/ca.pem -noout -enddate 2>/dev/null | cut -d= -f2)" +%s 2>/dev/null)
+    xca=10; [ -z "$xs" ] || [ -z "$xe" ] || xca=$(( (xe - xs + 15552000) / 31536000 )); case "$xca" in 5|10|15) ;; *) xca=10 ;; esac
+    xcy=$(( ${CERT_DAYS:-730} / 365 )); case "$xcy" in 1|2|3) ;; *) xcy=2 ;; esac
+    # the administrator's key as the installer takes it (one key, of a type it knows): from the account's
+    # authorized_keys, where it is once installed (the configuration then holds a note instead)
+    xkre='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]+'
+    xhome=$(getent passwd "${ADMIN_USER:-admin}" | cut -d: -f6)
+    xkey=$(grep -m 1 -E "$xkre" "$xhome/.ssh/authorized_keys" 2>/dev/null)
+    [ -n "$xkey" ] || ! printf '%s\n' "${SSH_ADMIN_PUBKEY:-}" | grep -qE "$xkre" || xkey=$SSH_ADMIN_PUBKEY
+    xkeys=$(grep -cE '^[^#]' "$xhome/.ssh/authorized_keys" 2>/dev/null)
+    echo "# eset-syslogger $VERSION: the settings of $(hostname -f) as an answers file of the installer, $(date -u +%FT%TZ)"
+    echo "# A new installation from the ISO takes them over (docs/OPERATIONS.md, \"Restoring an appliance\"). Before using it:"
+    echo "#   fill in the passwords left empty below (the appliance keeps none of them);"
+    echo "#   check TARGET_DISK, WAN_IF and LAN_IF: the disk and the MAC addresses of the machine this file comes from;"
+    echo "#   the Wazuh manager still knows the agent $WAZUH_AGENT_NAME: remove it there first, or change WAZUH_AGENT_NAME;"
+    echo "#   the new appliance has a new certificate: paste it into ESET PROTECT (esetlog show-ca) and ESET Cloud Office"
+    echo "#   Security (esetlog show-chain); node B of an HA pair takes the certificate of the pair from node A instead."
+    echo "# It holds addresses and tenant identifiers but no secret: keep it like an inventory record."
+    xq TARGET_DISK "${xdisk:-sda}"; xq WAN_IF "${WAN_MAC:-}"; xq LAN_IF "${LAN_MAC:-}"
+    xq WAN_ADDR "${WAN_ADDR:-}"; xq WAN_GW "${WAN_GW:-}"; xq LAN_ADDR "${LAN_ADDR:-}"; [ -z "${LAN_GW:-}" ] || xq LAN_GW "$LAN_GW"
+    xq WAZUH_MANAGER "${WAZUH_MANAGER:-}"; xq WAZUH_AGENT_NAME "${WAZUH_AGENT_NAME:-}"; xq WAZUH_AGENT_GROUP "${WAZUH_AGENT_GROUP:-}"
+    xq DNS_SERVERS "${DNS_SERVERS:-}"; [ -z "${NTP_SERVERS:-}" ] || xq NTP_SERVERS "$NTP_SERVERS"
+    xq FQDN "${FQDN:-}"; [ -z "${CERT_IP_SAN:-}" ] || xq CERT_IP_SAN "$CERT_IP_SAN"; xq TIMEZONE "${TIMEZONE:-UTC}"
+    # ESET PROTECT by region, or the list of sources itself when it was set by hand
+    case "${ESET_REGION:-}" in ""|custom) xq ESET_SYSLOG_SOURCES "${ESET_SYSLOG_SOURCES:-}" ;; *) xq ESET_REGION "$ESET_REGION" ;; esac
+    xq ECOS_REGION "${ECOS_REGION:-none}"; [ -z "${TEST_SOURCES:-}" ] || xq TEST_SOURCES "$TEST_SOURCES"
+    [ -z "${ESET_TENANT_ID:-}" ] || xq ESET_TENANT_ID "$ESET_TENANT_ID"
+    xq DEBIAN_MIRROR "${xmirror:-cdn}"
+    [ -n "$xmirror" ] || echo "# the mirrors of this appliance ($APT_MIRRORS) are none the installer offers: the Debian CDN above"
+    xq UPDATE_HOUR "${UPDATE_HOUR:-4}"; xq AUTO_REBOOT "${AUTO_REBOOT:-yes}"; xq RETENTION_DAYS "${RETENTION_DAYS:-7}"
+    xq EVENTS_MAX_MB "${EVENTS_MAX_MB:-4096}"; xq DISK_HIGHWATER "${DISK_HIGHWATER:-80}"
+    xq ADMIN_USER "${ADMIN_USER:-admin}"
+    if [ -n "${SSH_ALLOWED_FROM:-}" ]; then
+      xq SSH_ALLOWED_FROM "$SSH_ALLOWED_FROM"
+      if [ -n "$xkey" ]; then xq SSH_ADMIN_PUBKEY "$xkey"
+      else echo "# no key of a type the installer takes: SSH with the account's password until a key is added (ssh-copy-id)"; fi
+      [ "${xkeys:-0}" -le 1 ] || echo "# $(( xkeys - 1 )) more line(s) in $xhome/.ssh/authorized_keys: add those keys after the installation (ssh-copy-id)"
+    fi
+    xq CA_YEARS "$xca"; xq CERT_YEARS "$xcy"; xq EDR_RECOMMEND "${EDR_RECOMMEND:-yes}"
+    if [ -n "${HA_MODE:-}" ]; then
+      xq HA_MODE "$HA_MODE"; xq HA_PEER "${HA_PEER:-}"; xq HA_VIP "${HA_VIP:-}"; xq HA_PORT "${HA_PORT:-6515}"; xq HA_VRID "${HA_VRID:-65}"
+      [ -z "${HA_PREFER:-}" ] || xq HA_PREFER "$HA_PREFER"
+      echo "# the pairing password (16+ characters): then esetlog ha pair with the same password on the other node"
+      xq HA_PAIR_PASSWORD ""
+    fi
+    echo "# the passwords: the administrator's (14+ characters with a lower-case and an upper-case letter, a digit and"
+    echo "# another character), the Wazuh manager's enrollment password, a passphrase for the new root CA (16+)"
+    [ "${HA_MODE:-}" != b ] || echo "# (node B takes the last two from node A: they may stay empty)"
+    xq ADMIN_PASSWORD ""; xq WAZUH_ENROLL_PASSWORD ""; xq CA_PASSPHRASE ""
+    echo "# After the installation, on the new appliance, what the installer does not take:"
+    xn=0
+    if [ "$(guard_mode)" = off ]; then echo "#   esetlog set-delivery-guard off"; xn=1; fi
+    if [ "${STATE_REPORT:-yes}" = no ]; then echo "#   esetlog set-state-report off"; xn=1; fi
+    if [ -s $TAUGHT ]; then
+      awk -F'"' -v q="'" '{n = $1; gsub("\\\\" q, "\"", n); gsub(/\\\\/, "\\", n); print n "\t" $2}' $TAUGHT | while IFS='	' read -r xt_n xt_t; do
+        echo "#   esetlog set-task-type $(xsq "$xt_n") $(xsq "$xt_t")"; done; xn=1
+    fi
+    if [ -s /var/ossec/etc/manager-ca.pem ]; then
+      echo "#   esetlog set-manager-ca   (paste this certificate of the manager's CA)"; sed 's/^/#   /' /var/ossec/etc/manager-ca.pem; xn=1; fi
+    [ -z "${WAZUH_VERSION:-}" ] || { echo "#   esetlog agent-upgrade ${WAZUH_VERSION}   (the Wazuh agent of this appliance, when the medium carries another)"; xn=1; }
+    if [ "$(edr_agent_state)" != none ] || [ "$(edr_protect_state)" != none ]; then
+      echo "#   esetlog edr-install <download link of a Linux installer from ESET PROTECT>   (ESET's products run on this appliance)"; xn=1; fi
+    [ "$xn" = 1 ] || echo "#   nothing"
 }
 
 cmd_test_tls(){ # esetlog test-tls

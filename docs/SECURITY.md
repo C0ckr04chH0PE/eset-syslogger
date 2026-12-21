@@ -262,6 +262,12 @@ account names matched with a bracket expression the agent's regex engine lacks (
   same holds for ESET Cloud Office Security (one address per data center, shared by all its customers there), and
   its messages name no ESET PROTECT tenant, so the tenant filter does not cover them: another ECOS customer of
   the same data center who points its export at your address and accepts your certificate could deliver messages.
+  No field of the messages names the customer reliably (looked at on real messages for version 1.5.0): a scan
+  result carries `From`, `To`, `Subject`, `Sender` and `MailboxOwner` (a display name, not an address), an audit
+  record the administrator's account and address. A filter by your own mail domains would not help: the scan
+  result of another customer's mail to you names your domain in `To`, and a filter by `From` would drop your
+  incoming mail. What stands in the way is the certificate: that customer has to paste your chain into its console
+  (the appliance presents it to ESET's addresses only) and know your public address.
 * The Wazuh repository key shipped with the appliance is valid until 2027-05-15. After that date apt rejects the
   repository with it (`esetlog agent-upgrade`, and the first boot of the build-host workflow, which installs the
   agent from the repository); a renewed key comes with a new version of this project.

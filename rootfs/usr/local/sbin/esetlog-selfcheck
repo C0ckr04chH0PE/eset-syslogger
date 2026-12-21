@@ -8,7 +8,7 @@
 # agent and its reader (the feed not taken up), feeding paused long (PAUSE_WARN_MIN) or stalled, nothing confirmed
 # although the agent is connected (CONFIRM_WARN_MIN), the delivery guard off or on the system's view alone (daily),
 # event store near its cap, test sources, tenant pinning, the HA pair (services restarted), ESET's products on the
-# appliance.
+# appliance, a package the appliance needs that is missing (packages.sh), a receiver that runs but does not listen.
 # shellcheck disable=SC2154  # D_at and L_conn come from delivery.sh
 set -u
 . /etc/esetlog/config 2>/dev/null || true
@@ -19,6 +19,7 @@ set -u
 . /usr/local/lib/esetlog/edr.sh
 . /usr/local/lib/esetlog/seen.sh
 . /usr/local/lib/esetlog/seal.sh
+. /usr/local/lib/esetlog/packages.sh
 LOG=/var/log/esetlog/selfcheck.log; ST=/run/esetlog/selfcheck; META=/var/log/esetlog; LOGD=/var/log/eset
 VAR=/var/lib/esetlog                     # survives reboots and log rotations: "seen" markers
 HEARTBEAT_MAX_MIN="${HEARTBEAT_MAX_MIN:-30}"; PAUSE_WARN_MIN="${PAUSE_WARN_MIN:-120}"; REPEAT_MIN="${REPEAT_MIN:-60}"
@@ -34,12 +35,24 @@ warn(){ # warn <key> <message> [minutes]: report at most once per REPEAT_MIN (or
 clear(){ rm -f "$ST/$1"; }
 newest(){ stat -c %Y "$@" 2>/dev/null | sort -n | tail -n 1; }   # newest modification time of the files that exist
 
+# the packages the appliance needs (packages.sh): one that is missing breaks a part without stopping a service
+pm=$(pkg_missing)
+if [ -n "$pm" ]; then warn packages "packages the appliance needs are missing: $pm ($(pkg_hint "$pm"))"; else clear packages; fi
+
 # receiver, delivery guard and agent (restarts are not waited for)
 case "$(systemctl is-active rsyslog 2>/dev/null)" in
   active|activating|reloading) clear rsyslog ;;
   # a receiver stopped by systemd's start limit stays down until the counter is reset
   *) warn rsyslog "receiver (rsyslog) not active: restarting it"; systemctl reset-failed rsyslog 2>/dev/null; systemctl restart --no-block rsyslog ;;
 esac
+# a receiver that runs but does not listen on 6514 (its TLS driver or certificate could not be loaded: it goes on
+# without the listener and systemd reports it active); only once it has run for a minute, not during its start
+rs_at=$(systemctl show -p ActiveEnterTimestamp --value rsyslog 2>/dev/null); rs_since=""
+case "$rs_at" in ''|n/a) ;; *) rs_since=$(date -d "$rs_at" +%s 2>/dev/null) ;; esac   # date -d "" would be midnight
+if [ "$(systemctl is-active rsyslog 2>/dev/null)" = active ] && [ -n "$rs_since" ] && [ $(( $(date +%s) - rs_since )) -ge 60 ] &&
+   ! ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then
+  warn listen "the receiver (rsyslog) runs but does not listen on 6514: ESET cannot deliver (journalctl -u rsyslog; esetlog doctor)"
+else clear listen; fi
 case "$(systemctl is-active esetlog-watchdog 2>/dev/null)" in
   active|activating) clear watchdog ;;
   *) warn watchdog "delivery guard (esetlog-watchdog) not active, the ESET events are not fed to the agent: restarting it"; systemctl reset-failed esetlog-watchdog 2>/dev/null; systemctl restart --no-block esetlog-watchdog ;;

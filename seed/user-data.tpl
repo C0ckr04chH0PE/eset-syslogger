@@ -33,13 +33,8 @@ apt:                                       # the configured mirror (APT_MIRRORS)
     - { arches: [ default ], uri: "@@APT_SECURITY@@" }
 package_update: true
 package_upgrade: true
-packages:
-  - rsyslog
-  - rsyslog-openssl
-  - nftables
-  - chrony
-  - jq
-  - ca-certificates
+# the base packages (packages.sh); a stage that fails does not stop the first boot, which installs what is missing
+packages: [ @@BASE_PACKAGES@@ ]
 write_files:
   # the whole appliance payload (config, TLS material, tooling, systemd units) as one tar archive
   - path: /root/esetlog-rootfs.tar

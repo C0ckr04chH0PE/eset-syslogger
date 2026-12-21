@@ -22,6 +22,8 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   show-chain                           server certificate and root CA (PEM) for ESET Cloud Office Security
   show-cert                            details of the server certificate presented to ESET
   show-config                          the configuration file without secrets
+  config-export                        the settings as an answers file of the installer, for a new installation
+                                       that takes them over (passwords left empty, nothing else secret)
   tail                                 follow the event file the receiver writes (the current UTC hour's)
   nonjson [n]                          last n messages that were not a complete JSON event (forwarded all the same)
   rejected [n]                         last n messages rejected by the tenant filter
@@ -41,7 +43,10 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
   replay --from <time> --to <time>     send the events of those hours (UTC) to the manager once more, marked as
     [--type T] [--tenant U] [--id I]   replayed and not mailed; at most --rate a second (100); --dry-run counts
     [--rate N] [--dry-run]             them only. replay status, replay stop
-  update-now                           run the OS update window right now
+  update-now                           run the OS update window right now (it also installs a package the
+                                       appliance needs that is missing)
+  firstboot-retry                      run the first boot again after FIRST BOOT FAILED, the cause fixed; it
+                                       installs what is missing and restarts the appliance when it has finished
   upgrade <file> | status | rollback   install a signed upgrade package of the appliance (a pair: node by node),
                                        show the versions, or go back to the version before the last upgrade
   agent-upgrade <version>              install any Wazuh 4 agent version from packages.wazuh.com and pin it

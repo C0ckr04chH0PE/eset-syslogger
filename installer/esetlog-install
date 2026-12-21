@@ -22,6 +22,8 @@ TITLE="eset-syslogger installer $VERSION"
 . "$LIB/pki.sh"
 # shellcheck source=/dev/null
 . "$LIB/addr.sh"
+# shellcheck source=/dev/null
+. "$LIB/packages.sh"                  # ESETLOG_BASE_PACKAGES: cloud-init's package stage, the first boot checks it
 
 SERIAL=""; if [[ -z "${ESETLOG_NO_SERIAL:-}" && -c /dev/ttyS0 ]] && echo > /dev/ttyS0 2>/dev/null; then SERIAL=/dev/ttyS0; fi   # progress copy on the serial console (no secrets are logged)
 log(){ printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; [[ -n "$SERIAL" ]] && printf 'installer: %s\n' "$*" > "$SERIAL" 2>/dev/null; return 0; }
@@ -873,7 +875,7 @@ apt:
     - { arches: [ default ], uri: "$(apt_mirror_url "$apt_sec")/debian-security" }
 package_update: true
 package_upgrade: true
-packages: [ rsyslog, rsyslog-openssl, nftables, chrony, jq, ca-certificates ]
+packages: [ ${ESETLOG_BASE_PACKAGES// /, } ]
 runcmd:
   - [ sh, -c, "mkdir -p /var/log/esetlog && /usr/local/sbin/esetlog-firstboot 2>&1 | tee -a /var/log/esetlog/firstboot.log" ]
 power_state:

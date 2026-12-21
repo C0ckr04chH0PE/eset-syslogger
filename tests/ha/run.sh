@@ -19,7 +19,7 @@ GOLD="$SRC/tests/ha/golden.txt"
 E=/etc/esetlog/ha; V=/var/lib/esetlog/ha; R=/run/esetlog/ha
 # what a command may change: compared before and after each command
 WATCH="etc/esetlog var/lib/esetlog/ha run/esetlog/ha etc/keepalived etc/ssh/esetlog-peer.authorized_keys var/lib/esetlog-tasks
-etc/systemd/network var/log/esetlog/ha.log home/sysadmin/.ssh"
+etc/systemd/network var/log/esetlog/ha.log var/log/esetlog/update.log home/sysadmin/.ssh"
 SLEEP=/usr/bin/sleep   # the test's own pauses: sleep itself is a stand-in for the tool
 
 # --- the appliance: its files, accounts and the files every node keeps --------------------------------------------------
@@ -71,7 +71,9 @@ case " $* " in
 esac
 exit 0'
 for s in keepalived resolvectl networkctl; do stub "$s" "$note"; done
-stub logger 'exit 0'
+# a message on standard input (logger -t <tag>, at the end of a pipe) is read to its end: a writer into the pipe
+# must not lose its line to a reader that went away
+stub logger '[ "$#" -gt 2 ] || cat > /dev/null; exit 0'
 stub ss 'case "$*" in *-Hltn*) cat '"$SIM"'/ss-listen 2>/dev/null ;; *established*) cat '"$SIM"'/ss-est 2>/dev/null ;; esac; exit 0'
 stub ip 'case "$*" in *"addr show dev eth0"*) cat '"$SIM"'/ip-eth0 2>/dev/null ;; esac; exit 0'
 stub nft '[ ! -f '"$SIM"'/nft-fail ] || exit 1; exit 0'
@@ -86,7 +88,7 @@ printf "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEY
 # the pauses: none; the daemon ends at the end of its first round (not noted: a send it started in the background
 # may still be writing its own notes)
 stub sleep '
-case "$(tr "\0" " " < /proc/$PPID/cmdline 2>/dev/null)" in *"esetlog-ha daemon"*) kill -TERM "$PPID"; exit 0 ;; esac
+case "$(tr "\0" " " < /proc/$PPID/cmdline 2>/dev/null)" in *"esetlog-ha daemon"*) kill -TERM "$PPID"; exit 0 ;; *esetlog-update*) exit 0 ;; esac
 '"$note"'
 exit 0'
 # the channel: the other node's state ($SIM/peer-state; $SIM/peer-second from the second time it is asked;
@@ -108,6 +110,8 @@ case "$last" in
       *) cat > /dev/null ;;
     esac
     [ "$v" != switchover ] || touch '"$SIM"'/switched
+    # the state the other node publishes once it took this request (its daemon copies it here)
+    [ ! -f '"$SIM"'/stored-after-"$v" ] || cp '"$SIM"'/stored-after-"$v" '"$R"'/peer.json
     if [ -f '"$SIM"'/answer-"$v" ]; then cat '"$SIM"'/answer-"$v"; else echo "OK $v"; fi ;;
   *) echo "ssh $last" >> '"$CALLS"'; exit 255 ;;
 esac'
@@ -290,6 +294,7 @@ run(){ # run <node> <case> [arguments...]: one esetlog-ha command on node a, b o
     echo "-- files:"; changes
     echo "-- calls:"; normalize < "$CALLS" | head -n 60
   } >> "$OUT"
+  [ ! -e /usr/bin/jq.off ] || mv /usr/bin/jq.off /usr/bin/jq      # a case without jq: back for the next one
 }
 run_cli(){ # run_cli <node> <case> [arguments...]: as run, with the administration tool (esetlog) on a node of the pair
   TOOL=esetlog; run "$@"; TOOL=esetlog-ha; }
@@ -410,6 +415,8 @@ cp /tmp/esetlog-upgrade.real /usr/local/sbin/esetlog-upgrade
 # pairing, keys, the placeholder certificate, setting a node up
 run a '' pair
 run a 'rm -f $V/paired' pair
+# pairing without jq: said once and left (the other node's state could never be read)
+run a 'rm -f $V/paired; cfg HA_PAIR_PASSWORD pairing-password-1234; mv /usr/bin/jq /usr/bin/jq.off' pair
 run a '' unpair
 run a '' keys
 run a 'rm -f $E/*_ed25519* $E/known_hosts /etc/ssh/esetlog-peer.authorized_keys' keys
@@ -439,6 +446,92 @@ restore a; NODE=a; OTHER=b; rm -rf "$SIM"; mkdir -p "$SIM"; defaults; touch "$R/
 run_cli a '' set-state-report off
 # settings from the other node with a source list the firewall would refuse: nothing is applied
 run a 'settings_from 1765500000 TEST_SOURCES=20.170.0.0/16 > $V/inbox/113.settings; chown esetlog-peer $V/inbox/113.settings' daemon
+
+# --- the update window (esetlog-update): a single appliance, the standby and the active node of a pair, an upgrade of
+# the pair and one that stopped half-way, the packages the appliance needs. Stand-ins for the upgrade tool, the
+# mirrors and apt, each set up by the case: $SIM/pkgs and $SIM/pkgs-after (the installed packages before and after
+# dist-upgrade), $SIM/pending (what the active node's simulated dist-upgrade would install), $SIM/missing-pkgs (dpkg
+# does not have them; apt install takes them off), $SIM/staged (an upgrade of the appliance waits: staged), the other
+# node's state once it took the request update-start ($SIM/stored-after-update-start: done_peer)
+cp -p /usr/local/sbin/esetlog-upgrade /tmp/esetlog-upgrade.real; cp -p /usr/local/sbin/esetlog-open-mirrors /tmp/esetlog-open-mirrors.real
+cp -p /usr/local/sbin/esetlog-render /tmp/esetlog-render.real
+cat > /usr/local/sbin/esetlog-upgrade <<EOF
+#!/bin/sh
+echo "esetlog-upgrade \$*" >> $CALLS
+case "\$1" in
+  pending) [ -f $SIM/staged ] ;;
+  apply) [ ! -f $SIM/upgrade-fails ] || { echo "ERROR: the stand-in of the upgrade failed"; exit 1; }; echo "the stand-in of the upgrade: installed" ;;
+esac
+EOF
+cat > /usr/local/sbin/esetlog-open-mirrors <<EOF
+#!/bin/sh
+echo "esetlog-open-mirrors \$*" >> $CALLS
+[ "\$1" = --close ] || [ ! -f $SIM/mirrors-fail ] || { echo "ERROR: cannot resolve deb.debian.org (DNS blocked?)"; exit 1; }
+EOF
+printf '#!/bin/sh\necho esetlog-render >> %s\n' "$CALLS" > /usr/local/sbin/esetlog-render
+chmod 0755 /usr/local/sbin/esetlog-upgrade /usr/local/sbin/esetlog-open-mirrors /usr/local/sbin/esetlog-render
+stub apt-get "$note"'
+[ ! -f '"$SIM"'/apt-fails ] || exit 100
+case " $* " in
+  *" -s "*) sed "s/^/Inst /" '"$SIM"'/pending 2>/dev/null ;;
+  *" dist-upgrade "*) touch '"$SIM"'/dist-upgraded ;;
+  *" install "*) for a in "$@"; do grep -vxF -- "$a" '"$SIM"'/missing-pkgs > '"$SIM"'/m.new 2>/dev/null; mv '"$SIM"'/m.new '"$SIM"'/missing-pkgs 2>/dev/null; done ;;
+esac
+exit 0'
+stub dpkg-query "$note"'
+case "$*" in
+  *db:Status-Status*) for a in "$@"; do case "$a" in -*|*"{"*) ;; *) grep -qxF -- "$a" '"$SIM"'/missing-pkgs 2>/dev/null || printf "%s installed\n" "$a" ;; esac; done ;;
+  *Version*) if [ -f '"$SIM"'/dist-upgraded ]; then cat '"$SIM"'/pkgs-after 2>/dev/null; else cat '"$SIM"'/pkgs 2>/dev/null; fi ;;
+esac
+exit 0'
+upd(){ # upd <node> <case>: as run, with the update window; what it leaves outside the watched files (a restart due, a
+  # pause of the feed, a staged upgrade) goes first
+  rm -f /run/esetlog/reboot-due /run/esetlog/feed-paused /run/esetlog/pause-reason; rm -rf /var/lib/esetlog/upgrade
+  TOOL=esetlog-update; run "$@"; TOOL=esetlog-ha; }
+staged(){ touch "$SIM/staged"; mkdir -p /var/lib/esetlog/upgrade; echo "${1:-9.9.9}" > /var/lib/esetlog/upgrade/staged.version; }
+done_peer(){ # done_peer <role> <result> [jq filter]: the other node's state once it took update-start: its result
+  peer_json "$OTHER" "$1" ".upd = \"$2 $(date +%F) 4102444800 the stand-in\" | ${3:-.}" > "$SIM/stored-after-update-start"; }
+critical(){ printf 'rsyslog 1\n' > "$SIM/pkgs"; printf 'rsyslog 2\n' > "$SIM/pkgs-after"; }   # dist-upgrade changes rsyslog
+# a single appliance: nothing new, a critical package (restart; AUTO_REBOOT=no; during an outage), a staged upgrade
+# (restarts with AUTO_REBOOT=no too; one that fails), apt or the mirrors failing
+upd single ''
+upd single 'critical'
+upd single 'critical; cfg AUTO_REBOOT no'
+upd single 'critical; date -u +%FT%TZ > /run/esetlog/feed-paused; echo outage > /run/esetlog/pause-reason'
+upd single 'staged; cfg AUTO_REBOOT no'
+upd single 'staged; touch $SIM/upgrade-fails'
+upd single 'touch $SIM/apt-fails'
+upd single 'touch $SIM/mirrors-fail'
+# the packages the appliance needs: installed first, with a restart due; the mirrors not answering
+upd single 'printf "jq\nrsyslog-openssl\n" > $SIM/missing-pkgs'
+upd single 'printf "jq\n" > $SIM/missing-pkgs; touch $SIM/mirrors-fail'
+# the standby node (node A, node B active): it updates first; not with the other node not active or silent; a node
+# not eligible (FAULT) updates as standby; done today already; a critical package (restart, the check after it)
+upd a ''
+upd a 'stored BACKUP'
+upd a 'touch -d "-1 hour" $R/peer.json'
+upd a 'role FAULT'
+upd a 'printf "done-ok %s 1765400000 updated\n" "$(date +%F)" > $V/update.state'
+upd a 'critical'
+# an upgrade of the pair on the standby node: not in its own window, only in the one the active node starts; one that
+# stopped half-way (this node runs the version the active node upgrades to); a package the appliance needs missing
+upd a 'staged'
+upd a 'staged; touch $R/update-requested'
+upd a 'touch $R/update-requested $R/upgrade-runs-here'
+upd a 'printf "jq\n" > $SIM/missing-pkgs'
+# the active node (node A, node B standby): the other node first; its failure stops the window; silent, it updates
+# alone; a critical package (hand over first, then restart; a handover that is not accepted); an upgrade of the pair
+# (the other node runs the new version: handed over and upgraded; another version; it failed)
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok'
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP failed'
+upd a 'role MASTER; vip; stored BACKUP; touch -d "-1 hour" $R/peer.json'
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo rsyslog > $SIM/pending; critical; peer BACKUP; after MASTER'
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo rsyslog > $SIM/pending; peer BACKUP; answer switchover "ERROR busy"'
+upd a 'role MASTER; vip; stored BACKUP; staged; done_peer BACKUP done-ok ".version = \"9.9.9\""; peer BACKUP; after MASTER'
+upd a 'role MASTER; vip; stored BACKUP; staged; done_peer BACKUP done-ok'
+upd a 'role MASTER; vip; stored BACKUP; staged; done_peer BACKUP failed'
+cp -p /tmp/esetlog-upgrade.real /usr/local/sbin/esetlog-upgrade; cp -p /tmp/esetlog-open-mirrors.real /usr/local/sbin/esetlog-open-mirrors
+cp -p /tmp/esetlog-render.real /usr/local/sbin/esetlog-render
 server_stop
 
 if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "ha: $case_n commands, golden file written ($GOLD)"; exit 0; fi

@@ -162,6 +162,7 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | [docs/AUDIT.md](docs/AUDIT.md) | for an audit: the controls, where each is described and how to check it, the evidence about a release |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | the build-host workflow with a cloud-init seed |
 | [docs/DESIGN.md](docs/DESIGN.md) | design decisions, delivery to the manager, agent versions |
+| [docs/TAKEOVER.md](docs/TAKEOVER.md) | continuing the project in a fork: what it depends on, your own release keys, the dates that do not wait |
 
 ## Repository layout
 

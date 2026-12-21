@@ -13,14 +13,17 @@
 #
 #   net <manager address> <enrollment password> <run id>   bridges, taps, resolver, the way to the manager, the SSH
 #                                           key and the passwords of this run
-#   install <node> <variant> <single|a|b> [answer ...]   a machine with an empty disk, the installer ISO
-#                                           (/iso/installer.iso) and an answers volume: it installs unattended
+#   install <node> <variant> <single|a|b|answers=<file>> [answer ...]   a machine with an empty disk, the installer
+#                                           ISO (/iso/installer.iso) and an answers volume: it installs unattended
+#                                           (answers=<file>: that file, an export of esetlog config-export, with the
+#                                           passwords of this run added)
 #   start <node>                            the machine again, from its disk alone (after cut or powerdown)
 #   wait-ready <node> <seconds>             until the first start of the appliance has finished
 #   wait-up <node> <seconds> [boot id]      until the appliance answers and its start has finished (with a boot id:
 #                                           in another start than that one)
 #   guest <node> '<commands>'               commands in a root shell of the appliance (T=<seconds>, default 60)
 #   put <node> <file> <name>                a file of this container into the administrator's home on the appliance
+#   get <node> <file> <local file>          a file of the appliance the administrator can read, into this container
 #   ca <node>                               the appliance's root CA into /w/ca.pem (esetlog show-ca)
 #   send <name> <send.py arguments>         the test sender in the background: its output in /out/send-<name>.log,
 #                                           a line a second in /out/send-<name>.progress
@@ -36,6 +39,13 @@
 #   powerdown <node> <seconds>              the power button (ACPI), as a hypervisor's shutdown sends it
 #   shot <node> <label>                     a picture of the machine's screen, /out/<node>/<label>.png
 #   manager-cut | manager-back              the way to the manager closed (its connections end), and open again
+#   mirror-cut | mirror-back                the way out to the Debian mirrors refused (a connection is rejected at
+#                                           once; names still resolve), and open again: a network cut too far
+#   wait-console <node> <pattern> <seconds> until the machine's serial console shows a line with the pattern (grep -E)
+#   console-run <node> '<command>'          logs in on the machine's screen as the administrator and runs the command
+#                                           with sudo, typed on its keyboard (an operator at the hypervisor's
+#                                           console: for an appliance that has no SSH yet); a picture of the screen
+#                                           afterwards, /out/<node>/console-run.png
 #
 # Machine variants (MEM megabytes, default 1024; CPUS, default 1; DISK_GB, default 16):
 #   pve-bios      SeaBIOS, i440fx, virtio-scsi disk, IDE DVD drives, virtio network adapters (Proxmox VE defaults)
@@ -120,6 +130,36 @@ manager_back(){ local p
     setsid socat "TCP-LISTEN:$p,bind=$LAN.1,reuseaddr,fork" "TCP:$(cat $W/manager):$p" > /dev/null 2>&1 < /dev/null &
   done; }
 manager_cut(){ pkill -f "socat TCP-LISTEN:151[45]"; return 0; }
+mirror_cut(){ # the appliances' way out through this container refused: apt gets an error at once, not a long wait
+  nft -f - <<EOF
+table ip vmcut {
+  chain refuse { type filter hook forward priority -10; ip saddr $WAN.0/24 oifname != "br-wan" counter reject; }
+}
+EOF
+}
+mirror_back(){ nft delete table ip vmcut 2>/dev/null; return 0; }
+wait_console(){ # wait-console <node> <pattern> <seconds>
+  node "$1"; local t0; t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt "$3" ]; do
+    if tr -d '\r' < "$O/serial.log" 2>/dev/null | grep -a -q -E -- "$2"; then
+      say "node $N: the console shows /$2/ $(( $(date +%s) - t0 )) s after this wait began"; return 0; fi
+    alive || { echo "the machine of node $N has ended by itself; its console:"; console; return 1; }
+    sleep 5
+  done
+  echo "node $N: the console did not show /$2/ in $3 s; its console:"; console 20; shot "$N" wait-console; return 1
+}
+console_run(){ # console-run <node> '<command>': the administrator logs in on the screen and runs sudo <command>
+  node "$1"; local cmd=$2
+  # shellcheck source=/dev/null
+  . $W/secrets.env
+  alive || { echo "node $N does not run"; return 1; }
+  type_keys(){ printf '%s' "$1" | python3 $SRC/tests/vm/qmp.py type "$D/qmp.sock"; }
+  # a fresh login prompt first; then each answer once its prompt has had time to appear
+  type_keys $'\n' && sleep 3 && type_keys "$ADMIN"$'\n' && sleep 3 && type_keys "$ADMIN_PASSWORD"$'\n' && sleep 8 &&
+    type_keys "sudo $cmd"$'\n' && sleep 4 && type_keys "$ADMIN_PASSWORD"$'\n' || { echo "the keys could not be typed on node $N"; return 1; }
+  sleep 5; shot "$N" console-run
+  say "node $N: typed on its console: login as $ADMIN, sudo $cmd"
+}
 
 qemu_start(){ # qemu_start <media|disk>: the machine of node N, as its variant says; media: with the installer DVDs
   variant "$(cat "$D/variant")"
@@ -161,8 +201,8 @@ qemu_start(){ # qemu_start <media|disk>: the machine of node N, as its variant s
   say "node $N: machine started ($(cat "$D/variant"): firmware $FW, machine $MACHINE, disk $DISK, network adapters $NIC, ${MEM:-1024} MB, ${CPUS:-1} CPU; $1)"
 }
 
-install(){ # install <node> <variant> <single|a|b> [answer ...]
-  [ $# -ge 3 ] || die "install <node> <variant> <single|a|b> [answer ...]"
+install(){ # install <node> <variant> <single|a|b|answers=<file>> [answer ...]
+  [ $# -ge 3 ] || die "install <node> <variant> <single|a|b|answers=<file>> [answer ...]"
   node "$1"; variant "$2"; local vname=$2 mode=$3 other x; shift 3
   [ -c /dev/kvm ] || die "no /dev/kvm in this container"
   [ -s /iso/installer.iso ] || die "no /iso/installer.iso"
@@ -196,7 +236,10 @@ EOF
     single) ;;
     a|b) if [ "$mode" = a ]; then other=$LAN.12; else other=$LAN.11; fi
          printf 'HA_MODE="%s"\nHA_PEER="%s"\nHA_VIP="%s"\nHA_PAIR_PASSWORD="%s"\n' "$mode" "$other" "$WAN.10/24" "$HA_PAIR_PASSWORD" >> "$D/ans/answers.env" ;;
-    *) die "install: single, a or b" ;;
+    # an exported answers file, as an administrator fills it in: its empty passwords given
+    answers=*) cp "${mode#answers=}" "$D/ans/answers.env" || die "no answers file ${mode#answers=}"
+         printf 'ADMIN_PASSWORD="%s"\nWAZUH_ENROLL_PASSWORD="%s"\nCA_PASSPHRASE="%s"\n' "$ADMIN_PASSWORD" "$ENROLL" "$CA_PASSPHRASE" >> "$D/ans/answers.env" ;;
+    *) die "install: single, a, b or answers=<file>" ;;
   esac
   for x in "$@"; do printf '%s\n' "$x" >> "$D/ans/answers.env"; done
   xorriso -as mkisofs -quiet -V ESETANS -J -R -o "$D/answers.iso" "$D/ans" 2>/dev/null || die "the answers volume could not be made"
@@ -288,6 +331,7 @@ case "$step" in
   wait-up) wait_up "$@" ;;
   guest) node "${1:-}"; guest "${2:?commands}" ;;
   put) node "${1:-}"; scp -q "${SSHO[@]}" "$2" "$ADMIN@$LANIP:$3" ;;
+  get) node "${1:-}"; scp -q "${SSHO[@]}" "$ADMIN@$LANIP:$2" "$3" ;;
   ca) node "${1:-}"; guest 'esetlog show-ca' | sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' > $W/ca.pem; [ -s $W/ca.pem ] ;;
   send) send "$@" ;;
   send-wait) send_wait "$@" ;;
@@ -302,5 +346,9 @@ case "$step" in
   shot) shot "$@" ;;
   manager-cut) manager_cut ;;
   manager-back) manager_back ;;
+  mirror-cut) mirror_cut ;;
+  mirror-back) mirror_back ;;
+  wait-console) wait_console "$@" ;;
+  console-run) console_run "$@" ;;
   *) die "unknown step $step" ;;
 esac

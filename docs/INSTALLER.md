@@ -116,7 +116,11 @@ from the medium; see [DEPLOYMENT.md](DEPLOYMENT.md) section 4. What the console 
    boot removes the provisioning tools in the background.
 
 A first start that fails keeps the machine up without the restart and shows FIRST BOOT FAILED on the banner
-(`esetlog doctor`, `/var/log/esetlog/firstboot.log`).
+(`esetlog doctor`, `/var/log/esetlog/firstboot.log`). The first start needs the Debian mirror and the DNS servers
+chosen in the wizard: it does not finish while a package the appliance needs is missing, and it installs itself what
+cloud-init's package stage could not. Once the cause is fixed (for example the access to the mirror allowed on the
+edge), log in and run `sudo esetlog firstboot-retry`: the first start runs again and the appliance restarts when it
+has finished.
 
 Console behaviour worth knowing:
 
@@ -191,7 +195,9 @@ never touches a disk. Recommendations:
 
 Put an `answers.env` file on the medium (`./installer/build-iso.sh --answers my-answers.env`; the ISO is then
 named `eset-syslogger-installer-<version>-unattended.iso`), or put it on a volume labelled `ESETANS` attached to
-the VM. It uses the variable names of the wizard:
+the VM. `sudo esetlog config-export` on an installed appliance writes such a file from its settings, with the
+passwords left empty ([OPERATIONS.md](OPERATIONS.md), "Restoring an appliance"). It uses the variable names of the
+wizard:
 
 * required: `TARGET_DISK` (device name without `/dev/`: `sda` in most virtual machines, `vda` with a virtio block
   disk, `nvme0n1` with an NVMe disk), `WAN_IF` and `LAN_IF` (the MAC address of the interface as the hypervisor
@@ -244,10 +250,12 @@ drive of its own, the installer ejects it before the reboot; remove the drive or
   a journal replay.
 * The first boot of the installed appliance: cloud-init masks the image's SSH server first; its package stage (base
   packages from the chosen Debian mirror) runs before the appliance's firewall is loaded, with no inbound service
-  listening; the first-boot script then loads the firewall before it contacts the network, installs the Wazuh agent
-  from the medium (checksum pinned in the source tree, no download) and fails closed: an error leaves the appliance
-  up with its firewall loaded (or, when the error came before that, a fallback ruleset that drops all inbound
-  traffic except loopback and replies), no reboot and a FIRST BOOT FAILED line on the banner (`esetlog doctor`,
+  listening; the first-boot script then loads the firewall before it contacts the network (base packages the package
+  stage could not install, because no mirror answered, it installs first, under the same conditions as that stage),
+  installs the Wazuh agent from the medium (checksum pinned in the source tree, no download), does not finish while
+  a package the appliance needs is missing, and fails closed: an error leaves the appliance up with its firewall
+  loaded (or, when the error came before that, a fallback ruleset that drops all inbound traffic except loopback and
+  replies), no reboot and a FIRST BOOT FAILED line on the banner (`esetlog doctor`,
   `/var/log/esetlog/firstboot.log`).
 * No login is possible on the live system except the wizard on tty1 (root account locked, no SSH).
 * Secrets (passphrase, passwords) are never logged; the CA key exists in plaintext only in RAM.

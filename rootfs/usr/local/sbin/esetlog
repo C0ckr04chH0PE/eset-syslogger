@@ -38,6 +38,8 @@ VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
 [ -f "$LIB/seen.sh" ] && . "$LIB/seen.sh"
 # shellcheck source=/dev/null
 [ -f "$LIB/seal.sh" ] && . "$LIB/seal.sh"
+# shellcheck source=/dev/null
+[ -f "$LIB/packages.sh" ] && . "$LIB/packages.sh"
 # the tool's parts (cli/): its helpers and, per subject, its commands (cmd_<command>)
 # shellcheck source=/dev/null
 . "$LIB/cli/common.sh"
@@ -75,6 +77,7 @@ case "${1:-help}" in
   show-chain) cmd_show_chain "$@" ;;
   show-cert) cmd_show_cert "$@" ;;
   show-config) cmd_show_config "$@" ;;
+  config-export) cmd_config_export "$@" ;;
   test-tls) cmd_test_tls "$@" ;;
   fw) cmd_fw "$@" ;;
   fw-reload) cmd_fw_reload "$@" ;;
@@ -84,6 +87,7 @@ case "${1:-help}" in
   rejected) cmd_rejected "$@" ;;
   retention-now) cmd_retention_now "$@" ;;
   update-now) cmd_update_now "$@" ;;
+  firstboot-retry) cmd_firstboot_retry "$@" ;;
   upgrade) cmd_upgrade "$@" ;;
   selfcheck-now) cmd_selfcheck_now "$@" ;;
   trace-event) cmd_trace_event "$@" ;;

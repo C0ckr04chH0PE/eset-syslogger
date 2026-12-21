@@ -1580,7 +1580,16 @@ exit 1
   changed /var/log/esetlog/ha.log
     > <TIME> pairing: no pairing password in the configuration (esetlog ha pair asks for it)
 -- calls:
-### 94: node a: esetlog-ha [unpair]
+### 94: node a: esetlog-ha [pair]
+case: rm -f $V/paired; cfg HA_PAIR_PASSWORD pairing-password-1234; mv /usr/bin/jq /usr/bin/jq.off
+exit 0
+-- files:
+  new /run/esetlog/ha/pair-status (-rw-r--r-- root:root)
+    not started: jq is not installed (esetlog doctor)
+  changed /var/log/esetlog/ha.log
+    > <TIME> pairing: NOT started: jq is not installed, the pair cannot work without it (esetlog doctor names what installs it)
+-- calls:
+### 95: node a: esetlog-ha [unpair]
 exit 0
 -- files:
   changed /etc/esetlog/ha/known_hosts
@@ -1596,11 +1605,11 @@ exit 0
   changed /var/log/esetlog/ha.log
     > <TIME> unpaired: the keys of node B are removed (esetlog ha pair pairs again)
 -- calls:
-### 95: node a: esetlog-ha [keys]
+### 96: node a: esetlog-ha [keys]
 exit 0
 -- files:
 -- calls:
-### 96: node a: esetlog-ha [keys]
+### 97: node a: esetlog-ha [keys]
 case: rm -f $E/*_ed25519* $E/known_hosts /etc/ssh/esetlog-peer.authorized_keys
 exit 0
 -- files:
@@ -1619,7 +1628,7 @@ exit 0
 -- calls:
 ssh-keygen -q -t ed25519 -N  -C esetlog-ha-a-host -f /etc/esetlog/ha/ssh_host_ed25519_key
 ssh-keygen -q -t ed25519 -N  -C esetlog-ha-a -f /etc/esetlog/ha/peer_ed25519
-### 97: node b: esetlog-ha [placeholder]
+### 98: node b: esetlog-ha [placeholder]
 case: rm -f /etc/esetlog/tls/server.* /etc/esetlog/tls/ca.pem $V/identity-ok
 exit 0
 -- files:
@@ -1635,11 +1644,11 @@ exit 0
   new /var/lib/esetlog/ha/identity-placeholder (-rw-r--r-- root:root)
     <empty>
 -- calls:
-### 98: node b: esetlog-ha [placeholder]
+### 99: node b: esetlog-ha [placeholder]
 exit 0
 -- files:
 -- calls:
-### 99: node a: esetlog-ha [setup]
+### 100: node a: esetlog-ha [setup]
 case: arping_free
 exit 0
 -- files:
@@ -1651,7 +1660,7 @@ systemctl daemon-reload
 systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
 systemctl restart esetlog-peer-sshd.service esetlog-ha.service
 systemctl restart keepalived.service
-### 100: node a: esetlog-ha [setup] [--firstboot]
+### 101: node a: esetlog-ha [setup] [--firstboot]
 case: arping_free; rm -f $V/settings.version $V/identity.version
 exit 0
 -- files:
@@ -1667,7 +1676,7 @@ exit 0
 keepalived -t -f /etc/keepalived/keepalived.conf.new
 systemctl daemon-reload
 systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
-### 101: node b: esetlog-ha [setup]
+### 102: node b: esetlog-ha [setup]
 case: arping_free; rm -f $V/identity-ok
 exit 0
 -- files:
@@ -1681,13 +1690,13 @@ systemctl daemon-reload
 systemctl enable esetlog-peer-sshd.service esetlog-ha.service keepalived.service
 systemctl restart esetlog-peer-sshd.service esetlog-ha.service
 systemctl restart keepalived.service
-### 102: node a: esetlog-ha [setup]
+### 103: node a: esetlog-ha [setup]
 case: arping_free; rm -f /etc/esetlog/tls/server.crt
 exit 1
 ERROR: node a needs the certificate of the pair (/etc/esetlog/tls)
 -- files:
 -- calls:
-### 103: node a: esetlog [set-retention] [9]
+### 104: node a: esetlog [set-retention] [9]
 exit 0
 [1mretention: 9 days[0m
 [1mthe other node of the HA pair took the change too[0m
@@ -1729,7 +1738,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 104: node a: esetlog [set-retention] [10]
+### 105: node a: esetlog [set-retention] [10]
 case: answer settings "ERROR the settings of this node count"
 exit 0
 [1mretention: 10 days[0m
@@ -1772,7 +1781,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 105: node a: esetlog [set-retention] [10]
+### 106: node a: esetlog [set-retention] [10]
 case: answer settings "OK not applied: the settings of this node count (version 1765900000, sent 1765400001)"
 exit 1
 [1mretention: 10 days[0m
@@ -1815,7 +1824,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 106: node a: esetlog [set-retention] [9]
+### 107: node a: esetlog [set-retention] [9]
 case: echo 4102444800 > $V/settings.version
 exit 0
 [1mretention: 9 days[0m
@@ -1860,7 +1869,7 @@ ssh request settings
   | __VERSION	4102444802
   | __FROM	a
   | __FRESH	no
-### 107: node a: esetlog [ssh-keys-only]
+### 108: node a: esetlog [ssh-keys-only]
 exit 0
 SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
 [1mSSH accepts keys only from now on[0m
@@ -1909,7 +1918,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 108: node a: esetlog [ssh-enable]
+### 109: node a: esetlog [ssh-enable]
 exit 0
 SSH configured: user sysadmin (keys only; sudo asks for the password), listening on 192.0.2.10, allowed from 192.0.2.0/24
 rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
@@ -1971,7 +1980,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 109: node a: esetlog [ssh-disable]
+### 110: node a: esetlog [ssh-disable]
 exit 0
 rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
 [1mSSH disabled (server stopped and masked; esetlog ssh-enable turns it on again) and the administrator's key removed[0m
@@ -2029,7 +2038,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 110: node a: esetlog [ssh-keys-only]
+### 111: node a: esetlog [ssh-keys-only]
 case: touch $SIM/no-openssh $SIM/apt-fails
 exit 1
 ERROR: the SSH setup failed: the configuration is unchanged
@@ -2038,9 +2047,9 @@ ERROR: the SSH setup failed: the configuration is unchanged
 -- calls:
 dpkg-query --status -- openssh-server
 apt-get -y -q install openssh-server
-### 111: node a: esetlog-state, its HA part
+### 112: node a: esetlog-state, its HA part
 {"ha_mode":"a","ha_role":"BACKUP","ha_role_since":"<TIME>","ha_hold":"no","ha_paired":"yes","ha_peer_role":"MASTER","ha_peer_age_s":"under 15","ha_settings":"same","ha_certificate":"same"}
-### 112: node a: esetlog [set-state-report] [off]
+### 113: node a: esetlog [set-state-report] [off]
 exit 0
 [1mstate report off: nothing is written for the Wazuh manager (esetlog status --json still shows the state)[0m
 [1mthe other node of the HA pair took the change too[0m
@@ -2082,7 +2091,7 @@ ssh request settings
   | __VERSION	<EPOCH>
   | __FROM	a
   | __FRESH	no
-### 113: node a: esetlog-ha [daemon]
+### 114: node a: esetlog-ha [daemon]
 case: settings_from 1765500000 TEST_SOURCES=20.170.0.0/16 > $V/inbox/113.settings; chown esetlog-peer $V/inbox/113.settings
 exit 143
 -- files:
@@ -2094,3 +2103,673 @@ exit 143
     ERROR the source lists from the other node do not fit the firewall (20.170.86.116 lies in 20.170.0.0/16): nothing applied
 -- calls:
 ssh state
+### 115: node single: esetlog-update []
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    <TIME> no new packages
+    <TIME> end rc=0
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 116: node single: esetlog-update []
+case: critical
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    <TIME> updated: rsyslog 
+    <TIME> rebooting: a restart is due since <TIME> (critical packages updated, or a package asked for it)
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 117: node single: esetlog-update []
+case: critical; cfg AUTO_REBOOT no
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    <TIME> updated: rsyslog 
+    <TIME> reboot required since <TIME> (AUTO_REBOOT=no): restart the appliance at a time of your choice (sudo systemctl reboot)
+    <TIME> end rc=0
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 118: node single: esetlog-update []
+case: critical; date -u +%FT%TZ > /run/esetlog/feed-paused; echo outage > /run/esetlog/pause-reason
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    <TIME> updated: rsyslog 
+    <TIME> reboot deferred: the delivery guard holds the events back while the manager does not answer; it is retried in the next window
+    <TIME> end rc=0
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 119: node single: esetlog-update []
+case: staged; cfg AUTO_REBOOT no
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org, appliance upgrade to 9.9.9
+    <TIME> installing the appliance upgrade to version 9.9.9
+    the stand-in of the upgrade: installed
+    <TIME> no new packages
+    <TIME> rebooting: the appliance was upgraded to version 9.9.9
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-upgrade apply
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 120: node single: esetlog-update []
+case: staged; touch $SIM/upgrade-fails
+exit 1
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org, appliance upgrade to 9.9.9
+    <TIME> installing the appliance upgrade to version 9.9.9
+    ERROR: the stand-in of the upgrade failed
+    <TIME> ERROR: the upgrade to version 9.9.9 failed and was undone (esetlog upgrade status)
+    <TIME> no new packages
+    <TIME> end rc=1
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-upgrade apply
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 121: node single: esetlog-update []
+case: touch $SIM/apt-fails
+exit 1
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    <TIME> ERROR: apt-get update failed or reported warnings (mirror unreachable or blocked? details in /var/log/esetlog/update.log)
+    <TIME> end rc=1
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+esetlog-open-mirrors --close
+### 122: node single: esetlog-update []
+case: touch $SIM/mirrors-fail
+exit 1
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    ERROR: cannot resolve deb.debian.org (DNS blocked?)
+    <TIME> ERROR: cannot resolve the mirror names (DNS blocked?)
+    <TIME> end rc=1
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+esetlog-open-mirrors --close
+### 123: node single: esetlog-update []
+case: printf "jq\nrsyslog-openssl\n" > $SIM/missing-pkgs
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> packages the appliance needs are missing: rsyslog-openssl jq; installing them
+    <TIME> installed the missing packages: rsyslog-openssl jq (a restart is due: the services start with them)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    <TIME> no new packages
+    <TIME> rebooting: a restart is due since <TIME> (critical packages updated, or a package asked for it)
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install rsyslog-openssl jq
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 124: node single: esetlog-update []
+case: printf "jq\n" > $SIM/missing-pkgs; touch $SIM/mirrors-fail
+exit 1
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> packages the appliance needs are missing: jq; installing them
+    ERROR: cannot resolve deb.debian.org (DNS blocked?)
+    <TIME> ERROR: cannot resolve the mirror names (DNS blocked?)
+    <TIME> ERROR: the missing packages could not be installed: jq (Debian mirror not reachable? details in /var/log/esetlog/update.log)
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    ERROR: cannot resolve deb.debian.org (DNS blocked?)
+    <TIME> ERROR: cannot resolve the mirror names (DNS blocked?)
+    <TIME> end rc=1
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+esetlog-open-mirrors --close
+### 125: node a: esetlog-update []
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    done-ok <DAY> <EPOCH> 
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: standby node A updates first (mirrors=deb.debian.org security.debian.org)
+    <TIME> no new packages
+    <TIME> HA pair: standby node updated without a restart
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 126: node a: esetlog-update []
+case: stored BACKUP
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    skipped <DAY> <EPOCH> the active node was not ready
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: no update on this standby node now: node B is not the active node or does not answer (role: BACKUP)
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-open-mirrors --close
+### 127: node a: esetlog-update []
+case: touch -d "-1 hour" $R/peer.json
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    skipped <DAY> <EPOCH> the active node was not ready
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: no update on this standby node now: node B is not the active node or does not answer (role: MASTER)
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-open-mirrors --close
+### 128: node a: esetlog-update []
+case: role FAULT
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    done-ok <DAY> <EPOCH> 
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: standby node A updates first (mirrors=deb.debian.org security.debian.org)
+    <TIME> no new packages
+    <TIME> HA pair: standby node updated without a restart
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 129: node a: esetlog-update []
+case: printf "done-ok %s 1765400000 updated\n" "$(date +%F)" > $V/update.state
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: this node's update of today is done
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-open-mirrors --close
+### 130: node a: esetlog-update []
+case: critical
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/update-verify (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    rebooting <DAY> <EPOCH> 
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: standby node A updates first (mirrors=deb.debian.org security.debian.org)
+    <TIME> updated: rsyslog 
+    <TIME> rebooting: a restart is due since <TIME> (critical packages updated, or a package asked for it)
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 131: node a: esetlog-update []
+case: staged
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    done-ok <DAY> <EPOCH> 
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: the staged upgrade to 9.9.9 waits for the window the active node starts
+    <TIME> HA pair: standby node A updates first (mirrors=deb.debian.org security.debian.org)
+    <TIME> no new packages
+    <TIME> HA pair: standby node updated without a restart
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 132: node a: esetlog-update []
+case: staged; touch $R/update-requested
+exit 0
+-- files:
+  removed /run/esetlog/ha/update-requested
+  new /var/lib/esetlog/ha/update-verify (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    rebooting <DAY> <EPOCH> 
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: standby node A updates first (mirrors=deb.debian.org security.debian.org, appliance upgrade to 9.9.9)
+    <TIME> installing the appliance upgrade to version 9.9.9
+    the stand-in of the upgrade: installed
+    <TIME> no new packages
+    <TIME> rebooting: the appliance was upgraded to version 9.9.9
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-upgrade apply
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 133: node a: esetlog-update []
+case: touch $R/update-requested $R/upgrade-runs-here
+exit 0
+-- files:
+  removed /run/esetlog/ha/update-requested
+  removed /run/esetlog/ha/upgrade-runs-here
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    done-ok <DAY> <EPOCH> runs the version already
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: this node runs the version node B upgrades to: nothing to install here
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-open-mirrors --close
+### 134: node a: esetlog-update []
+case: printf "jq\n" > $SIM/missing-pkgs
+exit 0
+-- files:
+  new /var/lib/esetlog/ha/update-verify (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    rebooting <DAY> <EPOCH> 
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> packages the appliance needs are missing: jq; installing them
+    <TIME> installed the missing packages: jq (a restart is due: the services start with them)
+    <TIME> HA pair: standby node A updates first (mirrors=deb.debian.org security.debian.org)
+    <TIME> no new packages
+    <TIME> rebooting: a restart is due since <TIME> (critical packages updated, or a package asked for it)
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install jq
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 135: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "upd": "",
+    >   "upd": "done-ok <DAY> 4102444800 the stand-in",
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    done-ok <DAY> <EPOCH> nothing to install
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: asked node B to update first: OK update-start
+    <TIME> HA pair: node B is updated and healthy
+    <TIME> HA pair: nothing to install on this node
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+ssh request update-start
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade
+esetlog-open-mirrors --close
+### 136: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; done_peer BACKUP failed
+exit 1
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "upd": "",
+    >   "upd": "failed <DAY> 4102444800 the stand-in",
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    skipped <DAY> <EPOCH> the other node failed
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: asked node B to update first: OK update-start
+    <TIME> UPDATE STOPPED: node B did not come back healthy after its update (the stand-in); this node does not update today
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+ssh request update-start
+esetlog-open-mirrors --close
+### 137: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; touch -d "-1 hour" $R/peer.json
+exit 0
+-- files:
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: node B does not answer: this node updates alone and does not restart
+    <TIME> start: mirrors=deb.debian.org security.debian.org
+    <TIME> no new packages
+    <TIME> end rc=0
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+esetlog-open-mirrors --close
+### 138: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo rsyslog > $SIM/pending; critical; peer BACKUP; after MASTER
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "upd": "",
+    >   "upd": "done-ok <DAY> 4102444800 the stand-in",
+  new /run/esetlog/ha/switchover-out (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/update-verify (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    rebooting <DAY> <EPOCH> 
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (update window: node B is updated, this node updates now)
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: asked node B to update first: OK update-start
+    <TIME> HA pair: node B is updated and healthy
+    <TIME> HA pair: the update restarts the receiver or the machine (rsyslog): handing the shared address to node B first
+    node B holds the shared address now; node A is standby
+    <TIME> updated: rsyslog 
+    <TIME> rebooting: a restart is due since <TIME> (critical packages updated, or a package asked for it)
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+ssh request update-start
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+systemctl start keepalived
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 139: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo rsyslog > $SIM/pending; peer BACKUP; answer switchover "ERROR busy"
+exit 1
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "upd": "",
+    >   "upd": "done-ok <DAY> 4102444800 the stand-in",
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    failed <DAY> <EPOCH> switchover
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: asked node B to update first: OK update-start
+    <TIME> HA pair: node B is updated and healthy
+    <TIME> HA pair: the update restarts the receiver or the machine (rsyslog): handing the shared address to node B first
+    node B did not accept the switchover: ERROR busy: asked again for up to 300 s
+    ERROR: node B did not accept the switchover: ERROR busy
+    <TIME> UPDATE STOPPED: node B did not take over the shared address; this node does not update today
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+ssh request update-start
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+sleep 5
+ssh state
+ssh request switchover
+### 140: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; staged; done_peer BACKUP done-ok ".version = \"9.9.9\""; peer BACKUP; after MASTER
+exit 0
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "upd": "",
+    <   "version": "0.0.0-test",
+    >   "upd": "done-ok <DAY> 4102444800 the stand-in",
+    >   "version": "9.9.9",
+  new /run/esetlog/ha/switchover-out (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/update-verify (-rw-r--r-- root:root)
+    <empty>
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    rebooting <DAY> <EPOCH> 
+  changed /var/log/esetlog/ha.log
+    > <TIME> planned switchover: node A hands the shared address 198.51.100.20 to node B (update window: node B runs version 9.9.9, this node upgrades now)
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: asked node B to upgrade to 9.9.9 first: OK update-start
+    <TIME> HA pair: node B runs version 9.9.9 and is healthy
+    <TIME> HA pair: the upgrade to 9.9.9 restarts this node: handing the shared address to node B first
+    node B holds the shared address now; node A is standby
+    <TIME> installing the appliance upgrade to version 9.9.9
+    the stand-in of the upgrade: installed
+    <TIME> no new packages
+    <TIME> rebooting: the appliance was upgraded to version 9.9.9
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+ssh request update-start
+ssh state
+ssh request switchover
+systemctl stop keepalived
+sleep 1
+ssh state
+systemctl start keepalived
+esetlog-upgrade apply
+esetlog-render
+esetlog-open-mirrors 2 deb.debian.org security.debian.org
+apt-get -q -o APT::Update::Error-Mode=any update
+dpkg-query -W -f ${Package} ${Version}\n
+apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y -q autoremove --purge
+apt-get clean
+dpkg-query -W -f ${Package} ${Version}\n
+systemctl reboot
+esetlog-open-mirrors --close
+### 141: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; staged; done_peer BACKUP done-ok
+exit 1
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "upd": "",
+    >   "upd": "done-ok <DAY> 4102444800 the stand-in",
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    skipped <DAY> <EPOCH> the other node does not run 9.9.9
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: asked node B to upgrade to 9.9.9 first: OK update-start
+    <TIME> UPDATE STOPPED: node B is healthy but runs version 0.0.0-test, not 9.9.9; this node does not upgrade
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+ssh request update-start
+esetlog-upgrade unstage node B does not run it
+esetlog-open-mirrors --close
+### 142: node a: esetlog-update []
+case: role MASTER; vip; stored BACKUP; staged; done_peer BACKUP failed
+exit 1
+-- files:
+  changed /run/esetlog/ha/peer.json
+    <   "upd": "",
+    >   "upd": "failed <DAY> 4102444800 the stand-in",
+  new /var/lib/esetlog/ha/update.state (-rw-r--r-- root:root)
+    skipped <DAY> <EPOCH> the other node failed
+  new /var/log/esetlog/update.log (-rw-r--r-- root:root)
+    <TIME> HA pair: asked node B to upgrade to 9.9.9 first: OK update-start
+    <TIME> UPDATE STOPPED: the upgrade of node B failed (the stand-in); this node does not upgrade
+-- calls:
+esetlog-upgrade pending
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping
+ssh request update-start
+esetlog-upgrade unstage the upgrade of node B failed
+esetlog-open-mirrors --close

@@ -88,6 +88,8 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100598 | 12 | ESET stopped sending (self-check): no ESET heartbeat for 30 minutes, of either ESET service while both are configured; or a service that sent every day has sent no event for 48 hours |
 | 100599 | 10 | the delivery guard is off (self-check, once a day): events in flight when a connection breaks can be lost |
 | 100625 | 12 | the ESET events do not reach the Wazuh agent on the appliance (self-check: the delivery guard not running, the agent not reading the feed, nothing fed for 10 minutes) |
+| 100686 | 12 | the receiver runs but does not listen on 6514: ESET cannot deliver (self-check; its TLS driver or certificate could not be loaded) |
+| 100687 | 10 | packages the appliance needs are missing (self-check; a first boot whose Debian mirror did not answer, a package removed by hand); the update window installs them |
 | 100601 | 3 | a line the appliance wrote itself into the event files (parent of 100602-100604) |
 | 100602 | 3 | ESET heartbeat (every 1 to 3 minutes; without the full log) |
 | 100603 | 6 | event that ESET shortened before its event type (an event shortened after its type keeps the rule of its type and carries `collector_truncated: yes`) |

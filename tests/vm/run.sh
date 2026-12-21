@@ -21,8 +21,21 @@
 #                 upgrade of the pair under a stream
 #   store         one appliance with a small event store and the manager cut off: the store stays within its limit
 #                 and the appliance keeps receiving; what is left arrives when the manager is back
+#   restore       one appliance with settings changed after its installation, exported (esetlog config-export),
+#                 then lost: a new one installed from the ISO with the exported settings and the passwords filled
+#                 in, the time measured; with the commands the export lists it has the same settings (its own export
+#                 is the same), the health check passes, a stream arrives
+#   firstboot     one appliance installed while its way out to the Debian mirrors is refused: the first start stops
+#                 with FIRST BOOT FAILED, names the packages it could not install and does not restart; with the way
+#                 open again, esetlog firstboot-retry typed on the machine's console finishes it (the base packages
+#                 installed, the health check passes, a stream arrives). Then two packages removed from the running
+#                 appliance: the self-check, the banner, doctor and the manager (rules 100686, 100687) say so, and
+#                 the update window installs them and restarts the appliance
 #   from-release  one appliance installed from the ISO of a published release (PREVIOUS=<that ISO>), given the test
 #                 key, then upgraded to this tree under a stream
+#                 With BROKEN=packages, jq and rsyslog-openssl are removed from the release first (the receiver no
+#                 longer listens: an appliance whose first start had no Debian mirror, before 1.5.0) and the upgrade
+#                 runs without a stream: it must install them and be kept, not taken back by its check
 #   pair-from-release   the same for an HA pair: both nodes from the published ISO, then the upgrade of the pair
 #                 (the standby node first, so for a while the nodes run different versions); then an upgrade to the
 #                 later version that stops half-way (the window of the active node is ended) and is finished by
@@ -57,7 +70,7 @@
 # Needs Docker with /dev/kvm and the internet (the appliances install their packages from the Debian mirrors).
 set -uo pipefail
 SCEN=${1:-}; B=${2:-}
-case "$SCEN" in single|pair|store|from-release|pair-from-release|load|outage) ;; *) awk 'NR == 1 {next} !/^#/ {exit} {sub(/^# ?/, ""); print}' "$0"; exit 2 ;; esac
+case "$SCEN" in single|pair|store|restore|firstboot|from-release|pair-from-release|load|outage) ;; *) awk 'NR == 1 {next} !/^#/ {exit} {sub(/^# ?/, ""); print}' "$0"; exit 2 ;; esac
 [ -d "$B" ] || { echo "no such directory: $B (tests/vm/build.sh makes one)"; exit 2; }
 B=$(cd "$B" && pwd); cd "$(dirname "$0")/../.." || exit 2
 SRC=$(pwd)
@@ -608,7 +621,7 @@ test_key(){ # test_key <node>: the appliance trusts the test key from now on, wh
     && ok "node $1: release-key.pgp replaced by the test key" || { bad "node $1: the test key could not be put on the appliance"; return 1; }; }
 
 from_release(){
-  local out n prev
+  local out n prev boot
 
   phase "installation of the published release from its ISO, unattended (variant $VARIANT)"
   vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
@@ -620,6 +633,30 @@ from_release(){
   connected a 300 || true
   doctor a "version $prev after the first start"
   test_key a || return
+
+  if [ "${BROKEN:-}" = packages ]; then
+    phase "jq and rsyslog-openssl removed from version $prev: an appliance whose first start had no Debian mirror"
+    g a 'DEBIAN_FRONTEND=noninteractive apt-get -y -q purge jq rsyslog-openssl > /dev/null 2>&1; systemctl restart rsyslog' > /dev/null 2>&1
+    sleep 15
+    out=$(g a 'dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl 2>/dev/null; echo "listening: $(ss -Hltn "sport = :6514" | wc -l)"' 2>&1)
+    if ! grep -q ' installed$' <<< "$out" && grep -q '^listening: 0$' <<< "$out"; then ok "both removed: the receiver runs without listening on 6514"
+    else bad "the packages could not be removed as planned"; sed 's/^/       /' <<< "$out"; fi
+    phase "upgrade from $prev to $TARGET (no stream: the receiver does not listen before it)"
+    boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+    vm put a "/pkg/$PKG.pgp" "$PKG.pgp" || { bad "the package could not be copied to the appliance"; return; }
+    out=$(g a "esetlog upgrade /home/vmadmin/$PKG.pgp" 2>&1); echo "       $(head -n 1 <<< "$out")"
+    if version_is a "$TARGET" 600 && vm wait-up a 300 "$boot"; then ok "version $TARGET installed, the appliance restarted"; else bad "version $TARGET was not installed"; return; fi
+    kept a 300 && ok "the upgrade was kept: healthy after the restart, not taken back" || bad "the upgrade was not kept"
+    out=$(g a 'grep -h "packages the appliance needs" /var/log/esetlog/upgrade.log | tail -n 2; dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl' 2>&1)
+    if grep -q 'installed the packages the appliance needs that were missing: rsyslog-openssl jq' <<< "$out" && grep -q '^jq installed$' <<< "$out" &&
+       grep -q '^rsyslog-openssl installed$' <<< "$out"; then ok "the upgrade installed the missing packages before its restart"
+    else bad "the upgrade did not install the missing packages"; sed 's/^/       /' <<< "$out"; fi
+    V=$TARGET
+    connected a 300 || true; settled a 300 || true
+    doctor a "after the upgrade"
+    stream "stream after the upgrade" s2 "$WANA" "${R}B" 10 30
+    return
+  fi
 
   phase "upgrade from $prev to $TARGET under a stream"
   upgrade_under_stream "$PKG" "$TARGET" s1 "${R}A"
@@ -883,10 +920,121 @@ pair_from_release(){
   for n in a b; do out=$(vm powerdown "$n" 180) && ok "${out#*] }" || bad "$out"; done
 }
 
+firstboot(){
+  local out n boot r
+
+  phase "installation from the ISO with the way out to the Debian mirrors refused (variant $VARIANT)"
+  vm mirror-cut || { bad "the way out could not be refused"; return; }
+  vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+  if vm wait-console a '\[firstboot [0-9:]+\] FAILED \(exit' 1800; then ok "the first start stopped: FIRST BOOT FAILED on the console"
+  else bad "the first start did not stop with FIRST BOOT FAILED"; vm mirror-back; return; fi
+  n=$(docker exec "$C" grep -a -c 'ERROR: the base packages could not be installed: rsyslog rsyslog-openssl nftables chrony jq' /out/a/serial.log)
+  [ "${n:-0}" -ge 1 ] && ok "the first start names the packages it could not install" || bad "the first start does not name the packages it could not install"
+  # cloud-init restarts the machine only after a first start that finished: this one stays up
+  sleep 60
+  n=$(docker exec "$C" grep -a -c 'first boot finished, rebooting' /out/a/serial.log)
+  [ "${n:-0}" = 0 ] && ok "the machine stays up without the restart" || bad "the machine restarted after a first start that failed"
+  vm shot a firstboot-failed
+
+  phase "the way out open again, the first start run again from the machine's console (esetlog firstboot-retry)"
+  vm mirror-back
+  vm console-run a 'esetlog firstboot-retry' || { bad "the command could not be typed on the console"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start after esetlog firstboot-retry"; return; }
+  ok "the first start ran again and finished, the appliance restarted"
+  installed a "$VARIANT"
+  [ "$IVER" = "$V" ] && ok "version $IVER" || bad "version $IVER installed, $V expected"
+  out=$(g a 'grep -E "base packages|FAILED|every package the appliance needs|^\[firstboot [0-9:]+\] done" /var/log/esetlog/firstboot.log' 2>&1)
+  if grep -q 'ERROR: the base packages could not be installed' <<< "$out" && grep -q 'FAILED (exit 1)' <<< "$out" &&
+     grep -q 'base packages installed: rsyslog rsyslog-openssl nftables chrony jq' <<< "$out" &&
+     grep -q 'every package the appliance needs is installed' <<< "$out"; then
+    ok "the first start's log: the run that failed, then the run again, which installed the base packages"
+  else bad "the first start's log does not show the run that failed and the run again"; sed 's/^/       /' <<< "$out"; fi
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true; settled a 300 || true
+  doctor a "after the first start run again"
+  stream "stream after the first start run again" s1 "$WANA" "${R}F" 10 30
+
+  phase "jq and rsyslog-openssl removed from the running appliance: what says so, and the update window"
+  g a 'DEBIAN_FRONTEND=noninteractive apt-get -y -q purge jq rsyslog-openssl > /dev/null 2>&1; systemctl restart rsyslog' > /dev/null 2>&1
+  # the self-check speaks of a receiver without its listener once it has run for a minute
+  sleep 75
+  out=$(T=180 g a 'esetlog selfcheck-now > /dev/null 2>&1; grep -E "packages the appliance needs are missing|does not listen on 6514" /var/log/esetlog/selfcheck.log
+/usr/local/sbin/esetlog-banner --no-redraw; grep -E "PACKAGES MISSING|NOT listening" /etc/issue; esetlog doctor > /tmp/doctor.txt 2>&1; echo "doctor rc=$?"; grep -E "^FAIL (packages|not listening)" /tmp/doctor.txt' 2>&1)
+  grep -q 'packages the appliance needs are missing: rsyslog-openssl jq' <<< "$out" && ok "the self-check names the missing packages" || bad "the self-check does not name the missing packages"
+  grep -q 'does not listen on 6514' <<< "$out" && ok "the self-check finds the receiver running without its listener" || bad "the self-check does not see the receiver without its listener"
+  grep -q 'PACKAGES MISSING: rsyslog-openssl jq' <<< "$out" && grep -q 'active, NOT listening on 6514' <<< "$out" && ok "the banner shows the missing packages and the receiver without its listener" || bad "the banner does not show both"
+  grep -q '^doctor rc=1$' <<< "$out" && grep -q '^FAIL packages the appliance needs are missing: rsyslog-openssl jq' <<< "$out" && ok "doctor fails and names the packages" || bad "doctor does not fail on the missing packages"
+  for r in 100686 100687; do
+    n=0; for _ in $(seq 1 24); do n=$(docker exec "$M" grep -c "\"id\":\"$r\"" /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
+    [ "${n:-0}" -ge 1 ] && ok "the manager alerts with rule $r" || bad "no alert of rule $r at the manager"
+  done
+  boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+  g a 'systemctl start --no-block esetlog-update.service' > /dev/null 2>&1
+  vm wait-up a 1200 "$boot" && ok "the update window restarted the appliance" || bad "the update window did not restart the appliance"
+  out=$(g a 'grep -E "packages the appliance needs|missing packages" /var/log/esetlog/update.log | tail -n 3
+dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl' 2>&1)
+  if grep -q 'installed the missing packages: rsyslog-openssl jq' <<< "$out" && grep -q '^jq installed$' <<< "$out" && grep -q '^rsyslog-openssl installed$' <<< "$out"; then
+    ok "the update window installed the missing packages"
+  else bad "the update window did not install the missing packages"; sed 's/^/       /' <<< "$out"; fi
+  connected a 300 || true; settled a 300 || true
+  doctor a "after the update window"
+  stream "stream after the update window" s2 "$WANA" "${R}G" 10 30
+  r=$(g a 'systemctl --failed --no-legend --plain | cut -d" " -f1 | tr "\n" " "' 2>/dev/null)
+  [ -z "${r// /}" ] && ok "no failed unit at the end" || bad "failed units at the end: $r"
+}
+
+restore(){
+  local out t0 dt id cmds
+
+  phase "an appliance with settings changed after its installation (variant $VARIANT)"
+  vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
+  installed a "$VARIANT"
+  # the tenant pinned is the one the test sender sends as (tests/load/send.py): the restored appliance keeps it
+  out=$(T=180 g a 'esetlog set-retention 9 && esetlog set-update-hour 5 && esetlog set-tenant 00000000-0000-4000-8000-000000000005 &&
+esetlog set-task-type "Nightly scan" "Run command" && esetlog set-state-report off' 2>&1) && ok "settings changed with esetlog" ||
+    { bad "the settings could not be changed"; sed 's/^/       /' <<< "$out"; }
+  g a 'esetlog config-export > /home/vmadmin/answers.env && chown vmadmin /home/vmadmin/answers.env' > /dev/null 2>&1
+  vm get a /home/vmadmin/answers.env /w/restore.env && docker cp -q "$C:/w/restore.env" "$(dv "$OUT")/restore-answers.env" ||
+    { bad "the export could not be fetched from the appliance"; return; }
+  if grep -qx "ADMIN_PASSWORD=''" "$OUT/restore-answers.env" && grep -qx "WAZUH_ENROLL_PASSWORD=''" "$OUT/restore-answers.env" &&
+     grep -qx "CA_PASSPHRASE=''" "$OUT/restore-answers.env" && grep -qx "RETENTION_DAYS='9'" "$OUT/restore-answers.env" &&
+     grep -q "^#   esetlog set-task-type 'Nightly scan' 'Run command'$" "$OUT/restore-answers.env"; then
+    ok "the export holds the settings, the passwords empty, the task type as a command"
+  else bad "the export is not as expected"; sed 's/^/       /' "$OUT/restore-answers.env" | head -n 60; fi
+
+  phase "the appliance lost: a new one installed from the ISO with the exported settings, the passwords filled in"
+  out=$(vm powerdown a 180) && ok "${out#*] }" || bad "$out"
+  # the manager still knows the agent of the lost appliance: removed, as the export says
+  id=$(docker exec "$M" /var/ossec/bin/manage_agents -l 2>/dev/null | sed -n "s/^ *ID: \([0-9]*\), Name: vm-$RUN-a,.*/\1/p" | head -n 1)
+  [ -n "$id" ] && docker exec "$M" /var/ossec/bin/manage_agents -r "$id" > /dev/null 2>&1 && ok "the agent of the lost appliance removed on the manager ($id)" ||
+    bad "the agent of the lost appliance could not be removed on the manager"
+  t0=$(date +%s)
+  vm install a "$VARIANT" answers=/w/restore.env || { bad "the machine did not start"; return; }
+  vm wait-ready a 1800 || { bad "the appliance installed from the export did not finish its first start"; return; }
+  dt=$(( $(date +%s) - t0 ))
+  ok "installed from the exported settings and ready in $dt s ($(( dt / 60 )) min $(( dt % 60 )) s, from the start of the installation)"
+  installed a "$VARIANT"
+  # what the installer does not take: the commands at the end of the export (the agent's version: the same medium)
+  cmds=$(sed -n 's/^#   \(esetlog [a-z-]* .*\)$/\1/p' "$OUT/restore-answers.env" | sed 's/   (.*$//' | grep -v -e '^esetlog agent-upgrade' -e '^esetlog edr-install' -e '^esetlog set-manager-ca')
+  out=$(T=180 g a "$cmds" 2>&1) && ok "the commands of the export ran: $(tr '\n' ';' <<< "$cmds" | sed 's/;$//; s/;/; /g')" ||
+    { bad "the commands of the export failed"; sed 's/^/       /' <<< "$out"; }
+  g a 'esetlog config-export' > "$OUT/restore-after.env" 2>&1
+  if diff <(sed 1d "$OUT/restore-answers.env") <(sed 1d "$OUT/restore-after.env") > "$OUT/restore.diff"; then
+    ok "the new appliance has the settings of the lost one (the same export)"
+  else bad "the settings of the new appliance differ"; sed 's/^/       /' "$OUT/restore.diff" | head -n 20; fi
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true; settled a 300 || true
+  doctor a "after the restore"
+  stream "stream after the restore" s1 "$WANA" "${R}R" 10 30
+}
+
 NODES=a
 echo
 case "$SCEN" in
   single) single ;;
+  restore) restore ;;
+  firstboot) firstboot ;;
   pair) pair ;;
   store) store ;;
   from-release) from_release ;;

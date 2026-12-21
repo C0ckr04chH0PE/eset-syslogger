@@ -16,6 +16,13 @@ CERT_END=$(openssl x509 -in /etc/esetlog/tls/server.crt -noout -enddate 2>/dev/n
 # as "activating" instead of "inactive" (the timer replaces the banner within a minute)
 ust(){ s=$(systemctl is-active "$1" 2>/dev/null); if [ "$s" = inactive ] && [ -n "$(systemctl show "$1" -p Job --value 2>/dev/null)" ]; then s=activating; fi; printf '%s' "$s"; }
 RS=$(ust rsyslog); WZ=$(ust wazuh-agent); FW=$(ust nftables)
+# a receiver that runs without its listener (TLS driver or certificate not loaded) is not shown as merely active; not
+# in its first seconds, while it opens the listener
+if [ "$RS" = active ] && ! ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then
+  rs_at=$(systemctl show -p ActiveEnterTimestamp --value rsyslog 2>/dev/null); rs_since=""
+  case "$rs_at" in ''|n/a) ;; *) rs_since=$(date -d "$rs_at" +%s 2>/dev/null) ;; esac
+  [ -z "$rs_since" ] || [ $(( $(date +%s) - rs_since )) -lt 20 ] || RS="active, NOT listening on 6514"
+fi
 WZS=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state /var/ossec/var/run/ossec-agentd.state 2>/dev/null | head -n 1)
 # the Wazuh node the agent reports to right now (one of the nodes of WAZUH_MANAGER)
 if [ -f /usr/local/lib/esetlog/nodes.sh ]; then . /usr/local/lib/esetlog/nodes.sh; ACT=$(agent_active_node); [ -z "$ACT" ] || WZS="${WZS:-?} to $ACT"; fi
@@ -39,7 +46,15 @@ UPD=$(grep -E 'updated|no new|ERROR' /var/log/esetlog/update.log 2>/dev/null | t
 ADM="${ADMIN_USER:-admin}"
 NOTE=""
 [ -f /etc/esetlog/state/firstboot.failed ] && NOTE="FIRST BOOT FAILED at $(cut -c1-19 /etc/esetlog/state/firstboot.failed)
-  see /var/log/esetlog/firstboot.log and: sudo esetlog doctor"
+  see /var/log/esetlog/firstboot.log and: sudo esetlog doctor
+  cause fixed: sudo esetlog firstboot-retry"
+# the packages the appliance needs (packages.sh)
+if [ -f /usr/local/lib/esetlog/packages.sh ]; then
+  . /usr/local/lib/esetlog/packages.sh; PM=$(pkg_missing)
+  [ -z "$PM" ] || NOTE="${NOTE:+$NOTE
+}PACKAGES MISSING: $PM
+  see: sudo esetlog doctor"
+fi
 # the delivery guard (guard.sh) off: what the agent has in flight when a connection breaks can be lost
 if [ -f /usr/local/lib/esetlog/guard.sh ]; then
   . /usr/local/lib/esetlog/delivery.sh; . /usr/local/lib/esetlog/guard.sh
