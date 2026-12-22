@@ -69,6 +69,7 @@ Each release is built again from its tag after it is published, and the result i
 
 | Release | Built again | Date | Result |
 |---|---|---|---|
+| 1.5.0 | workflow `rebuild`, [run 51007825099](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/51007825099) | 2026-12-22 | the same, bit for bit |
 | 1.4.1 | workflow `rebuild`, [run 50747239076](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/50747239076) | 2026-12-21 | the same, bit for bit |
 | 1.4.0 | workflow `rebuild`, [run 50587040791](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/50587040791) | 2026-12-20 | the same, bit for bit |
 | 1.3.0 | workflow `rebuild`, [run 50335147038](https://github.com/C0ckr04chH0PE/eset-syslogger/actions/runs/50335147038) | 2026-12-18 | the same, bit for bit |
