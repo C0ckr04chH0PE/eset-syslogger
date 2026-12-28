@@ -7,10 +7,10 @@ What you need:
 
 * a Wazuh cluster (here a master and a worker node) installed as the
   [Wazuh documentation](https://documentation.wazuh.com/current/installation-guide/) describes, of the minor version
-  of the agent the installer ISO carries or a newer one (its release notes name it; a 4.14.9 cluster takes a 4.14.11
-  agent, a 4.13 cluster does not); for an older cluster, run
-  `sudo esetlog agent-upgrade <the cluster's version>` on each appliance after the installation, or build an ISO with
-  that agent ([INSTALLER.md](INSTALLER.md));
+  of the agent the installer ISO carries or a newer one (its release notes name it; a 4.14.9 cluster takes a 4.14.12
+  agent, a 4.13 cluster does not); for an older cluster, choose its version in the wizard of each node (the first
+  start downloads it) or run `sudo esetlog agent-upgrade <the cluster's version>` on each appliance after the
+  installation ([INSTALLER.md](INSTALLER.md));
 * two VMs, each with two network interfaces (WAN or DMZ towards ESET, LAN towards Wazuh): 1 vCPU, 1 GB of memory and a
   15 GB disk, or 2 vCPU, 4 GB and 20 GB with ESET's products on the appliance ([EDR.md](EDR.md));
 * the installer ISO from the [releases page](https://github.com/C0ckr04chH0PE/eset-syslogger/releases/latest),
@@ -228,6 +228,9 @@ Wazuh agent group. Create it on the manager before the first start.
 
 ![agent group](img/install/ha-a/032-agent-group.png)
 
+The version of the Wazuh agent: the one on this medium (Enter), or another Wazuh 4 version for an older manager,
+downloaded at the first start from packages.wazuh.com.
+
 The enrollment password of the manager (`authd.pass`).
 
 ![enroll pass1](img/install/ha-a/033-enroll-pass1.png)
@@ -442,6 +445,8 @@ edr-install`, or not at all. These pictures take "later".
 Name of the Wazuh agent, unique on the manager.
 
 ![agent name](img/install/ha-b/024-agent-name.png)
+
+The version of the Wazuh agent, as on node A: each node has its own agent.
 </details>
 
 <details>

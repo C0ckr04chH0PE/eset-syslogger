@@ -1,0 +1,13 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: one byte that is not UTF-8, no header: the BSD parser took it as the tag, which mmutf8fix does not fix, and the wrapped line held it; now the message part",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "7w=="
+   }
+  ],
+  "conserve": true
+ }
+}

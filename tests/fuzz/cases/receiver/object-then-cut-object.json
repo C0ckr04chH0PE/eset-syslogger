@@ -1,0 +1,13 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: a cut message that starts with a whole object passed as a shortened event, the object, the text after it and the cut one written as one line; now other text, wrapped",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "PDE1PjEgMjAyNi0xMi0yMlQxMjowMDowMC4wMDBaIDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwNSBFUkFTZXJ2ZXIgNzQgLSAtIHsiZXZlbnRfdHlwZSI6IlRlc3QiLCJzb3VyY2UiOiJFU0VUIENvbm5lY3QiLCJvY2N1cnJlZCI6IjIyLURlYy0yMDI2IDEyOjAwOjAwIiwic2V2ZXJpdHkiOiJJbmZvcm1hdGlvbiJ9IGp1bmsgeyJ5IjoiMiIsInoiOiIzIiwidyI6IjQiLA=="
+   }
+  ],
+  "conserve": true
+ }
+}

@@ -26,7 +26,7 @@ lists the same commands:
 | `esetlog config-export` | the settings as an answers file of the installer, for a new installation that takes them over ("Restoring an appliance" below): no password (left empty to be filled in), key or certificate; what the installer does not take follows as `esetlog` commands |
 | `esetlog firstboot-retry` | after FIRST BOOT FAILED, the cause fixed: the first boot once more (it installs the packages cloud-init's package stage could not), then the restart it ends with; refused on an appliance whose first boot finished |
 | `esetlog upgrade <file>` / `upgrade status` / `upgrade rollback` | install a signed upgrade package of the appliance / show the versions / go back to the version before the last upgrade ("Upgrading the appliance") |
-| `esetlog agent-upgrade <version>` | install any Wazuh 4 agent version from packages.wazuh.com (4.14.11 or 4.14.11-1) and pin it again, also an older one for an older manager (an agent of a newer minor version than its manager is refused there); the agent's configuration is written for that version; the repository is opened in the firewall for this run only and apt verifies it with the key shipped in the appliance |
+| `esetlog agent-upgrade <version>` | install a Wazuh 4 agent from packages.wazuh.com (4.0.4 or newer, for example 4.14.12 or 4.14.12-1) and pin it again, also an older one for an older manager (an agent of a newer minor version than its manager is refused there); the agent's configuration is written for that version; the repository is opened in the firewall for this run only and apt verifies it with the key shipped in the appliance |
 | `esetlog set-state-report on\|off` | the state report for the Wazuh manager, every 15 minutes (rule 100627; on by default; "The state as JSON" below) |
 | `esetlog set-delivery-guard auto\|off` | the delivery guard ("Delivery guard" below): `auto` (default) holds the events back while the manager does not answer and feeds again after a failure, `off` only feeds them to the agent |
 | `esetlog set-region [code\|none]` / `set-sources "ip ..."` / `set-test-sources "ip ..."` | ESET PROTECT source allow-list from the region table (`eu`, `de`, `us`, `ca`, `jp`; without a code the regions are listed; `none` when only ESET Cloud Office Security sends) or a custom list / extra test sources (`""` = none); firewall and receiver reloaded. The sources of ESET PROTECT, of ESET Cloud Office Security and of the tests are one list in the firewall: an entry that lies inside another one (an address of a network also listed) is refused, and nothing is changed |
@@ -237,9 +237,9 @@ process and the guard goes by the system's view alone: confirmations then come l
 failure feeds a few more events again; nothing is lost. `esetlog status` shows which views are in use and the
 installed agent's version, and whether this release was tested with it:
 
-| Agent versions | With this release (`tests/agent-contract`, against a manager 4.14.11) |
+| Agent versions | With this release (`tests/agent-contract`, against a manager 4.14.12) |
 |---|---|
-| 4.0.4, 4.1.5, 4.2.7, 4.3.11, 4.4.5, 4.5.4, 4.6.0, 4.7.5, 4.8.2, 4.9.2, 4.10.3, 4.11.2, 4.12.0, 4.13.1, 4.14.0, 4.14.9, 4.14.11 | tested: every event arrives through a crash of the agent, a restart outside its service, a frozen manager, a backlog of 5000 events, dropped messages and another agent version installed under the running appliance |
+| 4.0.4, 4.1.5, 4.2.7, 4.3.11, 4.4.5, 4.5.4, 4.6.0, 4.7.5, 4.8.2, 4.9.2, 4.10.3, 4.11.2, 4.12.0, 4.13.1, 4.14.0, 4.14.9, 4.14.11, 4.14.12 | tested: every event arrives through a crash of the agent, a restart outside its service, a frozen manager, a backlog of 5000 events, dropped messages and another agent version installed under the running appliance |
 | other Wazuh 4 versions | the same mechanism (nothing version-specific is assumed: what a version does not show is left aside) |
 
 Agents before 4.12.0 drop the line that follows a full batch of 2000 lines they read from one file in one go (a
@@ -256,12 +256,13 @@ lists, resolves the mirror names, opens them in the firewall for the run (closed
 packages"), then `apt-get dist-upgrade`, and reboots if the kernel, libc, OpenSSL, rsyslog, nftables or systemd
 changed or Debian requests a reboot (`AUTO_REBOOT`). A restart that has to wait, because feeding is paused for an
 outage or because `AUTO_REBOOT` is `no`, stays noted until the machine restarts: the next window makes it (with
-`AUTO_REBOOT=yes`), and `esetlog doctor` and the banner show it meanwhile. The Wazuh agent package the installer
-medium carried (the newest Wazuh 4 agent when the ISO was built, or the version chosen at the build:
-[INSTALLER.md](INSTALLER.md)) is pinned (`apt-mark hold`) and its repository is not enabled between upgrades; change
-it deliberately with `esetlog agent-upgrade <version>`: after upgrading the manager, or to an older version for an
-older manager (Wazuh refuses an agent of a newer minor version than the manager; a 4.14 manager takes every 4.14
-agent). Any Wazuh 4 agent works: the agent's configuration is written for the version installed, and the delivery
+`AUTO_REBOOT=yes`), and `esetlog doctor` and the banner show it meanwhile. The Wazuh agent the first start installed
+(the one the installer medium carried, or the version chosen in the installer: [INSTALLER.md](INSTALLER.md)) is
+pinned (`apt-mark hold`) and its repository is not enabled between upgrades; an upgrade of the appliance never
+changes it, so an appliance upgraded to a newer release keeps its agent. Change it deliberately with
+`esetlog agent-upgrade <version>`: after upgrading the manager, or to an older version for an older manager (Wazuh
+refuses an agent of a newer minor version than the manager; a 4.14 manager takes every 4.14 agent). Any Wazuh 4
+agent from 4.0.4 on works: the agent's configuration is written for the version installed, and the delivery
 guard feeds it as any other ("Delivery guard" above). From Wazuh 4.1 on, the appliance does not take agent upgrades
 sent by the manager (the agent's upgrade module is off). apt
 verifies packages.wazuh.com with the repository key
@@ -472,8 +473,9 @@ against the new virtual machine), then
    from the lost appliance cannot be imported: an appliance takes only the key of the root CA it presents;
 3. run the `esetlog` commands listed at the end of the exported file: what the installer does not take (the task
    types set by hand, the learned ones are learned again; the delivery guard and the state report when they were
-   switched off; the manager's CA certificate; the agent version if the manager is older than the agent on the
-   ISO).
+   switched off; the manager's CA certificate). The file names the agent version the lost appliance ran
+   (`WAZUH_AGENT_VERSION`): the new installation installs that agent, downloaded at the first start when the ISO
+   carries another one; empty it to take the agent of the ISO.
 
 From the start of the unattended installation to a ready appliance, the first start and its restart included, the
 test of the restore took 3 to 3.5 minutes (tests/vm: KVM, one virtual processor, 1 GB of memory; it measures it on
@@ -514,7 +516,7 @@ as two new nodes, with a new root CA for the consoles.
 | ESET console: "refused the connection", nothing in `heartbeat.log` | `esetlog fw-log`, edge firewall | region addresses wrong, port forwarding missing, edge rewrites the source address |
 | TLS handshake errors in `rsyslogd.log` | `esetlog show-cert`, `esetlog test-tls` | certificate without the SAN ESET expects, expired certificate |
 | events in files but no alerts on the manager | `esetlog status` (agent state), `esetlog wazuh-log` | agent not enrolled (duplicate name on the manager), 1514/1515 blocked on the LAN |
-| agent not connected, "the manager refuses an agent newer than itself" in `esetlog doctor` | `esetlog wazuh-log` | the installer medium carried an agent of a newer minor version than the manager runs: `esetlog agent-upgrade <the manager's version>` (for example 4.12.0), or upgrade the manager; the events wait on disk and are fed once the agent is connected; an ISO built with the manager's version avoids it ([INSTALLER.md](INSTALLER.md)) |
+| agent not connected, "the manager refuses an agent newer than itself" in `esetlog doctor` | `esetlog wazuh-log` | the appliance runs an agent of a newer minor version than the manager: `esetlog agent-upgrade <the manager's version>` (for example 4.12.0), or upgrade the manager; the events wait on disk and are fed once the agent is connected; choosing the manager's version in the installer avoids it ([INSTALLER.md](INSTALLER.md)) |
 | "not opened by the agent yet" in `esetlog status`, rule 100616 or 100625 | `journalctl -t esetlog-watchdog`, `esetlog wazuh-log` | the Wazuh agent does not read the feed file: the guard writes the agent's configuration again when it lacks the feed and restarts the agent; when that does not help, the agent itself fails (its log says why); the events wait on disk |
 | agent connected to another node than the first of the list | `esetlog status` ("connected to"), `journalctl -t esetlog-watchdog`, `journalctl -t esetlog-agent` | the earlier node did not answer at some point (or at the last start of the agent) and the agent moved on; it stays there by design. `esetlog wazuh-restart` returns it to the first node once that node is healthy |
 | growing `eset-nonjson.log` | `esetlog nonjson` | messages that were not a complete JSON event: shortened by ESET (longer than about 8000 characters, for example Inspect alerts with long trigger events), or the syslog export of the ESET console set to CEF or LEEF. They reach the manager all the same (`collector_truncated`, `collector_event: unparsed`); the file is a local copy |

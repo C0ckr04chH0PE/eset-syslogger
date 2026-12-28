@@ -21,7 +21,11 @@
 #         and the self-check say it is off.
 # the agent versions tests/agent-contract/run.sh passed with for this release (the newest last): a note in esetlog
 # status, not a condition
-ESETLOG_AGENT_TESTED="4.0.4 4.1.5 4.2.7 4.3.11 4.4.5 4.5.4 4.6.0 4.7.5 4.8.2 4.9.2 4.10.3 4.11.2 4.12.0 4.13.1 4.14.0 4.14.9 4.14.11"
+ESETLOG_AGENT_TESTED="4.0.4 4.1.5 4.2.7 4.3.11 4.4.5 4.5.4 4.6.0 4.7.5 4.8.2 4.9.2 4.10.3 4.11.2 4.12.0 4.13.1 4.14.0 4.14.9 4.14.11 4.14.12"
+# agent_version_ok <version>: a Wazuh 4 agent the appliance installs (4.x.y or 4.x.y-n), not older than the oldest
+# version tested, where the delivery contract starts (esetlog agent-upgrade)
+agent_version_ok(){ case "$1" in ''|*[!0-9.-]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -qxE '4\.[0-9]+\.[0-9]+(-[0-9]+)?' && dpkg --compare-versions "${1%%-*}" ge "${ESETLOG_AGENT_TESTED%% *}"; }
 # agents older than this drop the line after every logcollector.max_lines lines they read from one file in one go (a
 # Wazuh bug, fixed in 4.12.0): the feed never gives them that many, the appliance's own logs can when the agent
 # catches up with one

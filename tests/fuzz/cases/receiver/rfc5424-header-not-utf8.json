@@ -1,0 +1,13 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: an RFC 5424 envelope with a byte that is not UTF-8 in its APP-NAME (the parser takes it, mmutf8fix fixes the message part only): the wrapped line held it; now the envelope is left out (collector_envelope)",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "PDE0PjEgMjAyNi0xMi0yMlQxMjowMDowMC4wMDBaIGhvc3QgQVD/UCA3NCAtIC0gcGxhaW4gdGV4dA=="
+   }
+  ],
+  "conserve": true
+ }
+}

@@ -32,8 +32,9 @@ compromised release key").
 * Debian's packages are updated by the appliance itself every day (the update window), so between releases they are
   as current as Debian's fixes. An ISO carries the packages of the day it was built; a new installation takes the
   current ones in its first update window, within a day.
-* The Wazuh agent keeps its version: a release brings the newest Wazuh 4 agent of the day it was built, and `esetlog
-  agent-upgrade` changes it in between. An advisory of Wazuh about the agent is a reason for a release.
+* The Wazuh agent keeps its version: a release brings the newest agent it was tested with for new installations,
+  an upgrade of the appliance keeps the agent it runs, and `esetlog agent-upgrade` changes it. An advisory of Wazuh
+  about the agent is a reason for a release (and for `esetlog agent-upgrade` on the installed appliances).
 * The lists of components of a release (CycloneDX, beside the ISO) name what the installer medium and an appliance
   installed from it held on the day of the release, for the administrator's own tools. They name Debian's binary
   packages, and Debian keeps its vulnerability data by source package, so the inventory that a running appliance
@@ -131,8 +132,8 @@ connections from the allowed addresses are accepted and logged with their real s
   every day and fell silent; certificate, processes, the delivery guard and the feed, storage, configuration
   hygiene) with alerts on the manager (rules 100597-100599, 100625) and automatic restarts of a missing receiver or
   guard; the guard itself restarts an agent that does not read the feed.
-* Wazuh agent: pinned version (the one the installer medium carried, changed only by `esetlog agent-upgrade`; the
-  manager must run the same or a newer minor version), enrollment only with
+* Wazuh agent: pinned version (the one the installer medium carried or chosen in the installer, changed only by
+  `esetlog agent-upgrade`; the manager must run the same or a newer minor version), enrollment only with
   the manager's authd password (plus optional manager identity verification), no remote commands, no remote
   configuration, no remote upgrade (from Wazuh 4.1; 4.0 has no such setting), active response and the legacy
   rootcheck disabled; FIM on the appliance's configuration and code, in real time where the appliance keeps them
@@ -269,8 +270,9 @@ account names matched with a bracket expression the agent's regex engine lacks (
   incoming mail. What stands in the way is the certificate: that customer has to paste your chain into its console
   (the appliance presents it to ESET's addresses only) and know your public address.
 * The Wazuh repository key shipped with the appliance is valid until 2027-05-15. After that date apt rejects the
-  repository with it (`esetlog agent-upgrade`, and the first boot of the build-host workflow, which installs the
-  agent from the repository); a renewed key comes with a new version of this project.
+  repository with it (`esetlog agent-upgrade`, and a first boot that installs the agent from the repository:
+  another version chosen in the installer, the build-host workflow); a renewed key comes with a new version of
+  this project.
 * The installer's live firewall (drop everything but loopback) is a second line only: if it cannot be loaded, the
   installer logs a warning and continues; the live system has no addresses and no network services anyway.
 * The Wazuh logcollector parses the event files as root (Wazuh design); the receiver that handled the bytes first

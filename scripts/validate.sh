@@ -249,7 +249,14 @@ IFS='|' read -r p_url p_sha p_snap p_img <<<"$pins"
 [[ -z "$WAZUH_VERSION" && -z "$WAZUH_DEB_SHA256" ]] && ok "wazuh.env: no agent pinned in the tree (the build fills it in)" || fail "wazuh.env: WAZUH_VERSION and WAZUH_DEB_SHA256 must be empty in the tree (installer/build-iso.sh fills them in)"
 [[ "$WAZUH_GPG_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]] && ok "wazuh.env: fingerprint format" || fail "wazuh.env: fingerprint malformed"
 # shellcheck source=installer/build.env
-( . installer/build.env; [[ "$WAZUH_AGENT_VERSION" == latest || "$WAZUH_AGENT_VERSION" =~ ^4\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] ) && ok "build.env: WAZUH_AGENT_VERSION is latest or a Wazuh 4 version" || fail "build.env: WAZUH_AGENT_VERSION"
+# the agent the medium carries is the newest one this release was tested with: a new agent in Wazuh's repository
+# never changes a build of the tree (another version only from the environment)
+bv=$(env -i PATH="$PATH" bash -c '. installer/build.env; printf "%s" "$WAZUH_AGENT_VERSION"')
+tv=$(sed -n 's/^ESETLOG_AGENT_TESTED="\(.*\)"$/\1/p' rootfs/usr/local/lib/esetlog/guard.sh); tv=${tv##* }
+[[ "$bv" =~ ^4\.[0-9]+\.[0-9]+(-[0-9]+)?$ && "${bv%-*}" == "$tv" ]] && ok "build.env: the agent of the medium is $bv, the newest agent tested" || fail "build.env: WAZUH_AGENT_VERSION ($bv) is not the newest version of ESETLOG_AGENT_TESTED in guard.sh ($tv)"
+# the oldest agent the installer offers is the oldest one tested
+im=$(sed -n 's/^AGENT_MIN=\([0-9.]*\)$/\1/p' installer/esetlog-install); tl=$(sed -n 's/^ESETLOG_AGENT_TESTED="\([^ "]*\).*$/\1/p' rootfs/usr/local/lib/esetlog/guard.sh)
+[[ -n "$im" && "$im" == "$tl" ]] && ok "esetlog-install: the oldest agent it offers ($im) is the oldest agent tested" || fail "esetlog-install: AGENT_MIN ($im) is not the first version of ESETLOG_AGENT_TESTED in guard.sh ($tl)"
 grep -q '^WAZUH_VERSION=' config.env.example && fail "config.env.example sets WAZUH_VERSION (it has no effect: the build chooses the agent, installer/build.env)" || ok "config.env.example: no WAZUH_VERSION"
 KEY=rootfs/usr/local/lib/esetlog/wazuh.gpg
 if [[ -s "$KEY" ]]; then

@@ -1,0 +1,13 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: as lone-byte-not-utf8, with text: the first word was the tag",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "YWJj/2RlZiBnaGk6IGprbA=="
+   }
+  ],
+  "conserve": true
+ }
+}

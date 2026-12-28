@@ -1,0 +1,14 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: an event after a BSD tag with a byte that is not UTF-8 stays an event (its object lies in the message part, which mmutf8fix fixes): a first version of the 1.5.1 fix for such tags made it other text",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "PDE0PkphbiAgMSAxMjowMDowMCBlc2V0LWhvc3QgRVJB5VNlcnZlcls3NF06IHsiZXZlbnRfdHlwZSI6IlRlc3QiLCJzZXZlcml0eSI6IkluZm9ybWF0aW9uIn0="
+   }
+  ],
+  "conserve": true,
+  "expect": "event"
+ }
+}

@@ -160,10 +160,11 @@ running appliance. GitHub Actions runs it for these versions on every change of 
 newest agent and manager Wazuh has published, so a release that changes what the appliance relies on shows up
 before an appliance meets it.
 
-The installer medium carries the newest agent when it is built (the published ISOs) or a version chosen at the build
-(`WAZUH_AGENT_VERSION`, `installer/build.env`); Wazuh refuses an agent of a newer minor version than its manager (a
-4.14 manager takes every 4.14 agent), so an older manager needs an ISO built with its version or
-`esetlog agent-upgrade <version>` after the installation. From Wazuh 4.1 on,
+The installer medium carries the newest agent the release was tested with (the published ISOs; `installer/build.env`)
+or a version chosen at the build (`WAZUH_AGENT_VERSION`); Wazuh refuses an agent of a newer minor version than its
+manager (a 4.14 manager takes every 4.14 agent), so an older manager needs its version chosen in the installer
+(downloaded at the first start), an ISO built with it, or `esetlog agent-upgrade <version>` after the installation.
+From Wazuh 4.1 on,
 the appliance's agent takes no upgrades from the manager (`<agent-upgrade>` off: the manager cannot replace its code);
 an agent of 4.0 has no such setting.
 
@@ -209,7 +210,13 @@ meanwhile. The measurements are in the same section of [wazuh/README.md](../wazu
 
 ESET's RFC 5424 messages carry a UTF-8 BOM in front of the JSON. rsyslog's `mmjsonparse` fails on it in the
 versions shipped by Debian 13; the configuration extracts the `{...}` object with `re_extract` and validates it with
-`parse_json`, writing the original bytes. Octet-counted framing is handled by `imtcp`, with one worker thread (the
+`parse_json`, writing the original bytes. `parse_json` is libfastjson (rsyslog's json-c), which reads the first value
+and leaves what follows it unread, and takes a raw control character in a string: the object is also checked inside
+brackets, so an object followed by other text, or one with a raw tab (which the receiver keeps for LEEF), is other
+text. libfastjson takes more than JSON, too: literals in any case, NaN and Infinity, a comma after the last member,
+single quotes, comments, leading zeros. Such text is written as received, and the manager's JSON decoder may not
+take it; ESET sends JSON, and TLS keeps a message from changing on its way. Octet-counted
+framing is handled by `imtcp`, with one worker thread (the
 worker pool of rsyslog 8.2504 in Debian 13 has known races, fixed upstream in 8.2508); a frame above the 64 KB
 message limit is truncated and its remainder discarded (`DiscardTruncatedMsg`) instead of being processed as a
 message of its own.
@@ -220,7 +227,12 @@ hash of the event as received, which lets the manager's rules tell a copy delive
 event that ESET shortened (and so left as damaged JSON) is written with the members that arrived complete, a mark
 and the rest of the text; a heartbeat, a CEF or LEEF message and anything else are written as received inside a
 small JSON object. Both syslog envelopes are accepted (RFC 5424 and BSD), and bytes that are not UTF-8 are replaced,
-because one invalid byte would make the agent skip the line. Heartbeats are recognised by content before the tenant
+because one invalid byte would make the agent skip the line: `mmutf8fix` replaces them in the message part, the BSD
+parser takes a tag only when it ends with a colon (so a message without a header stays the message part), and a
+message whose envelope has bytes outside printable ASCII (a field of an RFC 5424 header, a BSD host name or tag),
+which `mmutf8fix` leaves as they are, is wrapped with its message part alone (`collector_envelope`); it is other
+text when its object begins in that envelope (text without a header, taken as the tag up to its first colon), an
+event as received when the object lies in the message part. Heartbeats are recognised by content before the tenant
 filter.
 
 ## Kernel and firewall log

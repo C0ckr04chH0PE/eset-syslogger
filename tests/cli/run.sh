@@ -91,9 +91,9 @@ stub ip 'case "$*" in *"-o addr show"*|*"addr show"*|*"route show"*|*"-4 route"*
 # /tmp/cli-missing-pkgs; the version of the agent for the other questions
 stub dpkg-query 'case "$*" in
   *db:Status-Status*) for a in "$@"; do case "$a" in -*|*"{"*) ;; *) grep -qxF -- "$a" /tmp/cli-missing-pkgs 2>/dev/null || printf "%s installed\n" "$a" ;; esac; done ;;
-  *wazuh-agent*) printf "4.14.11-1" ;;
+  *wazuh-agent*) printf "4.14.12-1" ;;
 esac'
-printf '#!/bin/sh\nprintf "%%s %%s\\n" wazuh-control "$*" >> %s\ncase "$*" in "info -v") echo v4.14.11 ;; info) echo WAZUH_VERSION=\\"v4.14.11\\" ;; esac\nexit 0\n' "$CALLS" \
+printf '#!/bin/sh\nprintf "%%s %%s\\n" wazuh-control "$*" >> %s\ncase "$*" in "info -v") echo v4.14.12 ;; info) echo WAZUH_VERSION=\\"v4.14.12\\" ;; esac\nexit 0\n' "$CALLS" \
   > /var/ossec/bin/wazuh-control; chmod 0755 /var/ossec/bin/wazuh-control
 export PATH="$STUB:$PATH"
 # the agent's configuration as the first boot writes it, from this configuration
@@ -491,6 +491,9 @@ PREP='admin_key; printf "%s\n" "Nightly scan\"Run command\"2026-12-01" "Mail '"'
 run --digits config-export
 PREP='printf "%s\n" "HA_MODE='"'"'b'"'"'" "HA_PEER='"'"'192.0.2.11'"'"'" "HA_VIP='"'"'198.51.100.20/24'"'"'" "HA_PORT='"'"'6515'"'"'" "HA_VRID='"'"'65'"'"'" >> /etc/esetlog/config'
 run --digits config-export
+
+# --- the Wazuh agent's version: esetlog agent-upgrade refuses one older than the oldest agent tested (4.0.4)
+run agent-upgrade 4.0.3
 
 if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "cli: $case_n commands, golden file written ($GOLD)"; exit 0; fi
 if diff -u "$GOLD" "$OUT" > /tmp/cli.diff; then echo "cli: $case_n commands, all as in the golden file"; exit 0; fi

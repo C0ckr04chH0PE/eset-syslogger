@@ -807,7 +807,7 @@ usage: esetlog set-delivery-guard auto|off   (now: auto; docs/OPERATIONS.md, "De
 -- calls:
 ### 40: esetlog [agent-upgrade] [99.1]
 exit 1
-usage: esetlog agent-upgrade <version>   (any Wazuh 4 agent, e.g. 4.14.11 or 4.14.11-1; never newer than the manager, an older one for an older manager)
+usage: esetlog agent-upgrade <version>   (a Wazuh 4 agent from 4.0.4 on, e.g. 4.14.12 or 4.14.12-1; never newer than the manager, an older one for an older manager)
 -- configuration:
 -- agent configuration:
 -- network files:
@@ -1960,6 +1960,7 @@ exit 0
 #   fill in the passwords left empty below (the appliance keeps none of them);
 #   check TARGET_DISK, WAN_IF and LAN_IF: the disk and the MAC addresses of the machine this file comes from;
 #   the Wazuh manager still knows the agent eset-syslogger: remove it there first, or change WAZUH_AGENT_NAME;
+#   WAZUH_AGENT_VERSION is the agent this appliance runs: empty takes the agent of the installer medium;
 #   the new appliance has a new certificate: paste it into ESET PROTECT (esetlog show-ca) and ESET Cloud Office
 #   Security (esetlog show-chain); node B of an HA pair takes the certificate of the pair from node A instead.
 # It holds addresses and tenant identifiers but no secret: keep it like an inventory record.
@@ -1972,6 +1973,7 @@ LAN_ADDR='<n>.<n>.<n>.<n>/<n>'
 WAZUH_MANAGER='<n>.<n>.<n>.<n>'
 WAZUH_AGENT_NAME='eset-syslogger'
 WAZUH_AGENT_GROUP='eset'
+WAZUH_AGENT_VERSION='<n>.<n>.<n>'
 DNS_SERVERS='<n>.<n>.<n>.<n>'
 FQDN='syslog.example.test'
 TIMEZONE='UTC'
@@ -2003,6 +2005,7 @@ CA_PASSPHRASE=''
 -- agent configuration:
 -- network files:
 -- calls:
+wazuh-control info -v
 systemctl list-unit-files eraagent.service
 systemctl list-unit-files --no-legend eraagent.service
 systemctl list-unit-files efs.service
@@ -2014,6 +2017,7 @@ exit 0
 #   fill in the passwords left empty below (the appliance keeps none of them);
 #   check TARGET_DISK, WAN_IF and LAN_IF: the disk and the MAC addresses of the machine this file comes from;
 #   the Wazuh manager still knows the agent eset-syslogger: remove it there first, or change WAZUH_AGENT_NAME;
+#   WAZUH_AGENT_VERSION is the agent this appliance runs: empty takes the agent of the installer medium;
 #   the new appliance has a new certificate: paste it into ESET PROTECT (esetlog show-ca) and ESET Cloud Office
 #   Security (esetlog show-chain); node B of an HA pair takes the certificate of the pair from node A instead.
 # It holds addresses and tenant identifiers but no secret: keep it like an inventory record.
@@ -2026,6 +2030,7 @@ LAN_ADDR='<n>.<n>.<n>.<n>/<n>'
 WAZUH_MANAGER='<n>.<n>.<n>.<n>'
 WAZUH_AGENT_NAME='eset-syslogger'
 WAZUH_AGENT_GROUP='eset'
+WAZUH_AGENT_VERSION='<n>.<n>.<n>'
 DNS_SERVERS='<n>.<n>.<n>.<n>'
 FQDN='syslog.example.test'
 TIMEZONE='UTC'
@@ -2074,6 +2079,7 @@ CA_PASSPHRASE=''
 Only in /var/ossec/etc: manager-ca.pem
 -- network files:
 -- calls:
+wazuh-control info -v
 systemctl list-unit-files eraagent.service
 systemctl list-unit-files --no-legend eraagent.service
 systemctl list-unit-files efs.service
@@ -2085,6 +2091,7 @@ exit 0
 #   fill in the passwords left empty below (the appliance keeps none of them);
 #   check TARGET_DISK, WAN_IF and LAN_IF: the disk and the MAC addresses of the machine this file comes from;
 #   the Wazuh manager still knows the agent eset-syslogger: remove it there first, or change WAZUH_AGENT_NAME;
+#   WAZUH_AGENT_VERSION is the agent this appliance runs: empty takes the agent of the installer medium;
 #   the new appliance has a new certificate: paste it into ESET PROTECT (esetlog show-ca) and ESET Cloud Office
 #   Security (esetlog show-chain); node B of an HA pair takes the certificate of the pair from node A instead.
 # It holds addresses and tenant identifiers but no secret: keep it like an inventory record.
@@ -2097,6 +2104,7 @@ LAN_ADDR='<n>.<n>.<n>.<n>/<n>'
 WAZUH_MANAGER='<n>.<n>.<n>.<n>'
 WAZUH_AGENT_NAME='eset-syslogger'
 WAZUH_AGENT_GROUP='eset'
+WAZUH_AGENT_VERSION='<n>.<n>.<n>'
 DNS_SERVERS='<n>.<n>.<n>.<n>'
 FQDN='syslog.example.test'
 TIMEZONE='UTC'
@@ -2140,7 +2148,15 @@ CA_PASSPHRASE=''
 -- agent configuration:
 -- network files:
 -- calls:
+wazuh-control info -v
 systemctl list-unit-files eraagent.service
 systemctl list-unit-files --no-legend eraagent.service
 systemctl list-unit-files efs.service
 systemctl list-unit-files --no-legend efs.service
+### 115: esetlog [agent-upgrade] [4.0.3]
+exit 1
+usage: esetlog agent-upgrade <version>   (a Wazuh 4 agent from 4.0.4 on, e.g. 4.14.12 or 4.14.12-1; never newer than the manager, an older one for an older manager)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:

@@ -1,0 +1,7 @@
+{
+ "target": "addr",
+ "note": "1.5.1: as installer-newline-list, with a tab",
+ "case": {
+  "value": "192.0.2.1\t198.51.100.2"
+ }
+}

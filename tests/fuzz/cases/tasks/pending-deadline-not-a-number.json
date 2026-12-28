@@ -1,0 +1,15 @@
+{
+ "target": "tasks",
+ "note": "1.5.1: a run in a damaged pending file whose deadline is not a number waited for ever, with a shell error at every tick; now it goes out at once",
+ "case": {
+  "lines": [
+   "create\"Isolate PC-1\"Isolate from network\""
+  ],
+  "lines_ok": true,
+  "files_ok": false,
+  "taught": "",
+  "learned": "",
+  "unsent": "",
+  "pending": "Weekly scan\"1797950}490\"{\"collector_event\":\"task_run\",\"task_name\":\"Weekly scan\",\"target\":\"PC-1\"\n"
+ }
+}

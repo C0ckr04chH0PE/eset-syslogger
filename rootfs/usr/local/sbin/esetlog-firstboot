@@ -130,9 +130,16 @@ nft -f /etc/nftables.conf
 systemctl enable nftables
 DEB=/var/cache/esetlog/wazuh-agent.deb
 # the agent: the package on the installer medium (WAZUH_VERSION names it), or from Wazuh's repository the version
-# WAZUH_VERSION names, the newest Wazuh 4 agent when it names none (build-host workflow). A run after a late failure
-# keeps the agent an earlier run installed.
+# WAZUH_VERSION names, the newest Wazuh 4 agent when it names none. Another version chosen at the installation
+# (WAZUH_AGENT_VERSION: the wizard, the answers file, or build.sh) comes from the repository. A run after a late
+# failure keeps the agent an earlier run installed.
 WAZUH_VERSION="${WAZUH_VERSION:-}"
+case "${WAZUH_AGENT_VERSION:-}" in
+  "") ;;
+  *[!0-9.-]*) log "ERROR: WAZUH_AGENT_VERSION in /etc/esetlog/config is not a Wazuh agent version"; exit 1 ;;
+  "$WAZUH_VERSION") ;;
+  *) WAZUH_VERSION=$WAZUH_AGENT_VERSION; rm -f "$DEB" ;;
+esac
 INST=$(dpkg-query -W -f '${db:Status-Status} ${Version}' wazuh-agent 2>/dev/null || true)
 AGENT=install
 case "$INST" in "installed "*) if [ -z "$WAZUH_VERSION" ] || [ "$INST" = "installed $WAZUH_VERSION" ]; then AGENT=keep; fi ;; esac
@@ -171,9 +178,13 @@ else
   log "installing from packages.wazuh.com (repository verified with the shipped key $WAZUH_GPG_KEY)"
   install -m 0644 "${WAZUH_GPG_KEY:?}" /usr/share/keyrings/wazuh.gpg
   echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" > /etc/apt/sources.list.d/wazuh.list
-  apt-get -q -o APT::Update::Error-Mode=any update
+  # a failure names its cause on the console: the repository out of reach, or a version it does not have
+  apt-get -q -o APT::Update::Error-Mode=any update || { rm -f /etc/apt/sources.list.d/wazuh.list
+    log "ERROR: packages.wazuh.com could not be read (apt update): the WAN side needs HTTPS to it for this agent"; exit 1; }
   WAZUH_MANAGER="$NODE1" WAZUH_AGENT_NAME="$WAZUH_AGENT_NAME" WAZUH_AGENT_GROUP="$WAZUH_AGENT_GROUP" \
-    WAZUH_REGISTRATION_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}" $APT install "wazuh-agent${WAZUH_VERSION:+=$WAZUH_VERSION}"
+    WAZUH_REGISTRATION_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}" $APT install "wazuh-agent${WAZUH_VERSION:+=$WAZUH_VERSION}" ||
+    { rm -f /etc/apt/sources.list.d/wazuh.list
+      log "ERROR: the Wazuh agent ${WAZUH_VERSION:-(the newest)} could not be installed from packages.wazuh.com (a Wazuh 4 version of that repository? WAZUH_AGENT_VERSION in /etc/esetlog/config)"; exit 1; }
   rm -f /etc/apt/sources.list.d/wazuh.list                        # opened again only by esetlog agent-upgrade
 fi
 rm -f "$DEB"; rmdir /var/cache/esetlog 2>/dev/null || true

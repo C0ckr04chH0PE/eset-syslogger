@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.5.1 (2026-12-28)
+
+* The Wazuh agent 4.14.12 on the installer medium, the newest agent this release was tested with
+  (`tests/agent-contract`; the rules also on a manager 4.14.12). The build takes it from `installer/build.env` now,
+  not the newest agent of Wazuh's repository, so a new agent never changes a build of the tree. An appliance
+  upgraded to 1.5.1 keeps the agent it runs: `esetlog agent-upgrade 4.14.12` moves it, with a manager 4.14 or newer.
+* The installer asks for the Wazuh agent version (the wizard, `WAZUH_AGENT_VERSION` in the answers file): the agent
+  on the medium, or another Wazuh 4 version from 4.0.4 on for an older manager, downloaded at the first start from
+  packages.wazuh.com and verified with the repository key shipped in the appliance. A first start that cannot
+  download it ends as FIRST BOOT FAILED; `esetlog firstboot-retry` once the cause is fixed.
+* `esetlog agent-upgrade` refuses a version older than 4.0.4, the oldest agent tested.
+* `esetlog config-export` names the agent the appliance runs (`WAZUH_AGENT_VERSION`). Before, a comment named the
+  agent of the installer medium, also after `esetlog agent-upgrade` had installed another one.
+* The build-host workflow (`build.sh`) installs the agent version `WAZUH_AGENT_VERSION` names: its first boot
+  took the newest agent of the repository instead.
+* Fuzzing of the input handling: `tests/fuzz/run.sh`, ten minutes in the `checks` workflow drawn from the commit,
+  longer by hand. It sends generated and damaged input to the receiver (real rsyslogd with the appliance's
+  configuration), the helper of the client tasks, what a node takes from the other node of a pair, and the address
+  checks of the installer and of `esetlog`, and checks what must always hold. Every case it finds stays in
+  `tests/fuzz/cases` and runs first. What it found, fixed in this release:
+  * the receiver: a whole JSON object followed by other text was written as an event, also when such a message was cut
+    (libfastjson, rsyslog's JSON parser, reads the object and leaves the rest unread); an object with a raw tab in a
+    string was written as received (the receiver keeps tabs for LEEF); bytes that are not UTF-8 in a message without a
+    header, or in its envelope, stayed in the line written for it, which the agent then skipped. A line wraps such a
+    message with its message part alone now (`collector_envelope`), and a message whose object begins in that envelope
+    (text without a header) is other text. A message longer than 32 400 bytes was cut in bytes, inside a character
+    when one stood there, and the values its CEF or LEEF header names had no limit, so a line could be longer than the
+    agent forwards: the message is cut at 32 000 bytes now and the values at a few dozen, none inside a character;
+  * the installer took 0.0.0.0, networks with a prefix below 8 and lists split at tabs or line ends, which `esetlog`
+    refuses (a tab or a line end made one element of the firewall's set); it checks as `esetlog` does now;
+  * `esetlog-tasks`: a run in a damaged pending file whose deadline was not a number waited for ever, and one whose
+    deadline lay years ahead waited until then; the first goes out at once now, the second waits at most the hold
+    (300 seconds). A line that ended inside a character, as only a damaged state file could (the receiver ends its
+    lines with a quote), was read together with the next one (bash's `read` in a UTF-8 locale); it reads bytes now;
+  * the settings of the other node of a pair: a Wazuh node list with a network in it, and SSH sources that are not
+    addresses, ended the apply with a shell error; a shared address equal to this node's WAN address or gateway,
+    or with another prefix, was taken; task types out of format were installed. Each is refused now, nothing
+    applied, as `esetlog`'s own commands refuse them.
+
 ## 1.5.0 (2026-12-21)
 
 * First boot without a Debian mirror: when the access to the mirror was blocked during the first start, cloud-init's

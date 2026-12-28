@@ -12,7 +12,7 @@ Virtual machine:
 | Firmware | UEFI (recommended; Secure Boot supported) or legacy BIOS |
 | CPU / RAM | 1 vCPU, 1 GB RAM (installer and appliance) |
 | Disk | one virtual disk, at least 10 GB (15 GB recommended); it is erased |
-| Network | two virtual NICs: one on the WAN/DMZ segment (reachable from ESET's addresses on 6514/tcp, able to reach DNS, NTP and the chosen Debian mirror with security.debian.org on 80/443; the Wazuh agent package comes from the medium, so packages.wazuh.com is needed only for a later `esetlog agent-upgrade`), one on the LAN segment with the Wazuh manager |
+| Network | two virtual NICs: one on the WAN/DMZ segment (reachable from ESET's addresses on 6514/tcp, able to reach DNS, NTP and the chosen Debian mirror with security.debian.org on 80/443; the Wazuh agent package comes from the medium, so packages.wazuh.com is needed only for another agent version chosen in the installer, at the first start, or a later `esetlog agent-upgrade`), one on the LAN segment with the Wazuh manager |
 | Media | the installer ISO attached as a CD/DVD, boot from it once |
 | Console | access to the VM console (the wizard runs on tty1) |
 
@@ -37,8 +37,9 @@ About 1.5 GB of downloads (Debian live packages and the cloud image), 10-20 minu
 Without live-build on the host the script runs itself in a privileged `debian:trixie` container and runs
 `scripts/validate.sh` there first; a finding stops the build. It verifies the Debian cloud image against
 `SHA512SUMS` (and against `DEBIAN_IMAGE_SHA512` when set), takes the Wazuh agent package from Wazuh's repository
-with apt, which verifies the repository with the key shipped in the appliance (the newest Wazuh 4 agent, or the
-version `WAZUH_AGENT_VERSION` names: `WAZUH_AGENT_VERSION=4.12.0 ./installer/build-iso.sh` for a manager 4.12),
+with apt, which verifies the repository with the key shipped in the appliance (the newest agent this release was
+tested with, `installer/build.env`, or the version `WAZUH_AGENT_VERSION` names, such as
+`WAZUH_AGENT_VERSION=4.12.0 ./installer/build-iso.sh` for a manager 4.12; the wizard can install another version too),
 writes its version and checksum into the payload for the first boot, packs `rootfs/` into the appliance payload
 (and stops when the copy does not match a second listing of the directory: a folder shared into a container can
 list a directory incompletely while its files change, so leave the source tree alone while a build runs), writes
@@ -81,7 +82,9 @@ shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the IS
    the first restart. Both are used once and deleted. Each node of an HA pair is asked on its own.
 5. **Wazuh agent**: agent name (default: the short host name), agent group (a dedicated group that you create on
    the manager before the first boot, the manager's built-in `default` group, or another existing group; the
-   summary and the final screen show the exact `agent_groups` command), the enrollment password (required, 8+
+   summary and the final screen show the exact `agent_groups` command), the agent version (the one on the medium,
+   or another Wazuh 4 version from 4.0.4 on for an older manager: the first start downloads it from
+   packages.wazuh.com, HTTPS from the WAN side; each node of a pair is asked), the enrollment password (required, 8+
    characters; the manager's `authd` must be configured with `use_password` and the same value in
    `/var/ossec/etc/authd.pass`, in a cluster on every node given to the wizard).
 6. **Administrator account**: name (default `admin`) and password (12+ characters). It is the only login; root is
@@ -224,6 +227,8 @@ wizard:
 * optional, with their defaults: `NTP_SERVERS` (none: hypervisor clock), `CERT_IP_SAN` (none), `TIMEZONE` (`UTC`),
   `TEST_SOURCES` (none), `DEBIAN_MIRROR` (`cdn`; or `fr`, `de`, `pl`, `uk`, `us`), `UPDATE_HOUR` (4),
   `RETENTION_DAYS` (7), `WAZUH_AGENT_NAME` (the short host name), `WAZUH_AGENT_GROUP` (`eset-syslogger`),
+  `WAZUH_AGENT_VERSION` (empty: the agent on the medium; another version from 4.0.4 on, such as 4.9.2, is
+  downloaded from packages.wazuh.com at the first start),
   `ADMIN_USER` (`admin`), `SSH_ALLOWED_FROM` (none: SSH off), `SSH_ADMIN_PUBKEY` (the key belongs to the
   administrator account; `SSH_ALLOWED_FROM` without a key means password login until a key is added), `CA_YEARS`
   (5, 10 or 15; default 10), `CERT_YEARS` (1, 2 or 3; default 2);

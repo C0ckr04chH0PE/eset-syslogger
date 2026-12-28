@@ -1,0 +1,13 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: a raw tab in a string of the object (the receiver keeps tabs for LEEF; json-c takes it, JSON does not) was written as received; now other text, wrapped",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "PDE1PjEgMjAyNi0xMi0yMlQxMjowMDowMC4wMDBaIDAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwNSBFUkFTZXJ2ZXIgNzQgLSAtIHsiZXZlbnRfdHlwZSI6IlRlc3QiLCJzb3VyY2UiOiJFU0VUIENvbm5lY3QiLCJvY2N1cnJlZCI6IjIyLURlYy0yMDI2IDEyOjAwOjAwIiwic2V2ZXJpdHkiOiJJbmZvcm1hdGlvbiIsImRldGFpbCI6ImEJYiJ9"
+   }
+  ],
+  "conserve": true
+ }
+}

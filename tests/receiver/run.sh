@@ -20,20 +20,10 @@ bad(){ echo "  FAIL $*"; fails=$((fails + 1)); }
 BOM=$'\xEF\xBB\xBF'
 TEN=00000000-0000-4000-8000-000000000005           # the tenant of the samples
 
-mkdir -p "$T/tls" "$T/spool" "$T/eset" "$T/esetlog"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/tls/server.key" -out "$T/tls/server.crt" -subj "/CN=receiver-test" -days 1 >/dev/null 2>&1
-cp "$T/tls/server.crt" "$T/tls/ca.pem"
-# the appliance's configuration with its paths in $T: root writes the files, the system's log socket off and the
-# appliance's own socket (esetlog-tasks, esetlog replay) in $T, the helper of the client tasks replaced by tee (its
-# input is kept), another port
-sed -e "s|/etc/esetlog/tls/|$T/tls/|g" -e "s|/var/log/eset/|$T/eset/|g" -e "s|/var/log/esetlog/|$T/esetlog/|g" -e "s|/var/spool/rsyslog|$T/spool|" \
-    -e 's|fileGroup="esetlog"|fileGroup="root"|g; s|dirGroup="esetlog"|dirGroup="root"|g; s|fileOwner="esetlog"|fileOwner="root"|g; s|dirOwner="esetlog"|dirOwner="root"|g' \
-    -e "s|/etc/esetlog/rsyslog-tenant.conf|$T/tenant.conf|" -e '/imklog/d' \
-    -e 's|module(load="imuxsock")|module(load="imuxsock" SysSock.Use="off")|' -e "s|/run/esetlog-inject/inject.sock|$T/inject.sock|" \
-    -e "s|binary=\"/usr/local/sbin/esetlog-tasks\"|binary=\"/usr/bin/tee -a $T/tasks-in.txt\"|" -e "s|port=\"6514\"|port=\"$PORT\"|" \
-    "$SRC/rootfs/etc/rsyslog.conf" > "$T/rsyslog.conf"
-grep -q "tee -a" "$T/rsyslog.conf" && grep -q "port=\"$PORT\"" "$T/rsyslog.conf" && grep -q "$T/inject.sock" "$T/rsyslog.conf" ||
-  { echo "the configuration could not be prepared"; exit 2; }
+# the appliance's configuration with its paths in $T, the helper of the client tasks replaced by tee, another port
+# shellcheck source=tests/receiver/conf.sh
+. "$SRC/tests/receiver/conf.sh"
+receiver_conf "$SRC" "$T" "$PORT" || { echo "the configuration could not be prepared"; exit 2; }
 
 start(){ # start the receiver; true once it listens
   rsyslogd -f "$T/rsyslog.conf" -i "$T/rsyslogd.pid" > "$T/rsyslogd.out" 2>&1 || { cat "$T/rsyslogd.out"; return 1; }

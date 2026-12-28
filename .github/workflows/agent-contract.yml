@@ -31,7 +31,7 @@ permissions:
 
 env:
   # the manager (never older than the newest agent tested) and the agents' container (the build's, installer/build.env)
-  MANAGER_IMAGE: wazuh/wazuh-manager:4.14.11@sha256:5294323d7623bc9e20a80f89332a9c8553e21e99fb31a69a91377fa2dec013d2
+  MANAGER_IMAGE: wazuh/wazuh-manager:4.14.12@sha256:f7886406c49da4aa4fe3636f3e9e2d564c8b97c45e72c28d6c73f011114a2290
   AGENT_IMAGE: debian:trixie@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
 
 jobs:

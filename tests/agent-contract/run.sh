@@ -8,7 +8,7 @@
 # smaller), messages the agent drops, and another agent version installed under the running appliance.
 # Needs Docker and the internet (agent packages).
 #   tests/agent-contract/run.sh [<agent version> ...]   default: the versions in guard.sh (ESETLOG_AGENT_TESTED)
-#   MANAGER_IMAGE     the manager image (default wazuh/wazuh-manager:4.14.11, never older than the newest agent)
+#   MANAGER_IMAGE     the manager image (default wazuh/wazuh-manager:4.14.12 by digest, never older than the newest agent)
 #   MANAGER           an existing manager container instead (enrollment password MANAGER_PASSWORD, logall_json on)
 #   MANAGER_NAME      the name of the manager container this run makes (default esetlog-contract-manager), and NET
 #                     the network: two runs side by side need their own
@@ -22,7 +22,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 SRC=$(pwd)
 NET=${NET:-esetlog-contract}
-MANAGER_IMAGE=${MANAGER_IMAGE:-wazuh/wazuh-manager:4.14.11}
+MANAGER_IMAGE=${MANAGER_IMAGE:-wazuh/wazuh-manager:4.14.12@sha256:f7886406c49da4aa4fe3636f3e9e2d564c8b97c45e72c28d6c73f011114a2290}
 AGENT_IMAGE=${AGENT_IMAGE:-debian:trixie}
 PASSWORD=${MANAGER_PASSWORD:-esetlog-contract-pass}
 command -v docker >/dev/null || { echo "needs docker"; exit 2; }

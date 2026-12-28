@@ -1,0 +1,7 @@
+{
+ "target": "addr",
+ "note": "1.5.1: the installer took 0.0.0.0 as an address, esetlog refuses it",
+ "case": {
+  "value": "0.0.0.0"
+ }
+}

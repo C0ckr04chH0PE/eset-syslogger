@@ -4,7 +4,8 @@
 # from them (tests/rates/run.sh), what ESET sends by sender and event type (tests/seen/run.sh), the seals of the event
 # store (tests/seal/run.sh), the start hook and the feed of the delivery guard without an agent
 # (tests/agent-start/run.sh), and the receiver with real rsyslogd (tests/receiver/run.sh). The administration tools
-# against their golden transcripts, each in a throwaway container of its own (tests/cli/run.sh, tests/ha/run.sh). On
+# against their golden transcripts, each in a throwaway container of its own (tests/cli/run.sh, tests/ha/run.sh); the
+# input handling against generated and damaged input, ten minutes drawn from the commit (tests/fuzz/run.sh). On
 # real Wazuh managers, the oldest and the newest the rules are tested with: which rule and level prepared events get
 # (tests/rules/run.sh). No secrets; the token can only read.
 name: checks
@@ -67,6 +68,38 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" debian:trixie bash -c 'apt-get update -qq &&
             apt-get install -y -qq jq perl iproute2 openssl procps >/dev/null && bash "/src/tests/$1/run.sh"' sh "$TEST"
 
+  fuzz:
+    # tests/fuzz/run.sh: the cases it found before, then ten minutes of new ones drawn from the commit (the same
+    # commit gives the same cases); it installs the appliance's files into its container, as the golden tests do.
+    # A new case that fails is kept as an artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: debian:trixie
+      # nft -c parses the address lists it makes
+      options: --cap-add=NET_ADMIN
+    steps:
+      - name: tools
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates python3 \
+            rsyslog rsyslog-openssl openssl jq nftables dash bsdutils perl procps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests/fuzz/run.sh
+        env:
+          FUZZ_SEED: ${{ github.sha }}
+          FUZZ_SECONDS: "600"
+          OUT: fuzz-cases
+        run: bash tests/fuzz/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-cases
+          path: fuzz-cases
+          if-no-files-found: ignore
+
   rules:
     runs-on: ubuntu-24.04
     strategy:
@@ -77,6 +110,7 @@ jobs:
           - 4.9.2@sha256:b906ebfc77d78446e9b676e1a0b3cd78e2bf3ac2341688f1726b09c29e0aa826
           - 4.14.9@sha256:9d07740f780024600101d759ddab9a4413bdcb3412ccb81dccc143b3cdc702a2
           - 4.14.11@sha256:5294323d7623bc9e20a80f89332a9c8553e21e99fb31a69a91377fa2dec013d2
+          - 4.14.12@sha256:f7886406c49da4aa4fe3636f3e9e2d564c8b97c45e72c28d6c73f011114a2290
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

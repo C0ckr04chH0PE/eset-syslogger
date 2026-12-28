@@ -1,0 +1,7 @@
+{
+ "target": "addr",
+ "note": "1.5.1: the installer took networks with a prefix below 8, esetlog refuses them",
+ "case": {
+  "value": "198.51.100.0/7"
+ }
+}

@@ -152,7 +152,7 @@ Details:
   the event still reaches the manager with its type, endpoint and severity. A local copy of every message that
   was not a complete JSON event is kept in `/var/log/esetlog/eset-nonjson.log` (`esetlog nonjson`; the audit log
   marks them `truncated` or `unparsed`).
-* Sizes: a JSON event passes (with `collector_id` added) up to 64 500 bytes, of anything else 32 400 bytes are kept
+* Sizes: a JSON event passes (with `collector_id` added) up to 64 500 bytes, of anything else 32 000 bytes are kept (never a character cut in two)
   (the Wazuh agent sends at most 65 279 bytes per line, the Wazuh indexer stores at most 32 766 bytes in one value).
   ESET's own limit of 8000 characters is far below both. The receiver accepts messages up to 64 KB; a longer frame
   is cut there (rsyslog reports it in `rsyslogd.log`).

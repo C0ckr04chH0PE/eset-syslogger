@@ -1,0 +1,13 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: as headerless-json-tag-not-utf8, the byte first",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "riJldmVudF90eXBlIjoiRmlsdGVyZWRXZWJzaXRlc19FdmVudCI="
+   }
+  ],
+  "conserve": true
+ }
+}

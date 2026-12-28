@@ -1,0 +1,8 @@
+{
+ "target": "pair",
+ "note": "1.5.1: a node list of the other node with a network in it reached the list rules unchecked, which counted with it and ended with a shell error; now refused as esetlog set-wazuh refuses it",
+ "case": {
+  "kind": "settings",
+  "text": "WAZUH_MANAGER\tMTkyLjAuMi4yNDkvMjQ=\n__VERSION\t5\n__FROM\tb\n"
+ }
+}

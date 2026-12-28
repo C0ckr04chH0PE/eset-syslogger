@@ -1,0 +1,8 @@
+{
+ "target": "pair",
+ "note": "1.5.1: SSH sources of the other node that are not addresses (base64 without padding, decoded all the same) were counted with although refused, which ended in a shell error; now refused",
+ "case": {
+  "kind": "settings",
+  "text": "SSH_ALLOWED_FROM\tYQ\n__VERSION\t5\n__FROM\tb\n"
+ }
+}

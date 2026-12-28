@@ -136,12 +136,12 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
   port forward).
 * A Wazuh manager 4.x that the appliance reaches on 1514 and 1515/tcp, of the appliance agent's minor version or a
   newer one: Wazuh refuses an agent of a newer minor version than the manager (a 4.14 manager takes every 4.14 agent,
-  a 4.13 manager no 4.14 agent). The published ISO carries the newest Wazuh 4 agent of its
-  day (the release notes name it); for an older manager, build the ISO with its version (`WAZUH_AGENT_VERSION`,
-  [docs/INSTALLER.md](docs/INSTALLER.md)) or install an older agent with `esetlog agent-upgrade`. Any Wazuh 4 agent
-  works; this release was tested with the agents 4.0.4 to 4.14.11 and the rules with the managers 4.9.2 to
-  4.14.11 ([docs/OPERATIONS.md](docs/OPERATIONS.md), "Delivery guard"). Wazuh 5 is not supported yet: this line of
-  the appliance stays with Wazuh 4, and Wazuh 5 is planned for a separate line.
+  a 4.13 manager no 4.14 agent). The published ISO carries the newest agent this release was tested with (the
+  release notes name it); for an older manager, choose its version in the installer (`WAZUH_AGENT_VERSION`: the
+  first start downloads it, [docs/INSTALLER.md](docs/INSTALLER.md)) or later with `esetlog agent-upgrade`. Any
+  Wazuh 4 agent from 4.0.4 on works; this release was tested with the agents 4.0.4 to 4.14.12 and the rules with the
+  managers 4.9.2 to 4.14.12 ([docs/OPERATIONS.md](docs/OPERATIONS.md), "Delivery guard"). Wazuh 5 is not supported
+  yet: this line of the appliance stays with Wazuh 4, and Wazuh 5 is planned for a separate line.
 * A hypervisor for x86-64 machines. Tested on Hyper-V (generation 2 and 1) and on QEMU/KVM as used by Proxmox VE and
   libvirt; see [deploy/README.md](deploy/README.md).
 
@@ -173,8 +173,8 @@ restart is rolled back by itself; `esetlog upgrade rollback` goes back by hand. 
 | `wazuh/` | manager rules, the optional indexer pipeline, the checks on the manager (`eset-syslogger-check.sh`) and their guide |
 | `deploy/` | Hyper-V and Proxmox helpers, notes for other hypervisors |
 | `build.sh`, `config.env.example`, `seed/`, `scripts/` | build-host workflow, offline checks (`scripts/validate.sh`), a published release built again from its tag (`scripts/rebuild-release.sh`), the lists of components (`scripts/sbom.py`), what moved on outside the repository (`scripts/check-stale.sh`), whether the workflows passed on a release commit (`scripts/release-gate.py`) |
-| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the rates and what follows from them (`tests/rates/`), what ESET sends by sender and event type (`tests/seen/`), the seals of the event store (`tests/seal/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the delivery through real agents of every tested version (`tests/agent-contract/`), the appliance installed from its ISO on virtual machines and put through streams, breaks, scans and upgrades (`tests/vm/`), a sender of numbered test events and their counter (`tests/load/`) |
-| `.github/workflows/` | the checks GitHub Actions runs on every push (`scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/rates/`, `tests/seen/`, `tests/seal/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/`), for every tested agent version (`tests/agent-contract/`), every week and before each release (`tests/vm/` on virtual machines, `scripts/check-stale.sh`) and by hand (`scripts/rebuild-release.sh`) |
+| `tests/` | a test sender with sample events, an exposure check from outside, a smoke test on the appliance, the feed without an agent (`tests/agent-start/`), the delivery guard's decisions (`tests/decide/`), the rates and what follows from them (`tests/rates/`), what ESET sends by sender and event type (`tests/seen/`), the seals of the event store (`tests/seal/`), the tools against their golden transcripts (`tests/cli/`, `tests/ha/`), the input handling against generated and damaged input (`tests/fuzz/`), the delivery through real agents of every tested version (`tests/agent-contract/`), the appliance installed from its ISO on virtual machines and put through streams, breaks, scans and upgrades (`tests/vm/`), a sender of numbered test events and their counter (`tests/load/`) |
+| `.github/workflows/` | the checks GitHub Actions runs on every push (`scripts/validate.sh` with the Wazuh rules, `tests/decide/`, `tests/rates/`, `tests/seen/`, `tests/seal/`, `tests/agent-start/`, `tests/receiver/`, `tests/cli/`, `tests/ha/`, `tests/fuzz/`), for every tested agent version (`tests/agent-contract/`), every week and before each release (`tests/vm/` on virtual machines, `scripts/check-stale.sh`) and by hand (`scripts/rebuild-release.sh`) |
 | `docs/` | the documentation listed above |
 
 ## License

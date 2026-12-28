@@ -1,12 +1,13 @@
 # Wazuh manager integration
 
 Files for the **production Wazuh manager** that receives the appliance's events. The appliance runs the Wazuh agent
-its installer medium carried: the newest Wazuh 4 agent when the ISO was built, or the version chosen at the build
-([docs/INSTALLER.md](../docs/INSTALLER.md)); any Wazuh 4 agent works, and `esetlog agent-upgrade <version>`
-changes it. The manager must run the agent's minor version or a newer one: Wazuh refuses an agent of a newer minor
-version (a 4.13 manager refuses a 4.14 agent, a 4.14.9 manager takes a 4.14.11 agent). For an older manager, build
-the ISO with its version or install an older agent with `esetlog agent-upgrade`. The rules are tested on the
-managers 4.9.2, 4.14.9 and 4.14.11 (`tests/rules/run.sh`, run by CI on each of them).
+its installer medium carried (the newest agent its release was tested with) or the version chosen in the installer
+([docs/INSTALLER.md](../docs/INSTALLER.md)); any Wazuh 4 agent from 4.0.4 on works, and
+`esetlog agent-upgrade <version>` changes it. The manager must run the agent's minor version or a newer one: Wazuh
+refuses an agent of a newer minor version (a 4.13 manager refuses a 4.14 agent, a 4.14.9 manager takes a 4.14.12
+agent). For an older manager, choose its version in the installer or install an older agent with
+`esetlog agent-upgrade`. The rules are tested on the managers 4.9.2, 4.14.9, 4.14.11 and 4.14.12
+(`tests/rules/run.sh`, run by CI on each of them).
 
 ## 1. Rules: `eset-syslogger-rules.xml` (IDs 100500-100889)
 
@@ -503,8 +504,8 @@ names begin with `collector_`:
 |---|---|
 | an ESET event in JSON | `collector_id`: a 64-bit hash of the event as received (the repeat rules 100800-100833 use it) |
 | an event ESET shortened (messages above 8000 characters) | the members that arrived complete, `collector_truncated` (`yes`), `collector_rest` (the rest of the received text); `collector_event` (`truncated`) when the event type itself was cut off |
-| a CEF or LEEF message, or any other text | `collector_event` (`unparsed`), `received`, `srcip`, `tenant`, `format` (`cef`, `leef`, `other`), `category`, `name`, `severity_number`, `class_id`, `message` (as received, envelope included) |
-| a heartbeat | `collector_event` (`heartbeat`), `received`, `srcip`, `tenant`, `message` |
+| a CEF or LEEF message, or any other text | `collector_event` (`unparsed`), `received`, `srcip`, `tenant`, `format` (`cef`, `leef`, `other`), `category`, `name`, `severity_number`, `class_id`, `message` (as received, envelope included); `collector_envelope` (`left out`) when the envelope (a field of an RFC 5424 header, a BSD host name or tag) held bytes outside printable ASCII, `message` then holding the message part alone |
+| a heartbeat | `collector_event` (`heartbeat`), `received`, `srcip`, `tenant`, `message`; `collector_envelope` (`left out`) when the envelope (a field of an RFC 5424 header, a BSD host name or tag) held bytes outside printable ASCII, `message` then holding the message part alone |
 
 ESET has announced that `count`, `eialarmid` and `computer_severity_score` leave the ESET Inspect alerts on March
 9th, 2027; no rule depends on them.

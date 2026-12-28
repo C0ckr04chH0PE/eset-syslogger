@@ -31,6 +31,11 @@
 #                 installed, the health check passes, a stream arrives). Then two packages removed from the running
 #                 appliance: the self-check, the banner, doctor and the manager (rules 100686, 100687) say so, and
 #                 the update window installs them and restarts the appliance
+#   agent-choice  one appliance installed with a Wazuh agent version that does not exist (WAZUH_AGENT_VERSION=4.99.0):
+#                 the first start stops with FIRST BOOT FAILED, names that version and does not restart; then one
+#                 installed with an older agent (WAZUH_AGENT_VERSION=4.9.2): the first start downloads it from
+#                 packages.wazuh.com (needs the internet) and pins it, the health check passes, a stream arrives,
+#                 esetlog status and esetlog config-export name that agent
 #   from-release  one appliance installed from the ISO of a published release (PREVIOUS=<that ISO>), given the test
 #                 key, then upgraded to this tree under a stream
 #                 With BROKEN=packages, jq and rsyslog-openssl are removed from the release first (the receiver no
@@ -63,14 +68,14 @@
 #   MAX_LINES       load and outage: logcollector.max_lines of the appliance (default 2000), the delivery guard's
 #                   doses a quarter of it; set in the guard's environment for measuring other doses
 #   VARIANT         the machine variant (tests/vm/inside.sh; default pve-uefi-sb: UEFI with Secure Boot)
-#   MANAGER_IMAGE   the manager's image (default wazuh/wazuh-manager:4.14.11)
+#   MANAGER_IMAGE   the manager's image (default wazuh/wazuh-manager:4.14.12, by digest)
 #   OUT             where the logs of the run go (default: a new directory under ${TMPDIR:-/tmp})
 #   KEEP=1          keep the containers for a look
 # Exit status: 0 passed, 1 failed, 2 could not run, 77 no KVM for containers on this host (nothing was tested).
 # Needs Docker with /dev/kvm and the internet (the appliances install their packages from the Debian mirrors).
 set -uo pipefail
 SCEN=${1:-}; B=${2:-}
-case "$SCEN" in single|pair|store|restore|firstboot|from-release|pair-from-release|load|outage) ;; *) awk 'NR == 1 {next} !/^#/ {exit} {sub(/^# ?/, ""); print}' "$0"; exit 2 ;; esac
+case "$SCEN" in single|pair|store|restore|firstboot|agent-choice|from-release|pair-from-release|load|outage) ;; *) awk 'NR == 1 {next} !/^#/ {exit} {sub(/^# ?/, ""); print}' "$0"; exit 2 ;; esac
 [ -d "$B" ] || { echo "no such directory: $B (tests/vm/build.sh makes one)"; exit 2; }
 B=$(cd "$B" && pwd); cd "$(dirname "$0")/../.." || exit 2
 SRC=$(pwd)
@@ -78,7 +83,7 @@ command -v docker >/dev/null || { echo "needs docker"; exit 2; }
 case "$(uname -s)" in MINGW*|MSYS*) export MSYS_NO_PATHCONV=1 ;; esac
 dv(){ if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }   # a path Docker takes
 VARIANT=${VARIANT:-pve-uefi-sb}
-MANAGER_IMAGE=${MANAGER_IMAGE:-wazuh/wazuh-manager:4.14.11}
+MANAGER_IMAGE=${MANAGER_IMAGE:-wazuh/wazuh-manager:4.14.12@sha256:f7886406c49da4aa4fe3636f3e9e2d564c8b97c45e72c28d6c73f011114a2290}
 ISO=$B/installer.iso
 case "$SCEN" in *from-release) ISO=${PREVIOUS:-}; [ -f "$ISO" ] || { echo "$SCEN: PREVIOUS=<installer ISO of the published release>"; exit 2; } ;; esac
 [ -f "$ISO" ] || { echo "no $ISO (tests/vm/build.sh makes it)"; exit 2; }
@@ -1015,8 +1020,8 @@ esetlog set-task-type "Nightly scan" "Run command" && esetlog set-state-report o
   dt=$(( $(date +%s) - t0 ))
   ok "installed from the exported settings and ready in $dt s ($(( dt / 60 )) min $(( dt % 60 )) s, from the start of the installation)"
   installed a "$VARIANT"
-  # what the installer does not take: the commands at the end of the export (the agent's version: the same medium)
-  cmds=$(sed -n 's/^#   \(esetlog [a-z-]* .*\)$/\1/p' "$OUT/restore-answers.env" | sed 's/   (.*$//' | grep -v -e '^esetlog agent-upgrade' -e '^esetlog edr-install' -e '^esetlog set-manager-ca')
+  # what the installer does not take: the commands at the end of the export
+  cmds=$(sed -n 's/^#   \(esetlog [a-z-]* .*\)$/\1/p' "$OUT/restore-answers.env" | sed 's/   (.*$//' | grep -v -e '^esetlog edr-install' -e '^esetlog set-manager-ca')
   out=$(T=180 g a "$cmds" 2>&1) && ok "the commands of the export ran: $(tr '\n' ';' <<< "$cmds" | sed 's/;$//; s/;/; /g')" ||
     { bad "the commands of the export failed"; sed 's/^/       /' <<< "$out"; }
   g a 'esetlog config-export' > "$OUT/restore-after.env" 2>&1
@@ -1029,12 +1034,53 @@ esetlog set-task-type "Nightly scan" "Run command" && esetlog set-state-report o
   stream "stream after the restore" s1 "$WANA" "${R}R" 10 30
 }
 
+agent_choice(){
+  local out n r
+
+  phase "installation with a Wazuh agent version that does not exist (WAZUH_AGENT_VERSION=4.99.0, variant $VARIANT)"
+  vm install a "$VARIANT" single 'WAZUH_AGENT_VERSION="4.99.0"' || { bad "the machine did not start"; return; }
+  if vm wait-console a '\[firstboot [0-9:]+\] FAILED \(exit' 1800; then ok "the first start stopped: FIRST BOOT FAILED on the console"
+  else bad "the first start did not stop with FIRST BOOT FAILED"; return; fi
+  n=$(docker exec "$C" grep -a -c 'ERROR: the Wazuh agent 4.99.0-1 could not be installed from packages.wazuh.com' /out/a/serial.log)
+  [ "${n:-0}" -ge 1 ] && ok "the first start names the agent version it could not install" || bad "the first start does not name the agent version it could not install"
+  # cloud-init restarts the machine only after a first start that finished: this one stays up
+  sleep 60
+  n=$(docker exec "$C" grep -a -c 'first boot finished, rebooting' /out/a/serial.log)
+  [ "${n:-0}" = 0 ] && ok "the machine stays up without the restart" || bad "the machine restarted after a first start that failed"
+  vm shot a agent-choice-failed
+  vm cut a > /dev/null 2>&1
+
+  phase "installation with an older agent for an older manager (WAZUH_AGENT_VERSION=4.9.2): downloaded at the first start"
+  vm install a "$VARIANT" single 'WAZUH_AGENT_VERSION="4.9.2"' || { bad "the machine did not start"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
+  ok "installed and started"
+  installed a "$VARIANT"
+  [ "$IVER" = "$V" ] && ok "version $IVER" || bad "version $IVER installed, $V expected"
+  out=$(g a 'dpkg-query -W -f "\${Version}\n" wazuh-agent; apt-mark showhold; grep "^WAZUH_AGENT_VERSION=" /etc/esetlog/config; ls /etc/apt/sources.list.d' 2>&1)
+  if grep -qx '4.9.2-1' <<< "$out" && grep -qx 'wazuh-agent' <<< "$out" && grep -qx "WAZUH_AGENT_VERSION='4.9.2-1'" <<< "$out"; then
+    ok "the agent 4.9.2-1 installed from packages.wazuh.com and pinned"
+  else bad "the agent is not 4.9.2-1, pinned"; sed 's/^/       /' <<< "$out"; fi
+  grep -q 'wazuh.list' <<< "$out" && bad "the Wazuh repository stayed in apt's sources" || ok "the Wazuh repository is not left in apt's sources"
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true; settled a 300 || true
+  out=$(g a 'esetlog status' 2>&1)
+  grep -q 'Wazuh agent 4.9.2, a version this release was tested with' <<< "$out" && ok "esetlog status: the agent 4.9.2, a version this release was tested with" ||
+    { bad "esetlog status does not name the agent 4.9.2 as tested"; grep -i 'agent' <<< "$out" | sed 's/^/       /'; }
+  doctor a "with the agent 4.9.2"
+  stream "stream through the agent 4.9.2" s1 "$WANA" "${R}V" 10 30
+  out=$(g a 'esetlog config-export' 2>&1)
+  grep -qx "WAZUH_AGENT_VERSION='4.9.2'" <<< "$out" && ok "esetlog config-export names the agent 4.9.2" || bad "esetlog config-export does not name the agent 4.9.2"
+  r=$(g a 'systemctl --failed --no-legend --plain | cut -d" " -f1 | tr "\n" " "' 2>/dev/null)
+  [ -z "${r// /}" ] && ok "no failed unit at the end" || bad "failed units at the end: $r"
+}
+
 NODES=a
 echo
 case "$SCEN" in
   single) single ;;
   restore) restore ;;
   firstboot) firstboot ;;
+  agent-choice) agent_choice ;;
   pair) pair ;;
   store) store ;;
   from-release) from_release ;;

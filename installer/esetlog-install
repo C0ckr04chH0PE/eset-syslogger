@@ -87,8 +87,8 @@ menu(){ # menu VAR "prompt" tag1 desc1 tag2 desc2 ... (the current value of VAR 
   val=$(wt --title "$TITLE" --cancel-button "$CANCEL" "${defitem[@]}" --menu "$prompt" 20 "$width" 10 "${items[@]}" 3>&1 1>&2 2>&3) || return 1
   printf -v "$var" '%s' "$val"
 }
-valid_ip(){ [[ "$1" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$ ]]; }   # no leading zeros, octets 0-255
-valid_cidr(){ [[ "$1" =~ ^([0-9.]+)/([0-9]{1,2})$ ]] || return 1; local a="${BASH_REMATCH[1]}" p="${BASH_REMATCH[2]}"; valid_ip "$a" && (( p >= 8 && p <= 30 )); }
+valid_ip(){ [[ "$1" =~ ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$ && "$1" != 0.0.0.0 ]]; }   # no leading zeros, octets 0-255, not 0.0.0.0 (esetlog's valid_ip)
+valid_cidr(){ [[ "$1" =~ ^([0-9.]+)/([89]|[12][0-9]|30)$ ]] && valid_ip "${BASH_REMATCH[1]}"; }   # an interface address, prefix 8 to 30
 # host names: lower-case labels, at most 253 characters, the last label not all digits (a mistyped IPv4)
 valid_name(){ [[ ${#1} -le 253 && "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$ && ! "${1##*.}" =~ ^[0-9]+$ ]]; }
 valid_years_ca(){ [[ "$1" =~ ^(5|10|15)$ ]]; }
@@ -110,10 +110,11 @@ off_lan(){ # off_lan "<addresses or networks>": those outside the LAN prefix (th
   local x out=""; for x in $1; do
     if in_prefix "${x%/*}" "$LAN_ADDR" && { [[ "$x" != */* ]] || (( ${x#*/} >= ${LAN_ADDR#*/} )); }; then continue; fi; out+="$x "
   done; echo "${out% }"; }
-valid_cidr_any(){ [[ "$1" =~ ^([0-9.]+)/([0-9]{1,2})$ ]] || return 1; local a="${BASH_REMATCH[1]}" p="${BASH_REMATCH[2]}"; valid_ip "$a" && (( p <= 32 )); }
-valid_ip_list(){ local d; for d in $1; do valid_ip "$d" || return 1; done; }                      # empty list is valid
+valid_cidr_any(){ [[ "$1" =~ ^([0-9.]+)/([89]|[12][0-9]|3[0-2])$ ]] && valid_ip "${BASH_REMATCH[1]}"; }   # a network, prefix 8 to 32 (esetlog's valid_net)
+# lists: entries separated by spaces only, as esetlog's valid_list (the firewall gets them as they are)
+valid_ip_list(){ [[ -z "${1// /}" ]] && return 0; [[ "$1" =~ ^\ *[0-9.]+(\ +[0-9.]+)*\ *$ ]] || return 1; local d; for d in $1; do valid_ip "$d" || return 1; done; }   # empty list is valid
 valid_ip_list_nonempty(){ [[ -n "${1// /}" ]] && valid_ip_list "$1"; }
-valid_net_list(){ [[ -n "${1// /}" ]] || return 1; local d; for d in $1; do valid_ip "$d" || valid_cidr_any "$d" || return 1; done; }
+valid_net_list(){ [[ "$1" =~ ^\ *[0-9./]+(\ +[0-9./]+)*\ *$ ]] || return 1; local d; for d in $1; do valid_ip "$d" || valid_cidr_any "$d" || return 1; done; }
 valid_identity(){ valid_ip "$1" || valid_name "$1"; }
 valid_tz(){ [[ "$1" =~ ^[A-Za-z0-9_+/-]+$ ]] || return 1; [[ ! -d /usr/share/zoneinfo ]] || [[ -f "/usr/share/zoneinfo/$1" ]]; }
 valid_hour(){ [[ "$1" =~ ^([0-9]|1[0-9]|2[0-3])$ ]]; }
@@ -124,6 +125,19 @@ valid_user(){ [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
   case "$1" in adm|tty|disk|kmem|dialout|fax|voice|cdrom|floppy|tape|sudo|audio|dip|operator|src|shadow|utmp|video|sasl|plugdev|staff|users|nogroup|systemd-journal|crontab|input|sgx|kvm|render|netdev|_ssh|sugroup) return 1 ;; esac
   ! getent group "$1" >/dev/null 2>&1; }
 valid_agent_name(){ [[ "$1" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; }
+# a Wazuh 4 agent version (4.x.y or 4.x.y-n) not older than AGENT_MIN, the oldest agent this release was tested with
+# (the first of ESETLOG_AGENT_TESTED in guard.sh; scripts/validate.sh compares the two)
+AGENT_MIN=4.0.4
+valid_agent_version(){ [[ "$1" =~ ^4\.([0-9]+)\.([0-9]+)(-[0-9]+)?$ ]] || return 1
+  local a=$(( 10#${BASH_REMATCH[1]} )) b=$(( 10#${BASH_REMATCH[2]} )) m=${AGENT_MIN#4.}
+  (( a > 10#${m%.*} || ( a == 10#${m%.*} && b >= 10#${m#*.} ) )); }
+agent_version_norm(){ # WAZUH_AGENT_VERSION as the appliance keeps it: empty (the agent on this medium) or a valid
+  # version with its package revision (-1 when none is given); the version on this medium itself becomes empty
+  [[ -z "$WAZUH_AGENT_VERSION" ]] && return 0
+  valid_agent_version "$WAZUH_AGENT_VERSION" || return 1
+  [[ "$WAZUH_AGENT_VERSION" == *-* ]] || WAZUH_AGENT_VERSION="$WAZUH_AGENT_VERSION-1"
+  [[ "$WAZUH_AGENT_VERSION" != "$MEDIUM_AGENT" ]] || WAZUH_AGENT_VERSION=""
+  return 0; }
 valid_pubkey(){ [[ "$1" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh.com)\ [A-Za-z0-9+/=]+ ]]; }
 valid_pubkey_or_empty(){ [[ -z "$1" ]] || valid_pubkey "$1"; }
 invalid(){ [[ -n "$ANSWERS" ]] && die "$1"; msg "$1"; return 0; }                                # unattended: fatal; interactive: message, the step repeats
@@ -185,6 +199,8 @@ FQDN="${FQDN:-}"; CERT_IP_SAN="${CERT_IP_SAN:-}"; TIMEZONE="${TIMEZONE:-UTC}"; I
 ESET_REGION="${ESET_REGION:-}"; ESET_SYSLOG_SOURCES="${ESET_SYSLOG_SOURCES:-}"; TEST_SOURCES="${TEST_SOURCES:-}"; DEBIAN_MIRROR="${DEBIAN_MIRROR:-}"; APT_MIRRORS=""
 ECOS_REGION="${ECOS_REGION:-}"; ECOS_SOURCES=""   # ESET Cloud Office Security: chosen by data center only
 UPDATE_HOUR="${UPDATE_HOUR:-4}"; RETENTION_DAYS="${RETENTION_DAYS:-7}"; WAZUH_AGENT_NAME="${WAZUH_AGENT_NAME:-}"; WAZUH_AGENT_GROUP="${WAZUH_AGENT_GROUP:-eset-syslogger}"
+# the Wazuh agent: empty for the one on this medium (MEDIUM_AGENT), else another Wazuh 4 version (s_agent_version)
+WAZUH_AGENT_VERSION="${WAZUH_AGENT_VERSION:-}"; MEDIUM_AGENT=$(cat "$APPLIANCE_DIR/WAZUH_VERSION" 2>/dev/null || true)
 WAZUH_ENROLL_PASSWORD="${WAZUH_ENROLL_PASSWORD:-}"; SSH_ALLOWED_FROM="${SSH_ALLOWED_FROM:-}"; SSH_ADMIN_PUBKEY="${SSH_ADMIN_PUBKEY:-}"; SSH_PASSWORD_LOGIN=no   # the SSH key belongs to the administrator account
 CA_YEARS="${CA_YEARS:-10}"; CERT_YEARS="${CERT_YEARS:-2}"; CA_PASSPHRASE="${CA_PASSPHRASE:-}"   # the recommended validities are preselected
 ADMIN_USER="${ADMIN_USER:-admin}"; ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
@@ -535,6 +551,23 @@ s_agent_group(){
   esac
   return 0
 }
+s_agent_version(){
+  # the agent on this medium, or another Wazuh 4 version for an older manager (a manager refuses an agent of a newer
+  # Wazuh version): the first start downloads it from packages.wazuh.com and apt verifies it with Wazuh's signing key,
+  # which ships with the appliance. Each node of a pair has its own agent
+  if [[ -n "$ANSWERS" ]]; then agent_version_norm || die "WAZUH_AGENT_VERSION: a Wazuh 4 agent version from $AGENT_MIN on (such as 4.9.2 or 4.9.2-1), or empty for the agent on this medium"; return 0; fi
+  local AGENT_CHOICE rc
+  if [[ -n "$WAZUH_AGENT_VERSION" ]]; then AGENT_CHOICE=other; else AGENT_CHOICE=medium; fi
+  menu AGENT_CHOICE "Wazuh agent version (the manager must run the same Wazuh version or a newer one: a 4.14 manager takes any 4.14 agent, a 4.13 manager refuses one):" \
+    medium "$MEDIUM_AGENT, on this medium (no download)" \
+    other "another Wazuh 4 version, downloaded at the first start" || return 1
+  case "$AGENT_CHOICE" in
+    medium) WAZUH_AGENT_VERSION="" ;;
+    other)
+      step_ask WAZUH_AGENT_VERSION "Wazuh agent version, $AGENT_MIN or newer (for example 4.9.2). The first start downloads it from packages.wazuh.com: HTTPS from the WAN side, opened in the firewall for that run only." "$WAZUH_AGENT_VERSION" agent_version_norm "A Wazuh 4 agent version from $AGENT_MIN on, such as 4.9.2 or 4.9.2-1."; rc=$?; (( rc == 0 )) || return 2 ;;
+  esac
+  return 0
+}
 s_enroll(){
   is_b && return 3                                                 # node B: the enrollment password comes from node A
   # mandatory: the appliance only enrolls into a manager whose authd requires a password
@@ -631,6 +664,7 @@ $(two "Retention:     $RETENTION_DAYS days" "(earlier above $EVENTS_MAX_MB MB of
 ESET products: $edr_txt
 $nodes_txt
 $(two "Wazuh agent:   $WAZUH_AGENT_NAME," "group $WAZUH_AGENT_GROUP")
+Agent version: $( [[ -n "$WAZUH_AGENT_VERSION" ]] && echo "$WAZUH_AGENT_VERSION, downloaded at the first start (packages.wazuh.com)" || echo "$MEDIUM_AGENT, on this medium" )
 $group_txt
 $(two "Administrator: $ADMIN_USER" "(console; sudo with password; root locked)")
 SSH:           $( [[ -n "$SSH_ALLOWED_FROM" ]] && printf '%s from %s\n               %s' "$ADMIN_USER" "$SSH_ALLOWED_FROM" "$( [[ -n "$SSH_ADMIN_PUBKEY" ]] && echo "login by key" || echo "login by password until a key is added" )" || echo disabled )
@@ -666,7 +700,7 @@ for v in WAN_IF LAN_IF; do
   log "$v: ${!v} is $found"
   printf -v "$v" '%s' "$found"
 done
-STEPS=(s_disk s_nics s_wan_addr s_wan_gw s_lan_addr s_node1 s_node2 s_node3 s_node4 s_node5 s_lan_gw s_dns1 s_dns2 s_ntp1 s_ntp2 s_ha_mode s_ha_peer s_ha_vip s_ha_pass s_identity s_cert_ip s_timezone s_region s_sources_custom s_ecos_region s_test_sources s_mirror s_update_hour s_retention s_edr s_edr_link s_edr_mok s_agent_name s_agent_group s_enroll s_admin_user s_admin_pass s_ssh s_ca_years s_cert_years s_pki_notice s_ca_pass s_summary)
+STEPS=(s_disk s_nics s_wan_addr s_wan_gw s_lan_addr s_node1 s_node2 s_node3 s_node4 s_node5 s_lan_gw s_dns1 s_dns2 s_ntp1 s_ntp2 s_ha_mode s_ha_peer s_ha_vip s_ha_pass s_identity s_cert_ip s_timezone s_region s_sources_custom s_ecos_region s_test_sources s_mirror s_update_hour s_retention s_edr s_edr_link s_edr_mok s_agent_name s_agent_group s_agent_version s_enroll s_admin_user s_admin_pass s_ssh s_ca_years s_cert_years s_pki_notice s_ca_pass s_summary)
 step_index(){ local k; for k in "${!STEPS[@]}"; do [[ "${STEPS[$k]}" == "$1" ]] && { echo "$k"; return; }; done; echo 0; }
 # the part of the wizard a question belongs to, numbered as on the welcome screen
 part_of(){ case "$1" in
@@ -740,6 +774,7 @@ valid_hour "$UPDATE_HOUR" || die "UPDATE_HOUR must be 0-23"; valid_days "$RETENT
 valid_agent_name "$WAZUH_AGENT_NAME" || die "WAZUH_AGENT_NAME: letters, digits, dots, hyphens and underscores only"
 valid_agent_name "$WAZUH_AGENT_GROUP" || die "WAZUH_AGENT_GROUP: letters, digits, dots, hyphens and underscores only"
 is_b || [[ ${#WAZUH_ENROLL_PASSWORD} -ge 8 ]] || die "WAZUH_ENROLL_PASSWORD is shorter than 8 characters"
+[[ -z "$WAZUH_AGENT_VERSION" ]] || valid_agent_version "$WAZUH_AGENT_VERSION" || die "WAZUH_AGENT_VERSION: a Wazuh 4 agent version from $AGENT_MIN on"
 valid_user "$ADMIN_USER" || die "ADMIN_USER is not an acceptable account name (lower-case, not a system account)"
 [[ ${#ADMIN_PASSWORD} -ge 14 ]] || die "ADMIN_PASSWORD is shorter than 14 characters"
 pw_classes "$ADMIN_PASSWORD" || die "ADMIN_PASSWORD needs a lower-case and an upper-case letter, a digit and another character"
@@ -778,7 +813,8 @@ install_steps() {
   [[ -n "$ROOTP" ]] || { log "root partition not found on /dev/$TARGET_DISK"; return 1; }
   mkdir -p /mnt/target; mount "/dev/$ROOTP" /mnt/target || { log "mount failed"; return 1; }
   tar -C /mnt/target -xpf "$PAYLOAD" || { log "payload extraction failed"; return 1; }
-  if [[ -f "$APPLIANCE_DIR/wazuh-agent.deb" ]]; then   # pinned agent package: the first boot needs no download
+  # the agent package of this medium: the first boot needs no download (another version chosen: downloaded then)
+  if [[ -z "$WAZUH_AGENT_VERSION" && -f "$APPLIANCE_DIR/wazuh-agent.deb" ]]; then
     mkdir -p /mnt/target/var/cache/esetlog; cp "$APPLIANCE_DIR/wazuh-agent.deb" /mnt/target/var/cache/esetlog/wazuh-agent.deb; chmod 0644 /mnt/target/var/cache/esetlog/wazuh-agent.deb
   fi
   T=/mnt/target/etc/esetlog; mkdir -p "$T/tls" "$T/pki" "$T/state"
@@ -787,7 +823,7 @@ install_steps() {
   { cfg FQDN "$FQDN"; cfg TIMEZONE "$TIMEZONE"; cfg WAN_MAC "$WAN_MAC"; cfg LAN_MAC "$LAN_MAC"; cfg WAN_MODE "$WAN_MODE"
     cfg WAN_ADDR "$WAN_ADDR"; cfg WAN_GW "$WAN_GW"; cfg LAN_ADDR "$LAN_ADDR"; cfg LAN_GW "$LAN_GW"
     cfg WAZUH_MANAGER "$WAZUH_MANAGER"; cfg WAZUH_AGENT_NAME "$WAZUH_AGENT_NAME"; cfg WAZUH_AGENT_GROUP "$WAZUH_AGENT_GROUP"
-    cfg WAZUH_ENROLL_PASSWORD "$WAZUH_ENROLL_PASSWORD"; cfg WAZUH_VERSION "$(cat "$APPLIANCE_DIR/WAZUH_VERSION" 2>/dev/null)"
+    cfg WAZUH_ENROLL_PASSWORD "$WAZUH_ENROLL_PASSWORD"; cfg WAZUH_VERSION "$(cat "$APPLIANCE_DIR/WAZUH_VERSION" 2>/dev/null)"; cfg WAZUH_AGENT_VERSION "$WAZUH_AGENT_VERSION"
     cfg ESET_REGION "$ESET_REGION"; cfg ESET_SYSLOG_SOURCES "$ESET_SYSLOG_SOURCES"; cfg ECOS_REGION "$ECOS_REGION"; cfg ECOS_SOURCES "$ECOS_SOURCES"
     cfg TEST_SOURCES "$TEST_SOURCES"; cfg ESET_TENANT_ID "$ESET_TENANT_ID"
     cfg DNS_SERVERS "$DNS_SERVERS"; cfg NTP_SERVERS "$NTP_SERVERS"; cfg APT_MIRRORS "$APT_MIRRORS"; cfg UPDATE_HOUR "$UPDATE_HOUR"; cfg AUTO_REBOOT "$AUTO_REBOOT"

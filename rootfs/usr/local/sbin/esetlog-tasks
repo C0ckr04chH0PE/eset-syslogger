@@ -15,6 +15,7 @@
 # names of its list the same way:
 #   create"<name>"<type>"<ignored>            assign"<name>""<the task_run object without its closing brace>
 set -u
+export LC_ALL=C                 # bytes: bash's read in a UTF-8 locale joins a line cut inside a character to the next
 STATE=${ESETLOG_TASKS_STATE:-/var/lib/esetlog-tasks}
 SOCK=${ESETLOG_INJECT_SOCKET:-/run/esetlog-inject/inject.sock}
 HOLD=${ESETLOG_TASK_HOLD:-300}
@@ -119,7 +120,15 @@ if [ -s "$LEARNED" ] && [ "$(wc -l < "$LEARNED")" -gt $(( ${#L[@]} * 2 + 100 )) 
   for n in "${!L[@]}"; do printf '%s"%s"%s\n' "$n" "${L[$n]}" "$(date -u +%F)"; done > "$LEARNED.new" && mv -f "$LEARNED.new" "$LEARNED"
 fi
 if [ -s "$PENDING" ]; then
-  while IFS='"' read -r n d o; do [ -n "$n" ] && { PN+=("$n"); PD+=("$d"); PO+=("$o"); }; done < "$PENDING"
+  # a damaged file: a deadline that is not a number of seconds is due now, one further away than the hold is cut to
+  # it (the helper never writes a later one), a line without an object is no run
+  printf -v now '%(%s)T' -1
+  while IFS='"' read -r n d o; do
+    [ -n "$n" ] && [ -n "$o" ] || continue
+    case "$d" in ''|*[!0-9]*|????????????*) d=0 ;; esac
+    [ "$d" -le $(( now + HOLD )) ] || d=$(( now + HOLD ))
+    PN+=("$n"); PD+=("$d"); PO+=("$o")
+  done < "$PENDING"
 fi
 rm -f "$PENDING"
 learned_stamp=$(stat -c '%Y %s' "$LEARNED" 2>/dev/null || echo none)

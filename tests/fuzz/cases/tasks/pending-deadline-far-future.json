@@ -1,0 +1,15 @@
+{
+ "target": "tasks",
+ "note": "1.5.1: a run in a damaged pending file whose deadline lay years ahead (9797975000, the year 2280) waited until then and was kept again at every stop; a deadline further away than the hold is cut to it now",
+ "case": {
+  "lines": [
+   "create\"Isolate PC-1\"Isolate from network\""
+  ],
+  "lines_ok": true,
+  "files_ok": false,
+  "taught": "",
+  "learned": "",
+  "unsent": "",
+  "pending": "Weekly scan\"9797975000\"{\"collector_event\":\"task_run\",\"task_name\":\"Weekly scan\",\"target\":\"PC-1\"\n"
+ }
+}

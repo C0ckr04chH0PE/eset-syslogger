@@ -101,7 +101,7 @@ the same inputs and an input that changed stops the build instead of slipping in
 | `DEBIAN_IMAGE_URL`, `DEBIAN_IMAGE_SHA512` | the Debian cloud image that becomes the appliance disk: a dated build and its checksum |
 | `DEBIAN_SNAPSHOT` | the time on snapshot.debian.org whose packages the build tools and the live system come from |
 | `BUILD_IMAGE` | the container the build runs in, by digest |
-| `WAZUH_AGENT_VERSION` | the Wazuh agent on the medium: `latest` (the published ISOs: the newest Wazuh 4 agent of the repository when the build runs) or a version; the build names the version it took in `BUILD-INFO` and its last line, and the release notes name it |
+| `WAZUH_AGENT_VERSION` | the Wazuh agent on the medium: the newest version this release was tested with (the published ISOs; `scripts/validate.sh` checks that it is the last of `ESETLOG_AGENT_TESTED`), another version, or `latest` (the newest Wazuh 4 agent of the repository when the build runs); the build names the version it took in `BUILD-INFO` and its last line, and the release notes name it |
 
 `SOURCE_DATE_EPOCH` (default: the snapshot time) dates every file the build writes into its archives and onto the
 medium. With these pins, two builds of the same tree give the same ISO, package list and upgrade package, bit for

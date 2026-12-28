@@ -176,12 +176,15 @@ cmd_config_export(){ # esetlog config-export
     echo "#   fill in the passwords left empty below (the appliance keeps none of them);"
     echo "#   check TARGET_DISK, WAN_IF and LAN_IF: the disk and the MAC addresses of the machine this file comes from;"
     echo "#   the Wazuh manager still knows the agent $WAZUH_AGENT_NAME: remove it there first, or change WAZUH_AGENT_NAME;"
+    echo "#   WAZUH_AGENT_VERSION is the agent this appliance runs: empty takes the agent of the installer medium;"
     echo "#   the new appliance has a new certificate: paste it into ESET PROTECT (esetlog show-ca) and ESET Cloud Office"
     echo "#   Security (esetlog show-chain); node B of an HA pair takes the certificate of the pair from node A instead."
     echo "# It holds addresses and tenant identifiers but no secret: keep it like an inventory record."
     xq TARGET_DISK "${xdisk:-sda}"; xq WAN_IF "${WAN_MAC:-}"; xq LAN_IF "${LAN_MAC:-}"
     xq WAN_ADDR "${WAN_ADDR:-}"; xq WAN_GW "${WAN_GW:-}"; xq LAN_ADDR "${LAN_ADDR:-}"; [ -z "${LAN_GW:-}" ] || xq LAN_GW "$LAN_GW"
     xq WAZUH_MANAGER "${WAZUH_MANAGER:-}"; xq WAZUH_AGENT_NAME "${WAZUH_AGENT_NAME:-}"; xq WAZUH_AGENT_GROUP "${WAZUH_AGENT_GROUP:-}"
+    # the agent this appliance runs (agent-upgrade included): a medium with another agent downloads this version
+    xav=$(agent_version); [ -z "$xav" ] || xq WAZUH_AGENT_VERSION "$xav"
     xq DNS_SERVERS "${DNS_SERVERS:-}"; [ -z "${NTP_SERVERS:-}" ] || xq NTP_SERVERS "$NTP_SERVERS"
     xq FQDN "${FQDN:-}"; [ -z "${CERT_IP_SAN:-}" ] || xq CERT_IP_SAN "$CERT_IP_SAN"; xq TIMEZONE "${TIMEZONE:-UTC}"
     # ESET PROTECT by region, or the list of sources itself when it was set by hand
@@ -220,7 +223,6 @@ cmd_config_export(){ # esetlog config-export
     fi
     if [ -s /var/ossec/etc/manager-ca.pem ]; then
       echo "#   esetlog set-manager-ca   (paste this certificate of the manager's CA)"; sed 's/^/#   /' /var/ossec/etc/manager-ca.pem; xn=1; fi
-    [ -z "${WAZUH_VERSION:-}" ] || { echo "#   esetlog agent-upgrade ${WAZUH_VERSION}   (the Wazuh agent of this appliance, when the medium carries another)"; xn=1; }
     if [ "$(edr_agent_state)" != none ] || [ "$(edr_protect_state)" != none ]; then
       echo "#   esetlog edr-install <download link of a Linux installer from ESET PROTECT>   (ESET's products run on this appliance)"; xn=1; fi
     [ "$xn" = 1 ] || echo "#   nothing"

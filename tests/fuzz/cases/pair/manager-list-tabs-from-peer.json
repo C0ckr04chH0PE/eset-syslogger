@@ -1,0 +1,8 @@
+{
+ "target": "pair",
+ "note": "1.5.1: a node list of the other node separated by tabs (each address valid) was taken in that form; esetlog set-wazuh writes addresses separated by single spaces, which is the form taken now",
+ "case": {
+  "kind": "settings",
+  "text": "WAZUH_MANAGER\tMTkyLjAuMi4yMAkxOTIuMC4yLjIx\n__VERSION\t5\n__FROM\tb\n"
+ }
+}

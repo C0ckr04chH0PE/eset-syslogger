@@ -2,9 +2,10 @@
 # and thrown away with it (tests/vm/build.sh), is installed from its ISO in QEMU with KVM and put through streams of
 # counted events, a restart, a power cut, port scans, an upgrade and a rollback; as a single appliance on UEFI with
 # Secure Boot and on BIOS, as an HA pair, with a full event store, installed while its way out to the Debian
-# mirrors is refused (the first start stops, is run again and finishes), and restored from its exported settings. A
+# mirrors is refused (the first start stops, is run again and finishes), with another Wazuh agent version (downloaded
+# at its first start), and restored from its exported settings. A
 # single appliance and a pair installed from the ISO of the latest release are upgraded to this tree. Started by
-# hand and once a week, not on every push: a run takes about an hour on nine runners. On a runner without KVM a job fails: it tested nothing. No secrets; the
+# hand and once a week, not on every push: a run takes about an hour on ten runners. On a runner without KVM a job fails: it tested nothing. No secrets; the
 # token can only read.
 name: vm
 
@@ -57,6 +58,8 @@ jobs:
             variant: pve-bios
           - scenario: firstboot
             variant: pve-bios
+          - scenario: agent-choice
+            variant: pve-uefi-sb
           - scenario: restore
             variant: pve-uefi-sb
           - scenario: from-release

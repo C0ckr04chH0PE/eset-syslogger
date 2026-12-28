@@ -1,0 +1,15 @@
+{
+ "target": "tasks",
+ "note": "1.5.1: a line that ended inside a character (the first byte of a euro sign) was read together with the next one, because bash's read in a UTF-8 locale took the line end into the cut character; as the last line, its run was handled only at the end of the input and kept waiting; esetlog-tasks reads bytes now",
+ "case": {
+  "lines": [
+   "assign\"Weekly scan\"\"{\"collector_event\":\"task_run\",\"task_name\":\"Weekly scan\",\"target\":\"PC-1\",\"detail\":\"\u20ac\udce2"
+  ],
+  "lines_ok": false,
+  "files_ok": true,
+  "taught": "",
+  "learned": "",
+  "pending": "",
+  "unsent": ""
+ }
+}

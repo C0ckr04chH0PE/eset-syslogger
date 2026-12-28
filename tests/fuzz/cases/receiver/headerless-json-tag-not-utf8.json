@@ -1,0 +1,13 @@
+{
+ "target": "receiver",
+ "note": "1.5.1: JSON without a header and a byte that is not UTF-8 before its first colon: the BSD parser took that text as the tag, which mmutf8fix does not fix, and the line held the byte; now other text, its message part wrapped",
+ "case": {
+  "frames": [
+   {
+    "f": "oc",
+    "d": "77u/eyJldmVudF90eXDlIjoiVGVzdCIsInNldmVyaXR5IjoiSW5mb3JtYXRpb24ifQ=="
+   }
+  ],
+  "conserve": true
+ }
+}

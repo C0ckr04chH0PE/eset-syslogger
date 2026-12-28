@@ -133,7 +133,8 @@ mkdir -p "$STAGE/etc/systemd/system-generators"; ln -sfn /dev/null "$STAGE/etc/s
 # "esetlog cert-renew" uses them)
 grep -E '^[A-Z_]+=' config.env | grep -vE '^(ADMIN_PASSWORD|CA_DAYS|DISK_SIZE|DEBIAN_IMAGE_URL|DEBIAN_IMAGE_SHA512|OUTPUT_FORMATS|WAZUH_MANAGER_CA|WAZUH_VERSION|WAZUH_AGENT_VERSION|SSH_ADMIN_USER)=' > "$STAGE/etc/esetlog/config"
 # the agent the first boot installs from Wazuh's repository: the version chosen, or (empty) the newest Wazuh 4 agent
-case "$WAZUH_AGENT_VERSION" in latest) echo 'WAZUH_VERSION=""' ;; *-*) echo "WAZUH_VERSION=\"$WAZUH_AGENT_VERSION\"" ;; *) echo "WAZUH_VERSION=\"$WAZUH_AGENT_VERSION-1\"" ;; esac >> "$STAGE/etc/esetlog/config"
+# the first boot reads the chosen version as WAZUH_AGENT_VERSION (WAZUH_VERSION names the package of a medium)
+case "$WAZUH_AGENT_VERSION" in latest) ;; *-*) echo "WAZUH_AGENT_VERSION=\"$WAZUH_AGENT_VERSION\"" ;; *) echo "WAZUH_AGENT_VERSION=\"$WAZUH_AGENT_VERSION-1\"" ;; esac >> "$STAGE/etc/esetlog/config"
 grep -q '^ADMIN_USER=' "$STAGE/etc/esetlog/config" || echo "ADMIN_USER=\"$ADMIN_USER\"" >> "$STAGE/etc/esetlog/config"
 if [[ -n "${SSH_ALLOWED_FROM:-}" && -z "${SSH_ADMIN_PUBKEY:-}" ]]; then echo "SSH_PASSWORD_LOGIN='yes'" >> "$STAGE/etc/esetlog/config"; else echo "SSH_PASSWORD_LOGIN='no'" >> "$STAGE/etc/esetlog/config"; fi
 grep -q '^EVENTS_MAX_MB=' "$STAGE/etc/esetlog/config" || echo 'EVENTS_MAX_MB="4096"' >> "$STAGE/etc/esetlog/config"

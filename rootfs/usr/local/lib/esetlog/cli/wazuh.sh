@@ -81,7 +81,7 @@ cmd_set_delivery_guard(){ # esetlog set-delivery-guard
 }
 
 cmd_agent_upgrade(){ # esetlog agent-upgrade
-    v="${2:-}"; re "$v" '^4\.[0-9]+\.[0-9]+(-[0-9]+)?$' || { echo "usage: esetlog agent-upgrade <version>   (any Wazuh 4 agent, e.g. 4.14.11 or 4.14.11-1; never newer than the manager, an older one for an older manager)"; exit 1; }
+    v="${2:-}"; agent_version_ok "$v" || { echo "usage: esetlog agent-upgrade <version>   (a Wazuh 4 agent from ${ESETLOG_AGENT_TESTED%% *} on, e.g. 4.14.12 or 4.14.12-1; never newer than the manager, an older one for an older manager)"; exit 1; }
     case "$v" in *-*) ;; *) v="$v-1" ;; esac
     export DEBIAN_FRONTEND=noninteractive
     # like the update window: the repositories are opened in the firewall for this run only and closed again on exit;

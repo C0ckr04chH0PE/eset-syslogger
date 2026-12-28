@@ -1,0 +1,7 @@
+{
+ "target": "addr",
+ "note": "1.5.1: the installer split lists at any white space, a line end included; esetlog takes spaces only, and the firewall got such an entry as one element",
+ "case": {
+  "value": "192.0.2.1\n198.51.100.2"
+ }
+}

@@ -1,0 +1,8 @@
+{
+ "target": "pair",
+ "note": "1.5.1: task types of the other node were installed without a check of their format (update-apply.sh had one); now a list with a line out of format is refused, nothing applied",
+ "case": {
+  "kind": "settings",
+  "text": "__TAUGHT\tTmlnaHRseSBzY2FuIlJ1biBjb21tYW5kIjIwMjYtMTItMDEKbm90IGEgdGFzayB0eXBlCg==\n__VERSION\t5\n__FROM\tb\n"
+ }
+}

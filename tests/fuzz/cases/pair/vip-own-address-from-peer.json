@@ -1,0 +1,8 @@
+{
+ "target": "pair",
+ "note": "1.5.1: a shared address of the other node equal to this node's own WAN address was taken (esetlog ha enable refuses it); now refused",
+ "case": {
+  "kind": "settings",
+  "text": "HA_VIP\tMTk4LjUxLjEwMC4xMC8yNA==\n__VERSION\t5\n__FROM\tb\n"
+ }
+}

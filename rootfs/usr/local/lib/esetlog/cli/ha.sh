@@ -44,7 +44,10 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
       __FROM) _from=$_sv; continue ;;
       __FRESH) _sfr=$_sv; continue ;;
       __AUTHD) _authd=$(printf '%s' "$_sv" | base64 -d 2>/dev/null); continue ;;
-      __TAUGHT) printf '%s' "$_sv" | base64 -d > "$_taught" 2>/dev/null; _have_taught=yes; continue ;;
+      __TAUGHT) printf '%s' "$_sv" | base64 -d > "$_taught" 2>/dev/null; _have_taught=yes
+        # lines as esetlog set-task-type writes them, the format esetlog-tasks reads (update-apply.sh keeps the same)
+        ! grep -vqE '^[^"]+"[^"]+"[0-9-]*$' "$_taught" || { echo "ERROR __TAUGHT: not a list of task types: nothing applied"; exit 1; }
+        continue ;;
       __SSHKEYS) printf '%s' "$_sv" | base64 -d > "$_skeys" 2>/dev/null; _have_keys=yes
         # public key lines only
         ! grep -vqE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/=]+( [^ ]*)*$' "$_skeys" ||
@@ -61,14 +64,19 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
       ESET_REGION|ECOS_REGION) [ -z "$_sx" ] || re "$_sx" '^[a-z0-9_]{1,16}$' || _sok=no ;;
       ESET_SYSLOG_SOURCES|ECOS_SOURCES|TEST_SOURCES) [ -z "$_sx" ] || valid_list "$_sx" || _sok=no ;;
       ESET_TENANT_ID) re "$_sx" '^([A-Za-z0-9._:-]{1,64}( [A-Za-z0-9._:-]{1,64}){0,7})?$' || _sok=no ;;
-      WAZUH_MANAGER) nodes_check "$_sx" "$LAN_ADDR" "${WAN_ADDR:-}" >/dev/null || _sok=no ;;
+      # each node an IPv4 address (esetlog set-wazuh), then the rules of the list (nodes_check counts with them)
+      # in the form esetlog set-wazuh writes it: addresses separated by single spaces
+      WAZUH_MANAGER) re "$_sx" '^[0-9.]+( [0-9.]+)*$' || _sok=no; for _sm in $_sx; do valid_ip "$_sm" || _sok=no; done
+        [ "$_sok" = no ] || nodes_check "$_sx" "$LAN_ADDR" "${WAN_ADDR:-}" >/dev/null || _sok=no ;;
       WAZUH_AGENT_GROUP) re "$_sx" '^[A-Za-z0-9._-]{1,64}$' || _sok=no ;;
       RETENTION_DAYS) re "$_sx" '^([7-9]|1[0-4])$' || _sok=no ;;
       DISK_HIGHWATER) re "$_sx" '^([5-8][0-9]|9[0-5])$' || _sok=no ;;
       APT_MIRRORS) case "$_sx" in *"$NL"*) _sok=no ;; esac; for _sm in $_sx; do valid_name "$_sm" || _sok=no; done ;;
       UPDATE_HOUR) re "$_sx" '^([0-9]|1[0-9]|2[0-3])$' || _sok=no ;;
       AUTO_REBOOT) re "$_sx" '^(yes|no)$' || _sok=no ;;
-      HA_VIP) re "$_sx" '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$' && node_on_lan "${_sx%/*}" "$WAN_ADDR" || _sok=no ;;
+      # as esetlog ha enable takes it: another free address of the WAN subnet, with its prefix
+      HA_VIP) re "$_sx" '^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|30)$' && valid_ip "${_sx%/*}" && [ "${_sx#*/}" = "${WAN_ADDR#*/}" ] &&
+        node_on_lan "${_sx%/*}" "$WAN_ADDR" && [ "${_sx%/*}" != "${WAN_ADDR%/*}" ] && [ "${_sx%/*}" != "${WAN_GW:-}" ] || _sok=no ;;
       HA_PREFER) re "$_sx" '^(a|b)?$' || _sok=no ;;
       EDR_RECOMMEND) re "$_sx" '^(yes|no)?$' || _sok=no ;;
       DELIVERY_GUARD) re "$_sx" '^(auto|off)?$' || _sok=no ;;
@@ -79,8 +87,11 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
       SSH_PASSWORD_LOGIN) re "$_sx" '^(yes|no)$' || _sok=no ;;
       SSH_ALLOWED_FROM)
         # a source outside the LAN subnet needs a router on the LAN side on this node too
-        if [ -n "$_sx" ]; then valid_list "$_sx" || _sok=no
-          for _sa in $_sx; do node_on_lan "${_sa%/*}" "$LAN_ADDR" || [ -n "${LAN_GW:-}" ] || _sok=no; done; fi ;;
+        # node_on_lan counts with each entry: only after the list passed
+        if [ -n "$_sx" ]; then
+          if valid_list "$_sx"; then for _sa in $_sx; do node_on_lan "${_sa%/*}" "$LAN_ADDR" || [ -n "${LAN_GW:-}" ] || _sok=no; done
+          else _sok=no; fi
+        fi ;;
     esac
     [ "$_sok" = yes ] || { echo "ERROR $_sk: the value from the other node is not valid here: nothing applied"; exit 1; }
     case "$_sk" in
