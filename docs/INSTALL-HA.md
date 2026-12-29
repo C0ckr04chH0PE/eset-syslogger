@@ -1,7 +1,8 @@
 # Installation with screenshots: a Wazuh cluster of two nodes, an HA pair of two appliances
 
-The pictures come from a test installation of version 1.0.0. The addresses and MAC addresses of the test
-network are blurred; the captions say what goes into each field. Every step opens with a click on its title.
+The pictures come from a test installation of version 1.0.0, the step with the Wazuh agent version from one of
+version 1.5.1, which added it. The addresses and MAC addresses of the test network are blurred; the captions say
+what goes into each field. Every step opens with a click on its title.
 
 What you need:
 
@@ -230,6 +231,8 @@ Wazuh agent group. Create it on the manager before the first start.
 
 The version of the Wazuh agent: the one on this medium (Enter), or another Wazuh 4 version for an older manager,
 downloaded at the first start from packages.wazuh.com.
+
+![agent version](img/install/ha-a/032b-agent-version.png)
 
 The enrollment password of the manager (`authd.pass`).
 
