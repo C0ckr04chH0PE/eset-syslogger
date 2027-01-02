@@ -40,7 +40,8 @@ jobs:
       - name: a test key behind the release keys is refused (scripts/validate.sh --release-key)
         run: |
           # a throw-away key with TEST in its user ID after the shipped keys, as an ISO of a fork could carry it: the
-          # check names it and fails, while it passes the shipped file alone
+          # check names it and fails, while it passes the shipped file alone (the steps of a job in a container run in
+          # sh, so nothing here is bash only)
           export GNUPGHOME="$(mktemp -d)"; k="$(mktemp)"
           gpg --batch --quiet --passphrase '' --quick-gen-key 'eset-syslogger TEST key' ed25519 sign never
           { cat rootfs/usr/local/lib/esetlog/release-key.pgp; gpg --armor --export; } > "$k"
@@ -48,7 +49,7 @@ jobs:
           if out=$(bash scripts/validate.sh --release-key "$k"); then
             echo "$out"; echo "the test key behind the release keys was not refused"; exit 1
           fi
-          echo "$out"; grep -q '^FAIL .* is a test key (.*TEST key' <<< "$out"
+          echo "$out"; echo "$out" | grep -q '^FAIL .* is a test key (.*TEST key'
       - name: tests/decide/run.sh
         run: dash tests/decide/run.sh
       - name: tests/rates/run.sh
