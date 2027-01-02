@@ -1,9 +1,10 @@
 # Checks of every push and pull request. In Debian 13 like the appliance: the offline validation (scripts/validate.sh,
 # with the Wazuh rules of scripts/check-rules.py, the state files of scripts/check-internals.py and the function
-# contracts of scripts/check-contracts.py), the guard's decisions (tests/decide/run.sh), the rates and what follows
-# from them (tests/rates/run.sh), what ESET sends by sender and event type (tests/seen/run.sh), the seals of the event
-# store (tests/seal/run.sh), the start hook and the feed of the delivery guard without an agent
-# (tests/agent-start/run.sh), and the receiver with real rsyslogd (tests/receiver/run.sh). The administration tools
+# contracts of scripts/check-contracts.py; its check of the release keys refuses a test key put behind them), the
+# guard's decisions (tests/decide/run.sh), the rates and what follows from them (tests/rates/run.sh), what ESET sends
+# by sender and event type (tests/seen/run.sh), the seals of the event store (tests/seal/run.sh), the start hook and
+# the feed of the delivery guard without an agent (tests/agent-start/run.sh), and the receiver with real rsyslogd
+# (tests/receiver/run.sh). The administration tools
 # against their golden transcripts, each in a throwaway container of its own (tests/cli/run.sh, tests/ha/run.sh); the
 # input handling against generated and damaged input, ten minutes drawn from the commit (tests/fuzz/run.sh). On
 # real Wazuh managers, the oldest and the newest the rules are tested with: which rule and level prepared events get
@@ -36,6 +37,18 @@ jobs:
           persist-credentials: false
       - name: scripts/validate.sh
         run: bash scripts/validate.sh
+      - name: a test key behind the release keys is refused (scripts/validate.sh --release-key)
+        run: |
+          # a throw-away key with TEST in its user ID after the shipped keys, as an ISO of a fork could carry it: the
+          # check names it and fails, while it passes the shipped file alone
+          export GNUPGHOME="$(mktemp -d)"; k="$(mktemp)"
+          gpg --batch --quiet --passphrase '' --quick-gen-key 'eset-syslogger TEST key' ed25519 sign never
+          { cat rootfs/usr/local/lib/esetlog/release-key.pgp; gpg --armor --export; } > "$k"
+          bash scripts/validate.sh --release-key rootfs/usr/local/lib/esetlog/release-key.pgp
+          if out=$(bash scripts/validate.sh --release-key "$k"); then
+            echo "$out"; echo "the test key behind the release keys was not refused"; exit 1
+          fi
+          echo "$out"; grep -q '^FAIL .* is a test key (.*TEST key' <<< "$out"
       - name: tests/decide/run.sh
         run: dash tests/decide/run.sh
       - name: tests/rates/run.sh

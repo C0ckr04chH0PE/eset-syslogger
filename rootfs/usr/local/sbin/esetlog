@@ -10,8 +10,12 @@ LIB=/usr/local/lib/esetlog
 # hand) is root's file, which the receiver's helper reads
 TASKD=/var/lib/esetlog-tasks; TAUGHT=/etc/esetlog/tasks-taught
 VERSION="$(cat /etc/esetlog/version 2>/dev/null || echo unknown)"
+# a configuration that does not parse (a quote left open by hand) would end this shell at once, without a word: it is
+# checked first, and only the commands that show what there is go on without it
 # shellcheck source=/dev/null
-. "$CFG" 2>/dev/null || true
+if sh -n "$CFG" 2>/dev/null; then . "$CFG" 2>/dev/null || true
+else echo "ERROR: $CFG does not parse (sh -n $CFG shows where): correct it with sudoedit $CFG"
+  case "${1:-help}" in show-config|support-bundle|help|version) ;; *) exit 1 ;; esac; fi
 # shellcheck source=/dev/null
 [ -f "$LIB/regions.env" ] && . "$LIB/regions.env"
 # shellcheck source=/dev/null

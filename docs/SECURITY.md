@@ -71,17 +71,30 @@ connections from the allowed addresses are accepted and logged with their real s
 * Debian 13 cloud image, unmodified; only the packages the role needs; after the first boot cloud-init, netplan,
   python, socat, tcpdump, polkit, unattended-upgrades, apt-listchanges, iptables, gnupg, curl and wget are removed
   (python and the tools only when no protected package depends on them).
-* Supply chain: the Wazuh agent package travels on the installer medium and is verified against the checksum
-  pinned in the source tree (taken from the signed repository index); the repository signing key ships with the
-  appliance (one key, its fingerprint pinned in the source tree and checked by `scripts/validate.sh` at build time),
-  so apt verifies packages.wazuh.com without downloading a key; the Debian image can be pinned by SHA-512
-  (`DEBIAN_IMAGE_SHA512`, recommended: Debian publishes no signature for the cloud image checksums). The Wazuh
-  repository is not enabled between upgrades.
-* First boot: cloud-init masks the image's SSH server first (`bootcmd`), so nothing listens while cloud-init
-  installs the base packages, which happens before the firewall is loaded; the first-boot script then loads the
-  firewall before it contacts the network. It fails closed: an error leaves a FAILED marker on the banner and no
-  reboot, and an error before the firewall was loaded loads a fallback ruleset (nothing inbound but loopback and
-  replies) when nftables is installed.
+* Supply chain: the Wazuh agent package travels on the installer medium and is verified against the checksum the build
+  takes from the signed repository index and writes into the payload (`wazuh.env`, empty in the source tree); the
+  repository signing key ships with the appliance (one key, its fingerprint pinned in the source tree and checked by
+  `scripts/validate.sh` at build time), so apt verifies packages.wazuh.com without downloading a key; the Debian image
+  can be pinned by SHA-512 (`DEBIAN_IMAGE_SHA512`, recommended: Debian publishes no signature for the cloud image
+  checksums). The Wazuh repository is not enabled between upgrades. The medium also carries nftables and the two
+  libraries it needs that the Debian image lacks, from the pinned package snapshot (apt verifies them with Debian's
+  archive key when the ISO is built; the installer and the first boot check them against the medium's checksums).
+* First boot: cloud-init masks the image's SSH server first (`bootcmd`), so nothing listens while cloud-init installs
+  the base packages and the Debian updates, which happens before the firewall is loaded; the first-boot script then
+  loads the firewall before it contacts the network. The one exception comes first, under the same conditions as that
+  stage (no inbound service listening yet): what the package stage could not install because no Debian mirror
+  answered (base packages, with the Debian updates of that stage) and packages whose unpacking a power cut or a
+  restart ended come from the Debian mirror, or through the firewall with the mirrors opened when an earlier run
+  loaded it. It fails closed: an error leaves a FAILED marker on the banner and no reboot, and an error before the
+  firewall was loaded loads a fallback ruleset (nothing inbound but loopback and replies), which a restart loads
+  again until `esetlog firstboot-retry` has loaded the firewall. A first start that a restart, a power cut or a
+  shutdown ended leaves no marker of its own: `bootcmd` marks it failed at the next start, with the same FAILED on
+  the banner and no reboot. The fallback needs nftables: when cloud-init's package stage could not install it (no
+  Debian mirror answered), the first-boot script installs it from the installer medium first, without a download.
+  While another package is half-installed because a cut in that stage ended its unpacking, apt refuses the medium's
+  files, and a start without a mirror then fails without the fallback ruleset, before any service listens (a removal
+  that a cut ended, as of systemd-timesyncd for chrony, does not stop it: apt finishes the removal). The build-host
+  workflow has no medium: there the fallback loads only when nftables is installed.
 * Updates: every apt warning counts as a failure (rule 100593), so a blocked or stale mirror never passes as
   "no new packages"; the configured mirror is written into apt's mirror lists.
 * Accounts: root is locked; one administrator account (name chosen at installation) logs in on the console and,
@@ -146,8 +159,8 @@ connections from the allowed addresses are accepted and logged with their real s
   crash or restart of the agent, a dropped message, a crash of the appliance); during a manager outage nothing is fed
   and the events wait on disk. It relies on nothing of a particular agent version (DESIGN.md, "Agent versions").
 * The appliance's own logs (system log, logins and sudo, kernel, firewall drops, package changes, updates, the
-  agent's own log, the delivery guard's decisions) are read by the agent itself, from their beginning, as on any
-  host with the agent.
+  agent's own log, the delivery guard's decisions) are read by the agent itself, from their beginning, as on any host
+  with the agent (an agent from Wazuh 4.2 on; an older one begins at their end at every start).
 * Kernel: `slab_nomerge init_on_alloc init_on_free page_alloc.shuffle randomize_kstack_offset vsyscall=none`,
   sysctl hardening (ptrace scope, kptr, bpf, redirects, source routing, protected links), AppArmor enabled by
   Debian, Secure Boot with the Microsoft UEFI CA template on Hyper-V / pre-enrolled keys on Proxmox.

@@ -91,10 +91,15 @@ _seal_run_locked(){ # _seal_run_locked [<now>]: seal_run while the lock is held
     printf '%s\n' "$_sz_c" > "$ESETLOG_SEAL_CHAIN" || return 1
   fi
   _sz_chain=$(cat "$ESETLOG_SEAL_CHAIN")
-  _seal_files | while read -r _sz_n _sz_p; do
+  # in this shell (not a pipeline's): a seal that could not be made is remembered for the exit status, after the
+  # seals made are sent. A file that cannot be read is left for the next run; a seal that cannot be written ends the
+  # sealing (the next would follow a seal that is not there)
+  _sz_fail=""; _sz_list=$(_seal_files)
+  while read -r _sz_n _sz_p; do
+    [ -n "$_sz_n" ] || continue
     grep -qF "\"file\":\"$_sz_n\"" "$ESETLOG_SEALS" 2>/dev/null && continue
     _seal_closed "$_sz_n" "$_sz_p" "$_sz_now" || continue
-    _sz_ct=$(seal_content "$_sz_p") || { echo "$_sz_n: could not be read, not sealed"; continue; }
+    _sz_ct=$(seal_content "$_sz_p") || { echo "$_sz_n: could not be read, not sealed"; _sz_fail=1; continue; }
     # shellcheck disable=SC2086  # the four fields of seal_content
     set -- $_sz_ct
     _sz_prev=$(_seal_last); _sz_seal=$(_seal_hash "$_sz_chain" "$_sz_n" "$1" "$2" "$3" "$4" "$_sz_prev")
@@ -103,25 +108,33 @@ _seal_run_locked(){ # _seal_run_locked [<now>]: seal_run while the lock is held
       --arg sha256 "$3" --arg samples "$4" --arg prev "$_sz_prev" --arg seal "$_sz_seal" \
       --arg sealed "$(date -u -d "@$_sz_now" +%FT%TZ)" \
       '{collector_event: "seal", seal_version: 1, chain: $chain, file: $file, hour: $hour, lines: $lines, bytes: $bytes,
-        sha256: $sha256, samples: $samples, prev: $prev, seal: $seal, sealed: $sealed}' >> "$ESETLOG_SEALS" || return 1
+        sha256: $sha256, samples: $samples, prev: $prev, seal: $seal, sealed: $sealed}' >> "$ESETLOG_SEALS" ||
+      { echo "$_sz_n: its seal could not be written to $ESETLOG_SEALS"; _sz_fail=1; break; }
+    # on disk with its line: after a power cut the file would keep its new size with zero bytes in place of the line
+    sync "$ESETLOG_SEALS" 2>/dev/null || true
     echo "$_sz_n: sealed ($1 lines, $2 bytes, sha256 $3)"
-  done
+  done <<EOF
+$_sz_list
+EOF
   # what was not handed to the receiver yet, in order: after the seal named in ESETLOG_SEAL_SENT (all when none)
   _sz_sent=$(cat "$ESETLOG_SEAL_SENT" 2>/dev/null)
   if [ -n "$_sz_sent" ] && grep -qF "\"seal\":\"$_sz_sent\"" "$ESETLOG_SEALS" 2>/dev/null; then
     _sz_todo=$(awk -v s="\"seal\":\"$_sz_sent\"" 'f { print } index($0, s) { f = 1 }' "$ESETLOG_SEALS")
   else _sz_todo=$(cat "$ESETLOG_SEALS" 2>/dev/null); fi
-  [ -n "$_sz_todo" ] || return 0
+  [ -n "$_sz_todo" ] || { [ -z "$_sz_fail" ] || return 1; return 0; }
   _sz_ok=0
   while IFS= read -r _sz_line; do
     [ -n "$_sz_line" ] || continue
-    _seal_send "$_sz_line" || { echo "the receiver did not take the seal of $(printf '%s' "$_sz_line" | jq -r .file): sent with the next run"; return 2; }
+    _seal_send "$_sz_line" || {
+      echo "the receiver did not take the seal of $(printf '%s' "$_sz_line" | jq -r .file): sent with the next run"
+      [ -z "$_sz_fail" ] || return 1; return 2; }
     printf '%s\n' "$_sz_line" | jq -r .seal > "$ESETLOG_SEAL_SENT.new" && mv -f "$ESETLOG_SEAL_SENT.new" "$ESETLOG_SEAL_SENT"
     _sz_ok=$((_sz_ok + 1))
   done <<EOF
 $_sz_todo
 EOF
   echo "seals sent to the receiver: $_sz_ok"
+  [ -z "$_sz_fail" ] || return 1
 }
 seal_verify(){ # seal_verify [<now>]: see the header
   _sz_now=${1:-$(date +%s)}; _sz_ret=${RETENTION_DAYS:-7}

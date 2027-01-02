@@ -6,6 +6,9 @@
 update_timer(){ # the update window's timer follows UPDATE_HOUR
   sed -i "s/^OnCalendar=.*/OnCalendar=*-*-* $(printf '%02d' "${UPDATE_HOUR:-4}"):00:00/" /etc/systemd/system/esetlog-update.timer &&
     systemctl daemon-reload && systemctl restart esetlog-update.timer; }
+# update_window_runs: a window of this node runs now (a oneshot unit: activating); it takes no package staged after it
+# began, and a start of the unit meanwhile is only merged into it
+update_window_runs(){ [ "$(systemctl is-active esetlog-update.service 2>/dev/null)" = activating ]; }
 
 cmd_update_now(){ # esetlog update-now
     # through its unit: one window at a time, also with the timer or a request of the other node
@@ -54,10 +57,25 @@ cmd_upgrade(){ # esetlog upgrade
           case "$a" in OK*) c "node $o: $a" ;;
             *) /usr/local/sbin/esetlog-upgrade unstage "node $o did not take it" >/dev/null 2>&1
                echo "node $o did not take the package (${a:-no answer}): nothing is installed"; exit 1 ;; esac
-          if [ "$(ha_role)" = MASTER ]; then systemctl start --no-block esetlog-update.service
-          else a=$(ha_request upgrade-start | tail -n 1); case "$a" in OK*) ;; *) echo "node $o did not start the update window (${a:-no answer})"; exit 1 ;; esac; fi
+          if [ "$(ha_role)" = MASTER ]; then
+            if update_window_runs; then
+              c "an update window is running: the package goes in with the next one" \
+                "(esetlog update-now once it has ended)"; exit 0; fi
+            systemctl start --no-block esetlog-update.service
+          else a=$(ha_request upgrade-start | tail -n 1)
+            case "$a" in
+              "OK the update window is already running"*)
+                c "node $o runs an update window: the package goes in with its next one" \
+                  "(esetlog update-now on node $o once it has ended)"; exit 0 ;;
+              OK*) ;;
+              *) echo "node $o did not start the update window (${a:-no answer})"; exit 1 ;;
+            esac
+          fi
           c "update window started: the standby node upgrades first, then the active node hands over and upgrades (esetlog upgrade status, esetlog ha status)"
         else
+          if update_window_runs; then
+            c "an update window is running: the package goes in with the next one" \
+              "(esetlog update-now once it has ended)"; exit 0; fi
           systemctl start --no-block esetlog-update.service && c "update window started: it installs the new version and restarts the appliance (esetlog upgrade status)"
         fi ;;
     esac

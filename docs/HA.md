@@ -40,11 +40,15 @@ back stays standby and does not take the address back.
    address with its prefix and a pairing password (16 characters or more). Everything else is asked as for one
    appliance; node A creates the certificate of the pair.
 2. Install **node B**: choose "HA pair, node B", enter node A's LAN address, the same shared address and the same
-   pairing password. Node B does not ask for the identity, the ESET services, retention, update hour, agent group,
-   enrollment password or certificate: it takes them from node A.
+   pairing password. Node B does not ask for the identity, the ESET services and test sources, retention, update
+   hour, agent group, enrollment password or certificate: it takes them from node A.
 3. At its first start each node waits for the other one. They pair with the password (TLS with a key derived from
    it: the password is never sent; it is deleted from the configuration once the nodes have exchanged their channel
-   keys). Node A then sends its certificate and settings to node B.
+   keys). Node A then sends its certificate and settings to node B. Node B's Wazuh agent starts once node A's
+   settings have brought it the enrollment password: until then the banner, `esetlog status` and `esetlog doctor`
+   show `wazuh-agent` as not active (doctor says why), the self-check warns at most every hour that the agent has no
+   enrollment password or key yet (rule 100597; an agent from Wazuh 4.2 on brings these warnings to the manager once
+   it runs), and the manager sees no enrollment without a password.
 4. ESET: configure the consoles as for one appliance, with the name or public address that leads to the shared
    address. Wazuh: two agents, one per node, in the same group.
 
@@ -54,22 +58,24 @@ the next port), `HA_VRID` (VRRP router id, default 65, unique on the LAN segment
 "Updates").
 
 An appliance that runs alone becomes a node with `esetlog ha enable a|b <LAN address of the other node>
-<shared address/prefix>`: as node A it keeps its certificate (nothing to change in the ESET consoles once the edge
-forwards to the shared address), as node B it takes node A's.
+<shared address/prefix>` (host addresses, as the installer takes them: neither the network nor the broadcast address
+of the LAN or the WAN subnet): as node A it keeps its certificate (nothing to change in the ESET consoles once the
+edge forwards to the shared address), as node B it takes node A's.
 
 ESET's products on the nodes ([EDR.md](EDR.md)): the wizard of each node offers them (the link of an installer
 from ESET PROTECT, installed at the first start), or `esetlog edr-install` later on each node, the standby node
 first. Each node is a device of its own in ESET PROTECT.
 
-**Replacing a node.** Install the failed node again from the ISO with the same mode, addresses and a pairing
-password (the answers file `esetlog config-export` wrote on that node holds them, but the passwords; the export of
-the other node holds the shared settings too: change `HA_MODE` and the addresses), then run `esetlog ha pair` with
-the same password on the node that kept running. A node installed from scratch is fresh: until it holds the same
-certificate and settings as the other node, the node that kept running wins, so the reinstalled node takes the
-certificate of the pair (the one the ESET consoles trust) and the shared settings from it; two fresh nodes take node
-A's. Node A also holds the key of the root CA: export it after the first installation (`esetlog cert-export-ca`) and
-import it on a reinstalled node A (`esetlog cert-import-ca`), or renewals of the server certificate need a new root
-CA in the ESET consoles.
+### Replacing a node
+
+Install the failed node again from the ISO with the same mode, addresses and a pairing password (the answers file
+`esetlog config-export` wrote on that node holds them, but the passwords; the export of the other node holds the
+shared settings too: change `HA_MODE` and the addresses), then run `esetlog ha pair` with the same password on the
+node that kept running. A node installed from scratch is fresh: until it holds the same certificate and settings as
+the other node, the node that kept running wins, so the reinstalled node takes the certificate of the pair (the one
+the ESET consoles trust) and the shared settings from it; two fresh nodes take node A's. Node A also holds the key of
+the root CA: export it after the first installation (`esetlog cert-export-ca`) and import it on a reinstalled node A
+(`esetlog cert-import-ca`), or renewals of the server certificate need a new root CA in the ESET consoles.
 
 ## Roles
 
@@ -89,13 +95,21 @@ reports a fault, the other node takes the address after about 3.5 seconds; a nod
 manager anyway), or when its Wazuh agent has had no manager for 5 minutes while the other node's agent has one (the
 events received until then stay on its disk and are delivered when its LAN is back). A manager that is down for
 both nodes moves nothing: both agents wait, the active node keeps receiving and the events wait on its disk.
-When the LAN of both nodes fails at once (a switch), neither node is eligible and nobody holds the shared address
-until the LAN is back. ESET keeps its events meanwhile and sends them afterwards (nothing was lost in the tests),
-and the manager, on the LAN side, could not be reached during that time anyway.
+When the LAN link of both nodes goes down at once (a switch the nodes are plugged into), neither node is eligible and
+nobody holds the shared address until the LAN is back. ESET keeps its events meanwhile and sends them afterwards
+(nothing was lost in the tests), and the manager, on the LAN side, could not be reached during that time anyway.
+When the LAN between the nodes is cut but both links stay up (a switch behind the hypervisors' virtual switches,
+which keep the links of their machines up), VRRP and the channel are both silent: node B takes the address as from a
+failed node A, finds it answering from node A as well and gives way (below), and from then on it is not eligible
+while the shared address answers from another machine ("the shared address answers from another machine and node A
+does not answer on the channel"), so node A keeps the address. A node A that fails stops answering, and node B takes
+over. A node B that starts during such a cut, before it ever heard from node A, still takes the address and gives
+way again every five minutes.
 Both nodes start as standby; when they start together, the node whose health check passes first takes the address
 (in the tests about 20 seconds after the power came back); a node that comes back does not take the address back.
 When both nodes hold the address (VRRP blocked between them while the channel works, or the shared address
-answering from two machines), node B gives way for five minutes and node A announces the address again at once.
+answering from two machines), node B gives way for five minutes and node A, while the channel works, announces the
+address again at once.
 
 Events: each event reaches one node only, so the pair adds no duplicates. When the shared address moves, ESET's
 connection breaks and ESET connects again to the same address, now on the other node. What the failed node had
@@ -113,7 +127,7 @@ upgrade, and 95 (4.8 seconds) when the active node lost its power; in the tests 
 (`tests/vm`), at the same rate: 17 events (0.9 seconds) and 68 (3.4 seconds). Whether ESET sends such an event
 again is not documented by ESET. Copies of events, sent again by the appliance or by ESET, can be stored only once
 in the Wazuh indexer ([wazuh/README.md](../wazuh/README.md), section 6), and a copy of an alert that mails is not
-mailed again (section 1 there, repeat rules).
+mailed again within 15 minutes, except in the cases that section 1 there names (repeat rules).
 
 ESET PROTECT does not connect again at once. Tests with ESET PROTECT in the cloud showed that it notices the broken
 connection only when it writes into it (the next heartbeat or event, which the other node refuses), and it opens a
@@ -139,11 +153,18 @@ go as requests into the other node's inbox, where its daemon (`esetlog-ha`, root
 | the server certificate (with its key and the root CA) | node A's at the pairing; afterwards the certificate that changed last on a node (`esetlog cert-renew` on the node that holds the CA key, a restored backup) goes to the other node: the time of its file decides, and a certificate taken over keeps the sender's time |
 | client task types learned from the console | the active node (only it gets the audit log) sends them every ten minutes |
 | DNS resolvers, time servers, time zone | `esetlog set-dns`, `set-ntp`, `set-timezone` on either node (both nodes reach them through the same WAN segment) |
-| administrative SSH: allowed sources, password login, the administrator's public keys | `esetlog ssh-enable`, `ssh-keys-only`, `ssh-disable` on either node; keys added with `ssh-copy-id` go along as well (each node puts them into its own administrator account) |
+| administrative SSH: allowed sources, password login, the administrator's public keys | `esetlog ssh-enable`, `ssh-keys-only`, `ssh-disable` on either node; keys added with `ssh-copy-id` go along as well (each node puts them into its own administrator account, and its login mode stays as it is: a password login stays on until `esetlog ssh-keys-only`) |
+
+A node applies what the other node sends as the same `esetlog set-...` does where it was typed: the firewall
+follows the sources, resolvers, time servers, Wazuh nodes, mirrors, SSH sources and the shared address, and the
+receiver restarts only for what it accepts (the ESET, ECOS and test sources and the tenants), so a change of the
+others does not break ESET's connection to the active node.
 
 Per node: addresses, host name, administrator account (name and password), LAN gateway, Wazuh agent name. Node B
 answers the wizard's network, time and SSH questions for its own first start; after the pairing node A's values
-apply on it.
+apply on it. As the LAN gateway is a node's own, a node refuses Wazuh nodes outside its LAN subnet from the other
+node while it has none (set it there first, `esetlog set-lan-gw`), as `esetlog set-wazuh` does; SSH sources outside
+the subnet it takes, and reaches them once it has a gateway.
 The root CA key stays on the node where it was created (node A) or imported.
 
 ## Updates
@@ -151,17 +172,32 @@ The root CA key stays on the node where it was created (node A) or imported.
 The daily update window runs in step on both nodes, so that one of them always holds the shared address:
 
 1. The standby node updates first (asked by the active node, or started by its own timer) and restarts if the
-   update needs it; it reports whether it came back healthy.
+   update needs it; it reports whether it came back healthy (a report written after midnight counts for a window
+   that began before it).
 2. The active node then installs what has to be installed. Packages that restart the receiver or need a restart of
-   the machine, and a restart that is still due (deferred by an earlier window, or asked for by a package), go in
-   only after the active node handed the shared address to the already updated node; the role does not come back.
+   the machine (also one that a power cut or a restart left half-installed while dpkg unpacked it: a kernel, for
+   one), and a restart that is still due (deferred by an earlier window, or asked for by a package), go in only after
+   the active node handed the shared address to the already updated node; the role does not come back. What every
+   window does first, on either node and so before the handover, is the exception: it finishes what such a cut left
+   unconfigured (`dpkg --configure -a`) and installs again a package the appliance needs that such a cut left
+   half-installed (rsyslog, for one), or that is missing; the restart of the machine they need follows the handover.
+   When apt cannot plan the upgrade (a Wazuh agent left half-installed: [OPERATIONS.md](OPERATIONS.md),
+   "Troubleshooting"), the active node's window fails (`ERROR: apt-get dist-upgrade cannot be planned`, rule 100593;
+   while the list of Wazuh's repository that the cut left is there, already at `apt-get update`) and updates nothing.
 3. If the standby node does not come back healthy within 15 minutes, the active node does not update that day
    (rule 100653 or 100659, mail).
+
+A node that took the shared address during its own window (the other node failed meanwhile) hands it over before
+its restart; when the other node does not take it, the node keeps the address and defers the restart to the next
+window (`reboot deferred` in `/var/log/esetlog/update.log`; an upgrade of the appliance with `AUTO_REBOOT=no` then
+waits for a restart by hand, and its check with it).
 
 An upgrade of the appliance itself (`esetlog upgrade <package>` on either node, [OPERATIONS.md](OPERATIONS.md),
 "Upgrading the appliance") goes the same way at once: the other node receives the package over the channel and
 checks its signature, the standby node upgrades and restarts, and the active node hands the shared address over and
-upgrades only when the standby node runs the new version and is healthy.
+upgrades only when the standby node runs the new version and is healthy. When the standby node runs a window of its
+own at that moment (started by its timer), the active node waits until it has ended, at most an hour, and asks
+then; `esetlog upgrade` while a window runs keeps the package and says that the next window installs it.
 
 An upgrade of the pair can stop half-way: the standby node runs the new version, the active node the old one. The
 upgraded node reports only after half a minute of passing checks, and from 1.2.0 on the active node asks it for
@@ -194,8 +230,8 @@ restart while it holds the shared address.
 The role of the node is the first line under the title of the status banner on the console and of the message
 shown at an SSH login, with keepalived's names (`HA ROLE: MASTER (active), node B: holds the shared address ...` or
 `HA ROLE: BACKUP (standby), node A: takes over ... if node B fails`); both are rewritten within seconds when the
-role changes. The banner also shows the role of the other node; `esetlog doctor` checks the pair (paired, exactly one active node,
-the same certificate and settings); the self-check reports what lasts. Rules 100650-100662 in
+role changes. The banner also shows the role of the other node; `esetlog doctor` checks the pair (paired, exactly
+one active node, the same certificate and settings); the self-check reports what lasts. Rules 100650-100662 in
 [wazuh/README.md](../wazuh/README.md): a takeover without a plan, both or neither node active and a stopped update
 are mailed (level 12).
 

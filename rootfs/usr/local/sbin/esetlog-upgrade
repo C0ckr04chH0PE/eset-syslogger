@@ -118,13 +118,21 @@ restore(){ # put the version of the rollback copy back in place; the copy is dro
 healthy(){ # sets WHY when not
   WHY=""
   for u in rsyslog nftables esetlog-watchdog; do systemctl -q is-active "$u" || { WHY="$u is not active"; return 1; }; done
-  case "$(systemctl is-active wazuh-agent)" in active|activating) ;; *) WHY="wazuh-agent is not active"; return 1 ;; esac
+  # the agent does not start without the enrollment password or a key (its unit's condition: node B until node A
+  # sends the password)
+  case "$(systemctl is-active wazuh-agent)" in active|activating) ;;
+    *) if [ -s /var/ossec/etc/authd.pass ] || [ -s /var/ossec/etc/client.keys ]; then
+         WHY="wazuh-agent is not active"; return 1; fi ;;
+  esac
   ss -Hltn 'sport = :6514' | grep -q . || { WHY="the receiver does not listen on 6514"; return 1; }
   timeout 3 openssl s_client -connect 127.0.0.1:6514 < /dev/null 2>&1 | grep -q '^New, TLS' || { WHY="the receiver does not complete a TLS handshake"; return 1; }
   nft list set inet filter eset_src > /dev/null 2>&1 || { WHY="the firewall is not loaded"; return 1; }
   if [ -n "${HA_MODE:-}" ] && [ -f /var/lib/esetlog/ha/paired ]; then
     systemctl -q is-active keepalived esetlog-ha || { WHY="keepalived or esetlog-ha is not active"; return 1; }; fi
-  f=$(systemctl list-units --state=failed --plain --no-legend 'esetlog-*' 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
+  # the appliance's own units, but not the hourly seals: a seal that cannot be made is a matter of the data, which an
+  # upgrade does not repair (the self-check warns while they are not made)
+  f=$(systemctl list-units --state=failed --plain --no-legend 'esetlog-*' 2>/dev/null |
+    awk '$1 != "esetlog-seal.service" { print $1 }' | tr '\n' ' ')
   [ -z "$f" ] || { WHY="failed units: $f"; return 1; }
   # the administrator's way to root: sudoers that parse, pam_unix in every common PAM stack
   visudo -cq > /dev/null 2>&1 || { WHY="the sudoers files do not parse"; return 1; }

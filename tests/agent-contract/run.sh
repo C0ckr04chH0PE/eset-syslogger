@@ -3,9 +3,12 @@
 # For each agent version a Debian 13 container gets that agent from packages.wazuh.com, the appliance's agent
 # configuration written for that version and the appliance's own delivery guard (tests/agent-contract/inside.sh); it
 # reports to a Wazuh manager container whose archive (logall_json) tells what arrived. Every event must arrive, through:
-# the agent's start, a crash of its processes, a restart by its control script outside the service, a manager frozen
-# for a minute, a backlog of 5000 events at once (the agents before 4.12 drop a line after a full batch: the doses are
-# smaller), messages the agent drops, and another agent version installed under the running appliance.
+# the agent's start, an event file whose writer stopped in the middle of its last line, a state report written while
+# the agent was stopped (from agent 4.2 on: an older agent keeps no read positions and opens the appliance's own logs
+# at their end at every start, so for it what arrived is only shown), a crash of its processes, a restart by its
+# control script outside the service, a manager frozen for a minute, a backlog of 5000 events at once (the agents
+# before 4.12 drop a line after a full batch: the doses are smaller), messages the agent drops, and another agent
+# version installed under the running appliance.
 # Needs Docker and the internet (agent packages).
 #   tests/agent-contract/run.sh [<agent version> ...]   default: the versions in guard.sh (ESETLOG_AGENT_TESTED)
 #   MANAGER_IMAGE     the manager image (default wazuh/wazuh-manager:4.14.12 by digest, never older than the newest agent)
@@ -71,6 +74,8 @@ for V in "${VERSIONS[@]}"; do
   if ! step start; then RESULT[$V]="FAIL (start)"; [ -n "${KEEP:-}" ] || docker rm -f "$A" >/dev/null 2>&1; continue; fi
   step read a 1 40
   step confirmed
+  step cut c
+  step state s
   step crash b
   step restart-outside r
   echo "-- the manager is frozen (docker pause) until the guard has paused feeding, and 30 s more"
@@ -81,21 +86,35 @@ for V in "${VERSIONS[@]}"; do
   step drops-end
   step change "$TO" v
   step final
-  # the manager's archive: every line of the test file at least once
+  # the manager's archive: every line of the test file at least once. The archive of the day (which archives.json
+  # names as well) and those of the days before: at midnight (UTC) the manager moves the archive aside, packed or not
   sleep 20
-  counts=$(docker exec "$M" grep -oE '\\"contract-'"$name"'-[a-z]-[0-9]+' /var/ossec/logs/archives/archives.json 2>/dev/null | sed 's/.*-\([a-z]-[0-9]*\)$/\1/' | sort | uniq -c)
-  arrived(){ # arrived <tag> <from> <to> <what>: every line of the tag at least once (one pass over the counts)
-    local r
+  counts=$(docker exec "$M" sh -c 'cur=$(readlink -f /var/ossec/logs/archives/archives.json)
+    [ -e "$cur" ] || cur=/dev/null
+    { find /var/ossec/logs/archives -type f \( -name "ossec-archive-*.json" -o -name "ossec-archive-*.json.gz" \) \
+        ! -samefile "$cur" -exec zcat -f {} + 2>/dev/null; cat "$cur"; }' 2>/dev/null |
+    grep -oE '\\"contract-'"$name"'-[a-z]-[0-9]+' | sed 's/.*-\([a-z]-[0-9]*\)$/\1/' | sort | uniq -c)
+  arrived(){ # arrived <tag> <from> <to> <what> [<note>]: every line of the tag at least once (one pass over the
+    # counts); with a note, what arrived is only shown, with the note
+    local r note=${5:-}
     r=$(awk -v t="$1" -v a="$2" -v b="$3" '$2 ~ "^" t "-" { split($2, p, "-"); c[p[2] + 0] = $1 }
       END { lo = 999999; hi = 0; n = 0; m = ""
             for (i = a; i <= b; i++) { v = (i in c) ? c[i] : 0; if (v < 1) { n++; if (n <= 12) m = m " " i } if (v < lo) lo = v; if (v > hi) hi = v }
             printf "%d %d %d%s\n", n, lo, hi, m }' <<< "$counts")
     set -- "$1" "$2" "$3" "$4" $r
-    if [ "$5" = 0 ]; then echo "  ok   $4: $1-$2..$3 arrived $6 to $7 times"
+    if [ -n "$note" ] && [ "$5" = 0 ]; then echo "  info $4: $1-$2..$3 arrived $6 to $7 times ($note)"
+    elif [ -n "$note" ]; then echo "  info $4: $5 of $1-$2..$3 did not arrive ($note)"
+    elif [ "$5" = 0 ]; then echo "  ok   $4: $1-$2..$3 arrived $6 to $7 times"
     else echo "  FAIL $4: $5 of $1-$2..$3 did not arrive:${*:8}"; fails=$((fails + 1)); fi
   }
   echo "-- what the manager received ($(echo "$counts" | awk '{s += $1} END {print s + 0}') lines of the test file)"
   arrived a 1 40 "the first events"
+  arrived c 1 40 "events of a file whose writer stopped in the middle of its last line"
+  # an agent before 4.2 keeps no read positions: at every start it opens the appliance's own logs at their end (its
+  # logcollector seeks to the end of each file it opens), so the report is required from agent 4.2 on
+  old=""; [ "$(printf '%s\n' 4.2.0 "${PKG%-*}" | sort -V | head -n 1)" = 4.2.0 ] ||
+    old="not required of agent ${PKG%-*}: before 4.2 an agent starts at the end of state.log"
+  arrived s 1 1 "a state report written while the agent was stopped" "$old"
   arrived b 1 300 "events while the agent crashed"
   arrived r 1 300 "events while the agent was restarted outside its service"
   arrived o 1 40 "events while the manager was silent"

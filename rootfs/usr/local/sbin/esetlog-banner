@@ -2,7 +2,9 @@
 # esetlog-banner - live status on the hypervisor console's login screen (/etc/issue) and for SSH logins
 # (/run/esetlog/motd via /etc/update-motd.d/10-esetlog; /etc/motd stays empty, nothing before the login names the
 # system, CIS 1.6). Lines fit 80 columns; on an HA node the first line under the title is its role.
-#   esetlog-banner [--no-redraw]   --no-redraw: do not restart getty (first boot)
+#   esetlog-banner [--no-redraw]   --no-redraw: do not restart getty (the last step of a first boot, which ends with
+#                                  its own restart, and the esetlog commands that only refresh the text; a failed first
+#                                  boot redraws the login screen at once)
 # Runs at boot (after network and firewall, before getty), every minute from the timer and on an HA role change.
 # agetty prints /etc/issue once per spawn, so getty@tty1 is restarted: at once when a state changed (a service, the
 # agent's connection, an address, a note), else at most every 10 minutes (times, counters), and only while nobody
@@ -17,13 +19,16 @@ CERT_END=$(openssl x509 -in /etc/esetlog/tls/server.crt -noout -enddate 2>/dev/n
 ust(){ s=$(systemctl is-active "$1" 2>/dev/null); if [ "$s" = inactive ] && [ -n "$(systemctl show "$1" -p Job --value 2>/dev/null)" ]; then s=activating; fi; printf '%s' "$s"; }
 RS=$(ust rsyslog); WZ=$(ust wazuh-agent); FW=$(ust nftables)
 # a receiver that runs without its listener (TLS driver or certificate not loaded) is not shown as merely active; not
-# in its first seconds, while it opens the listener
+# in its first seconds, while it opens the listener (its start in UTC: date reads some zones' abbreviations wrongly)
 if [ "$RS" = active ] && ! ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then
-  rs_at=$(systemctl show -p ActiveEnterTimestamp --value rsyslog 2>/dev/null); rs_since=""
+  rs_at=$(TZ=UTC systemctl show -p ActiveEnterTimestamp --value rsyslog 2>/dev/null); rs_since=""
   case "$rs_at" in ''|n/a) ;; *) rs_since=$(date -d "$rs_at" +%s 2>/dev/null) ;; esac
   [ -z "$rs_since" ] || [ $(( $(date +%s) - rs_since )) -lt 20 ] || RS="active, NOT listening on 6514"
 fi
-WZS=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state /var/ossec/var/run/ossec-agentd.state 2>/dev/null | head -n 1)
+# the agent's own word on its connection only while its service is active: its state file stays as it was after a
+# stop, a failure or a power cut
+WZS=""; [ "$WZ" != active ] || WZS=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state \
+  /var/ossec/var/run/ossec-agentd.state 2>/dev/null | head -n 1)
 # the Wazuh node the agent reports to right now (one of the nodes of WAZUH_MANAGER)
 if [ -f /usr/local/lib/esetlog/nodes.sh ]; then . /usr/local/lib/esetlog/nodes.sh; ACT=$(agent_active_node); [ -z "$ACT" ] || WZS="${WZS:-?} to $ACT"; fi
 # the delivery guard notes a pause in UTC; the banner shows local time, like its other times
@@ -32,8 +37,10 @@ if [ -f /run/esetlog/feed-paused ] && [ "$(cat /run/esetlog/pause-reason 2>/dev/
   [ -z "$P" ] || PL=$(date -d "$P" '+%F %H:%M' 2>/dev/null)
   PL="${PL:-$P}"; WZS="${WZS:-?}, feeding paused${PL:+ since $PL}"
 fi
-HB=$(tail -1 /var/log/esetlog/heartbeat.log 2>/dev/null | cut -c1-19)
-LASTEV=$(tail -1 /var/log/esetlog/eset-audit.log 2>/dev/null | cut -c1-19)
+# the last line that is there: after a power cut these logs (appended without a sync) may end in zero bytes where their
+# last lines were, and the first line written after it follows them
+HB=$(tail -c 8192 /var/log/esetlog/heartbeat.log 2>/dev/null | tr -d '\000' | tail -n 1 | cut -c1-19)
+LASTEV=$(tail -c 8192 /var/log/esetlog/eset-audit.log 2>/dev/null | tr -d '\000' | tail -n 1 | cut -c1-19)
 NFILES=$(find /var/log/eset -maxdepth 1 -name 'eset-*.json*' -size +0 2>/dev/null | wc -l)
 # the event files only (ESET's own products, when installed here, keep their logs in subdirectories)
 NBYTES=$(find /var/log/eset -maxdepth 1 -type f -name 'eset-*.json*' -printf '%s\n' 2>/dev/null | awk '{s += $1} END {if (s >= 1073741824) printf "%.1fG", s / 1073741824; else if (s >= 1048576) printf "%.1fM", s / 1048576; else printf "%dK", s / 1024}')
@@ -41,7 +48,10 @@ HAL=""; HRL=""; EDRL=""
 if [ -f /usr/local/lib/esetlog/ha.sh ]; then . /usr/local/lib/esetlog/ha.sh; HAL=$(ha_summary 2>/dev/null); HRL=$(ha_role_line 2>/dev/null); fi
 if [ -f /usr/local/lib/esetlog/edr.sh ]; then . /usr/local/lib/esetlog/edr.sh; EDRL=$(edr_summary 2>/dev/null); fi
 DISK=$(df -h / | awk 'NR==2{print $5}')
-UPD=$(grep -E 'updated|no new|ERROR' /var/log/esetlog/update.log 2>/dev/null | tail -1 | cut -c1-70)
+# the result of the last update window: what it updated, no new packages or an ERROR (not the line of the restart it
+# made, "rebooting: ...", which names "updated" too)
+UPD=$(grep -E 'updated|no new|ERROR' /var/log/esetlog/update.log 2>/dev/null | grep -v ' rebooting: ' | tail -1 |
+  cut -c1-70)
 [ -f /run/esetlog/reboot-due ] && UPD="${UPD:-not yet} (restart due)"       # noted by the update window
 ADM="${ADMIN_USER:-admin}"
 NOTE=""

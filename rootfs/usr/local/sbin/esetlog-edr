@@ -27,7 +27,12 @@ MOK="$EDR_STATE/mok"
 ESET_DOMAINS="eset.com eset.systems e5.sk"
 log(){ printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG" 2>/dev/null; logger -t esetlog-edr -- "$*" 2>/dev/null; printf '%s\n' "$*"; }
 die(){ log "ERROR: $*" >&2; exit 1; }
-setcfg(){ _v=$(printf '%s' "$2" | sed "s/'/'\\\\''/g"); (umask 077; { grep -v "^$1=" "$CFG"; printf "%s='%s'\n" "$1" "$_v"; } > "$CFG.new") && cat "$CFG.new" > "$CFG"; rm -f "$CFG.new"; }
+# setcfg KEY "value": written single-quoted; a configuration that cannot be written (full or read-only file system)
+# is no success: the command ends with the error
+setcfg(){ _v=$(printf '%s' "$2" | sed "s/'/'\\\\''/g")
+  (umask 077; { grep -v "^$1=" "$CFG"; printf "%s='%s'\n" "$1" "$_v"; } > "$CFG.new") && cat "$CFG.new" > "$CFG" ||
+    { rm -f "$CFG.new"; die "$1 could not be written to $CFG (disk full or read-only?)"; }
+  rm -f "$CFG.new"; }
 yes_or_die(){ [ "$ASSUME_YES" = yes ] && return 0; printf '%s [yes/NO] ' "$1"; read -r _a; [ "$_a" = yes ] || die "cancelled"; }
 mirrors_open(){ # shellcheck disable=SC2086
   /usr/local/sbin/esetlog-open-mirrors 1 ${APT_MIRRORS:-deb.debian.org security.debian.org} >/dev/null 2>&1 && apt-get -q -o APT::Update::Error-Mode=any update >/dev/null 2>&1; }

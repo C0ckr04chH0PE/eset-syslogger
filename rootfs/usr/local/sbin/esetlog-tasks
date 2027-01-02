@@ -132,7 +132,10 @@ if [ -s "$PENDING" ]; then
 fi
 rm -f "$PENDING"
 learned_stamp=$(stat -c '%Y %s' "$LEARNED" 2>/dev/null || echo none)
-trap 'save_pending; exit 0' TERM INT
+# the receiver's stop sends TERM before it closes the input (omprog signalOnClose, systemd to the whole unit): the
+# lines still in the pipe are handled first, and the end of the input ends the helper (its children keep TERM)
+trap ':' TERM
+trap 'save_pending; exit 0' INT
 buf=""
 while :; do
   if IFS= read -r -t 5 line; then

@@ -2,8 +2,9 @@
 # esetlog-state - the state of the appliance as one JSON object (docs/OPERATIONS.md, "The state as JSON")
 #   esetlog-state            prints it (esetlog status --json)
 #   esetlog-state --report   (esetlog-state.timer, every 15 minutes) appends it to /var/log/esetlog/state.log, which
-#                            the Wazuh agent reads (rule 100627): the backlog and the confirmations over time on the
-#                            manager, without any access to the appliance. STATE_REPORT=no: nothing is written
+#                            the Wazuh agent reads (rules 100627, 100688 and 100689): the backlog and the
+#                            confirmations over time on the manager, without any access to the appliance.
+#                            STATE_REPORT=no: nothing is written
 # The object is {"collector_event":"state","collector_state":{...}}. Every key is always there; a value is a string
 # or a number (-1: not known). This script only looks: it changes and restarts nothing (the self-check does that).
 # shellcheck disable=SC2154  # the S_ names come from agent_state_read (delivery.sh)
@@ -42,7 +43,8 @@ rates_report "$held01" "$(num "${EVENTS_MAX_MB:-4096}" 4096)" "$(num "${DISK_HIG
 # marks rsyslog.conf gives them); the appliance's own task_run objects do not count. The file of a full hour does
 # not grow any more: counted once, the counts are kept in /run/esetlog/hour-counts
 if ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then listen=yes; else listen=no; fi
-hb=$(tail -n 1 "$META/heartbeat.log" 2>/dev/null | cut -d' ' -f1); hba=-1
+# (the last line that is there: after a power cut the log may end in zero bytes where its last lines were)
+hb=$(tail -c 8192 "$META/heartbeat.log" 2>/dev/null | tr -d '\000' | tail -n 1 | cut -d' ' -f1); hba=-1
 if [ -n "$hb" ] && t=$(date -d "$hb" +%s 2>/dev/null); then hba=$(( now - t )); else hb=""; fi
 prev="$LOGD/eset-$(date -u -d "@$(( now - 3600 ))" +%Y%m%d-%H).json"; hour=0; hbs=0; trunc=0; unp=0
 if event_files | grep -qF " $prev"; then
@@ -83,7 +85,10 @@ if ha_enabled; then
   [ ! -f "$ESETLOG_HA_VAR/hold" ] || hold=yes
   if ha_paired; then
     paired=yes; page=$(ha_peer_age); prole=$(ha_peer role)
-    if [ "$(ha_peer sdig)" = "$(ha_settings_digest)" ]; then settings=same; else settings=differ; fi
+    # this node's digest as its pair daemon publishes it: the administrator's SSH keys are part of it, and this
+    # service does not see the home directories (ProtectHome)
+    if [ "$(ha_peer sdig)" = "$(jq -r '.sdig // empty' "$ESETLOG_HA_RUN/state.json" 2>/dev/null)" ]; then settings=same
+    else settings=differ; fi
     if [ "$(ha_peer idfp)" = "$(ha_identity_fp)" ]; then cert=same; else cert=differ; fi
   fi
 fi

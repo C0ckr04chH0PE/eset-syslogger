@@ -2,11 +2,15 @@
 # esetlog-seal - the hourly seals of the event store (esetlog-seal.timer, at 7 minutes past every hour): seals every
 # closed hourly event file that has no seal yet and sends the seals the receiver has not taken yet (seal.sh,
 # docs/OPERATIONS.md, "Seals of the event store"). Prints what it did; the system log keeps it (journalctl -u
-# esetlog-seal). Exit 1 when a seal could not be made. A run that stopped early with nothing lost (another sealing
-# runs, or the receiver did not take a seal, which goes with the next run) ends with 0 all the same: a failed unit
-# would stop an upgrade's check after its restart (esetlog-upgrade), and at a start the receiver may come later.
+# esetlog-seal). Exit 1 when a seal could not be made: the unit stays failed until a later run ends with 0, and the
+# self-check warns at most hourly meanwhile (rule 100597). The check of an upgrade after its restart leaves this unit
+# out (esetlog-upgrade): a seal that cannot be made is a matter of the data, which an upgrade does not repair. A run
+# that stopped early with nothing lost (another sealing runs, or the receiver did not take a seal) ends with 0: what
+# is left goes with the next run, and at a start the receiver may come later.
 set -u
-. /etc/esetlog/config 2>/dev/null || true
+# a configuration that does not parse would end the sealing here (dash stops on a syntax error in a dot script); the
+# seals need none of it
+! sh -n /etc/esetlog/config 2>/dev/null || . /etc/esetlog/config 2>/dev/null || true
 . /usr/local/lib/esetlog/seal.sh
 seal_run; rc=$?
 [ "$rc" != 2 ] || exit 0

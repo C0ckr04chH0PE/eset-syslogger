@@ -46,7 +46,10 @@ cmd_status(){ # esetlog status
     if [ -n "${HA_MODE:-}" ]; then c "-- HA pair (esetlog ha status)"; /usr/local/sbin/esetlog-ha status 2>/dev/null | head -n 9; fi
     c "-- ESET on this appliance (esetlog edr-status)"; edr_status_lines 2>/dev/null || echo "unknown"
     c "-- TLS certificate"; openssl x509 -in $TLS/server.crt -noout -subject -enddate -ext subjectAltName 2>/dev/null
-    [ -f $PKI/ca.key.enc ] && echo "root CA key: stored encrypted on this appliance ($PKI/ca.key.enc)" || echo "root CA key: not on this appliance"
+    if [ ! -f $PKI/ca.key.enc ]; then echo "root CA key: not on this appliance"
+    elif ca_key_presented; then echo "root CA key: stored encrypted on this appliance ($PKI/ca.key.enc)"
+    else printf '%s %s\n' "root CA key: stored encrypted on this appliance ($PKI/ca.key.enc), but of another root CA" \
+      "than the one it presents ($TLS/ca.pem, which ESET trusts): import that CA's key (esetlog cert-import-ca)"; fi
     c "-- listener 6514"; ss -tln | grep -E ':6514 ' || echo "NOT LISTENING"
     reg="${ESET_REGION:-}"; ereg="${ECOS_REGION:-}"
     # shellcheck disable=SC2154  # v is set by the eval
@@ -63,14 +66,19 @@ cmd_status(){ # esetlog status
     else echo "ESET Cloud Office Security: not used (esetlog set-ecos-region <code>)"; fi
     [ -n "${TEST_SOURCES:-}" ] && echo "TEST SOURCES STILL ALLOWED: $TEST_SOURCES (esetlog set-test-sources \"\")"
     [ -n "${ESET_SYSLOG_SOURCES:-}" ] && echo "ESET PROTECT tenant pinned: ${ESET_TENANT_ID:-none (any tenant behind the ESET addresses is accepted; esetlog set-tenant <id>)}"
-    # the tenants ESET PROTECT sent (what came from the ESET Cloud Office Security addresses names its sending host)
+    # the tenants ESET PROTECT sent (what came from the ESET Cloud Office Security addresses names its sending host;
+    # the appliance's own objects, such as the hourly seals, have an empty tenant)
     ex=$(printf '%s' "${ECOS_SOURCES:-}" | sed 's/\./\\./g; s/ \{1,\}/|/g')
-    t=$(grep -a 'tenant=' $META/eset-audit.log 2>/dev/null | { if [ -n "$ex" ]; then grep -avE "peer=($ex) "; else cat; fi; } | grep -ao 'tenant=[^ ]*' | sort | uniq -c | sort -rn | head -n 3 | awk '{printf "%s (%s msgs) ", substr($2,8), $1}')
+    t=$(grep -a 'tenant=' $META/eset-audit.log 2>/dev/null | { if [ -n "$ex" ]; then grep -avE "peer=($ex) "; else cat; fi; } | grep -ao 'tenant=[^ ][^ ]*' | sort | uniq -c | sort -rn | head -n 3 | awk '{printf "%s (%s msgs) ", substr($2,8), $1}')
     [ -n "$t" ] && echo "ESET PROTECT tenants seen in the audit log: $t"
-    c "-- last HEARTBEAT from ESET"; tail -1 $META/heartbeat.log 2>/dev/null || echo "none yet"
+    # the last real lines: a power cut can leave the lines written last as NUL bytes, and an empty file (new, or
+    # rotated) holds none yet
+    c "-- last HEARTBEAT from ESET"
+    tail -c 8192 $META/heartbeat.log 2>/dev/null | tr -d '\000' | tail -n 1 | grep -a . || echo "none yet"
     c "-- by sender and event type (the receiver's audit log and heartbeat log)"; seen_lines
     # not in a support bundle: these lines name the computers of single events
-    [ -n "${ESETLOG_BUNDLE:-}" ] || { c "-- last events (audit)"; tail -3 $META/eset-audit.log 2>/dev/null || echo "none yet"; }
+    [ -n "${ESETLOG_BUNDLE:-}" ] || { c "-- last events (audit)"
+      tail -c 8192 $META/eset-audit.log 2>/dev/null | tr -d '\000' | tail -n 3 | grep -a . || echo "none yet"; }
     c "-- client task types (esetlog task-types)"
     n1=$(as_receiver cut -d'"' -f1 $TASKD/learned 2>/dev/null | sort -u | wc -l); n2=$(grep -c . $TAUGHT 2>/dev/null); n3=$(as_receiver grep -c . $TASKD/unknown 2>/dev/null)
     echo "learned from the console: ${n1:-0}, set by hand: ${n2:-0}, runs written without a type: ${n3:-0}"
@@ -97,7 +105,13 @@ rates_lines(){ # the rates and what follows for what waits, in two lines (rates_
     [ "$RP_speed" = -1 ] || _rs="the feed carries $(human_rate "$RP_speed") (measured $(date -u -d "@$RP_speed_at" '+%F %H:%M UTC' 2>/dev/null))"
     echo "rates over the last 5 minutes: written $(human_rate "$RP_written"), fed $(human_rate "$RP_fed"), confirmed $(human_rate "$RP_confirmed"); $_rs"
   fi
-  _rl=""; [ "$RP_limit" = -1 ] || _rl="; at this rate the event store reaches its limit in $(human_time "$RP_limit") (the oldest files go then)"
+  # when the oldest files go at this rate (RP_limit): the event store at its limit, or earlier the oldest file that
+  # waits at the end of the retention, which deletes it confirmed or not
+  _rl=""
+  if [ "$RP_limit" != -1 ]; then
+    _rl="; at this rate the oldest files go in $(human_time "$RP_limit") (the event store reaches its limit, or the"
+    _rl="$_rl oldest file that waits reaches RETENTION_DAYS)"
+  fi
   case "$RP_word" in
     yes) if [ "$RP_catch" = 0 ]; then echo "backlog: none"; else echo "backlog: $(human_size "$RP_unfed") not fed yet, fed in $(human_time "$RP_catch")"; fi ;;
     no) echo "backlog: $(human_size "$RP_unfed") not fed yet and growing: as much is written as the feed carries, or more$_rl" ;;
@@ -189,7 +203,16 @@ cmd_config_export(){ # esetlog config-export
     xq FQDN "${FQDN:-}"; [ -z "${CERT_IP_SAN:-}" ] || xq CERT_IP_SAN "$CERT_IP_SAN"; xq TIMEZONE "${TIMEZONE:-UTC}"
     # ESET PROTECT by region, or the list of sources itself when it was set by hand
     case "${ESET_REGION:-}" in ""|custom) xq ESET_SYSLOG_SOURCES "${ESET_SYSLOG_SOURCES:-}" ;; *) xq ESET_REGION "$ESET_REGION" ;; esac
-    xq ECOS_REGION "${ECOS_REGION:-none}"; [ -z "${TEST_SOURCES:-}" ] || xq TEST_SOURCES "$TEST_SOURCES"
+    # ESET Cloud Office Security by data center, the only way the installer takes it: the build-host workflow
+    # configures the address only, the data center is read off it (as esetlog status does)
+    xer=${ECOS_REGION:-}
+    if [ -z "$xer" ] && [ -n "${ECOS_SOURCES:-}" ]; then
+      # shellcheck disable=SC2154  # v is set by the eval
+      for x in ${ECOS_REGIONS:-}; do eval "v=\${ECOS_REGION_$x:-}"; [ "${v##*|}" != "$ECOS_SOURCES" ] || xer=$x; done
+      [ -n "$xer" ] || echo "# ECOS_SOURCES $ECOS_SOURCES is no data center of the installer: set ESET Cloud Office" \
+        "Security after the installation (esetlog set-ecos-region <code>)"
+    fi
+    xq ECOS_REGION "${xer:-none}"; [ -z "${TEST_SOURCES:-}" ] || xq TEST_SOURCES "$TEST_SOURCES"
     [ -z "${ESET_TENANT_ID:-}" ] || xq ESET_TENANT_ID "$ESET_TENANT_ID"
     xq DEBIAN_MIRROR "${xmirror:-cdn}"
     [ -n "$xmirror" ] || echo "# the mirrors of this appliance ($APT_MIRRORS) are none the installer offers: the Debian CDN above"

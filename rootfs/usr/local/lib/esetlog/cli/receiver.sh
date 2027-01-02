@@ -69,7 +69,8 @@ cmd_set_sources(){ # esetlog set-sources
 }
 
 cmd_set_test_sources(){ # esetlog set-test-sources
-    [ -z "${2:-}" ] || valid_list "$2" || { echo "usage: esetlog set-test-sources \"ip ...\"   (\"\" = none; addresses or networks /8 to /32)"; exit 1; }
+    # no argument is no "" (none): the usage, nothing changed
+    [ $# -ge 2 ] && { [ -z "$2" ] || valid_list "$2"; } || { echo "usage: esetlog set-test-sources \"ip ...\"   (\"\" = none; addresses or networks /8 to /32)"; exit 1; }
     no_conflict "${ESET_SYSLOG_SOURCES:-} ${ECOS_SOURCES:-} ${2:-}" "$SRC_SET" || exit 1
     setcfg TEST_SOURCES "${2:-}"; reload_receiver && c "test sources: ${2:-none}"
 }
@@ -77,8 +78,8 @@ cmd_set_test_sources(){ # esetlog set-test-sources
 cmd_set_tenant(){ # esetlog set-tenant
     # one tenant or several, separated by spaces (a console with several companies: the company's tenant for the
     # endpoint events, the one above it for the console's audit log)
-    t=$(printf '%s' "${2:-}" | tr -s ' ' | sed 's/^ //; s/ $//')
-    re "$t" '^([A-Za-z0-9._:-]{1,64}( [A-Za-z0-9._:-]{1,64}){0,7})?$' || { echo "usage: esetlog set-tenant \"<identifier> [<identifier> ...]\"   (\"\" = accept any tenant; at most 8); the values are shown as tenant= in $META/eset-audit.log"; exit 1; }
+    t=$(printf '%s' "${2:-}" | tr -s ' ' | sed 's/^ //; s/ $//')   # no argument is no "": the usage, nothing changed
+    [ $# -ge 2 ] && re "$t" '^([A-Za-z0-9._:-]{1,64}( [A-Za-z0-9._:-]{1,64}){0,7})?$' || { echo "usage: esetlog set-tenant \"<identifier> [<identifier> ...]\"   (\"\" = accept any tenant; at most 8); the values are shown as tenant= in $META/eset-audit.log"; exit 1; }
     setcfg ESET_TENANT_ID "$t"; reload_receiver && c "ESET PROTECT tenant filter: ${t:-none (any tenant accepted)}"
 }
 

@@ -36,7 +36,7 @@ publish(){
   _vip=no; ha_has_vip && _vip=yes
   _ph=no; ha_identity_placeholder && _ph=yes
   _hold=no; [ -f "$VAR/hold" ] && _hold=yes
-  _hb=$(tail -n 1 /var/log/esetlog/heartbeat.log 2>/dev/null | cut -c1-20)
+  _hb=$(tail -c 8192 /var/log/esetlog/heartbeat.log 2>/dev/null | tr -d '\000' | tail -n 1 | cut -c1-20)
   jq -cn --arg node "${HA_MODE:-}" --arg role "$(ha_role)" --arg since "$(ha_role_since)" --arg check "$(cat "$RUN/check-reason" 2>/dev/null || echo ok)" \
     --arg rs "$_rs" --arg vip "$_vip" --arg agent "${_ag:-none}" --arg agentdown "$_ad" --arg idfp "$C_IDFP" --arg idver "$C_IDVER" \
     --arg idph "$_ph" --arg sdig "$C_SDIG" --arg sver "$(ha_settings_version)" --arg tasks "$C_TDIG" --arg upd "$(ha_upd)" \
@@ -98,17 +98,22 @@ handle(){ # handle <verb> <file>: prints the answer
       rm -rf "$_d" ;;
     tasks) merge_tasks "$2" ;;
     switchover) touch "$RUN/takeover-planned"; echo "OK node $ME takes over" ;;
+    # a window that runs already (a oneshot unit: activating) began without the request, and a start now would only
+    # be merged into it: said so (for an upgrade, the other node asks again once it has ended)
     update-start)
       if [ "$(ha_role)" = MASTER ]; then echo "ERROR node $ME is the active node"
-      elif systemctl -q is-active esetlog-update.service; then echo "OK the update is already running"
+      elif [ "$(systemctl is-active esetlog-update.service 2>/dev/null)" = activating ]; then
+        echo "OK the update is already running"
       else touch "$RUN/update-requested"; systemctl start --no-block esetlog-update.service && echo "OK update started on node $ME"; fi ;;
     # an upgrade package: checked with this node's own release key before it is kept
     upgrade-stage)
       _o=$(HA_FROM_PEER=1 /usr/local/sbin/esetlog-upgrade stage "$2" 2>&1 | tail -n 1); printf '%s\n' "$_o"
       # the other node upgrades to the version this node runs already: said in the window it starts next
       case "$_o" in "OK version "*" runs on this node already") touch "$RUN/upgrade-runs-here" ;; *) rm -f "$RUN/upgrade-runs-here" ;; esac ;;
+    # esetlog upgrade on the other node: a window that runs already takes no package staged after it began
     upgrade-start)
-      if systemctl -q is-active esetlog-update.service; then echo "OK the update window is already running"
+      if [ "$(systemctl is-active esetlog-update.service 2>/dev/null)" = activating ]; then
+        echo "OK the update window is already running"
       else systemctl start --no-block esetlog-update.service && echo "OK update window started on node $ME"; fi ;;
     *) echo "ERROR unknown request" ;;
   esac

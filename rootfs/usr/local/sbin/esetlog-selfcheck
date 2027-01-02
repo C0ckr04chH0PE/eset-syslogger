@@ -4,14 +4,18 @@
 # once per REPEAT_MIN minutes, and repairs what it can. Checks: ESET heartbeat (HEARTBEAT_MAX_MIN, once heartbeats
 # were seen; with ESET PROTECT and ESET Cloud Office Security both configured, of each on its own), a sender or event
 # type that came every day and fell silent (SILENCE_WARN_H; seen.sh, whose summary it keeps up to date), certificate
-# expiry (30 days), the event files against their seals (daily; seal.sh), receiver and delivery guard (restarted), the
-# agent and its reader (the feed not taken up), feeding paused long (PAUSE_WARN_MIN) or stalled, nothing confirmed
+# expiry (30 days), the event files against their seals (daily; seal.sh) and the hourly seals not made (esetlog-seal
+# failed), receiver and delivery guard (restarted), the agent (one that can neither enroll nor connect named as such)
+# and its reader (the feed not taken up), feeding paused long (PAUSE_WARN_MIN) or stalled, nothing confirmed
 # although the agent is connected (CONFIRM_WARN_MIN), the delivery guard off or on the system's view alone (daily),
 # event store near its cap, test sources, tenant pinning, the HA pair (services restarted), ESET's products on the
-# appliance, a package the appliance needs that is missing (packages.sh), a receiver that runs but does not listen.
+# appliance, a package the appliance needs that is missing (packages.sh), a receiver that runs but does not listen, a
+# configuration that does not parse (then nothing else).
 # shellcheck disable=SC2154  # D_at and L_conn come from delivery.sh
 set -u
-. /etc/esetlog/config 2>/dev/null || true
+# a configuration that does not parse would end this script here (dash stops on a syntax error in a dot script): it
+# is read only when it parses, and said below
+! sh -n /etc/esetlog/config 2>/dev/null || . /etc/esetlog/config 2>/dev/null || true
 . /usr/local/lib/esetlog/outage.sh
 . /usr/local/lib/esetlog/delivery.sh
 . /usr/local/lib/esetlog/guard.sh
@@ -35,6 +39,15 @@ warn(){ # warn <key> <message> [minutes]: report at most once per REPEAT_MIN (or
 clear(){ rm -f "$ST/$1"; }
 newest(){ stat -c %Y "$@" 2>/dev/null | sort -n | tail -n 1; }   # newest modification time of the files that exist
 
+# the configuration, edited by hand (sudoedit): one that does not parse stops every tool that reads it; nothing else
+# is checked with the defaults in its place
+if ! sh -n /etc/esetlog/config 2>/dev/null; then
+  m="/etc/esetlog/config does not parse (sh -n /etc/esetlog/config shows where)"
+  warn config "$m: the tools stop until it is corrected (sudoedit /etc/esetlog/config)"
+  exit 0
+fi
+clear config
+
 # the packages the appliance needs (packages.sh): one that is missing breaks a part without stopping a service
 pm=$(pkg_missing)
 if [ -n "$pm" ]; then warn packages "packages the appliance needs are missing: $pm ($(pkg_hint "$pm"))"; else clear packages; fi
@@ -46,8 +59,9 @@ case "$(systemctl is-active rsyslog 2>/dev/null)" in
   *) warn rsyslog "receiver (rsyslog) not active: restarting it"; systemctl reset-failed rsyslog 2>/dev/null; systemctl restart --no-block rsyslog ;;
 esac
 # a receiver that runs but does not listen on 6514 (its TLS driver or certificate could not be loaded: it goes on
-# without the listener and systemd reports it active); only once it has run for a minute, not during its start
-rs_at=$(systemctl show -p ActiveEnterTimestamp --value rsyslog 2>/dev/null); rs_since=""
+# without the listener and systemd reports it active); only once it has run for a minute, not during its start. The
+# time in UTC: date reads the abbreviations of some local zones wrongly or not at all
+rs_at=$(TZ=UTC systemctl show -p ActiveEnterTimestamp --value rsyslog 2>/dev/null); rs_since=""
 case "$rs_at" in ''|n/a) ;; *) rs_since=$(date -d "$rs_at" +%s 2>/dev/null) ;; esac   # date -d "" would be midnight
 if [ "$(systemctl is-active rsyslog 2>/dev/null)" = active ] && [ -n "$rs_since" ] && [ $(( $(date +%s) - rs_since )) -ge 60 ] &&
    ! ss -Hltn 'sport = :6514' 2>/dev/null | grep -q .; then
@@ -65,14 +79,20 @@ while { [ "$st" = deactivating ] || [ "$st" = activating ]; } && [ "$n" -lt 12 ]
 done
 case "$st" in
   active)
-    clear agent
+    clear agent; clear agent-enroll
     # its reader holds the feed file open (the guard repairs that itself; said here when it lasts)
     if feed_reader; then clear agentreader
     elif [ -n "$(find "$ESETLOG_FEED_CUR" -mmin +10 2>/dev/null)" ]; then
       warn agentreader "the Wazuh agent has not opened the feed file $(feed_current) for more than 10 minutes: the ESET events do not reach it ($(guard_version_note); journalctl -t esetlog-watchdog)"
     fi ;;
-  activating) warn agent "Wazuh agent starting for more than a minute" ;;
-  *) warn agent "Wazuh agent service not active: the ESET events wait in $LOGD within the retention" ;;
+  activating) clear agent-enroll; warn agent "Wazuh agent starting for more than a minute" ;;
+  # an agent that can neither enroll nor connect is not started (the condition of its unit): node B of a pair until
+  # node A sends the enrollment password with the pairing
+  *) if [ -s /var/ossec/etc/authd.pass ] || [ -s /var/ossec/etc/client.keys ]; then clear agent-enroll
+       warn agent "Wazuh agent service not active: the ESET events wait in $LOGD within the retention"
+     else clear agent
+       m="Wazuh agent not started: no enrollment password or key yet (node B: it comes from node A after the pairing;"
+       warn agent-enroll "$m otherwise esetlog set-enroll-password)"; fi ;;
 esac
 
 # ESET heartbeat: only after the first heartbeat ever (a fresh appliance has none); the rotated file counts too.
@@ -154,6 +174,12 @@ case "$vn" in "the agent's state file, the reader's statistics and the system's 
 # event store
 used=$(event_store_mb); cap="${EVENTS_MAX_MB:-4096}"
 if [ "${used:-0}" -gt $(( cap * 9 / 10 )) ]; then warn store "event store at ${used} MB of the ${cap} MB cap: oldest files are deleted early soon (lower RETENTION_DAYS or grow the disk)"; else clear store; fi
+# the hourly seals (esetlog-seal.timer): a run that could not make a seal leaves its unit failed until a later run
+# ends with 0. The check of an upgrade after its restart leaves that unit out (esetlog-upgrade): this warning says it
+if [ "$(systemctl is-active esetlog-seal.service 2>/dev/null)" = failed ]; then
+  m="the hourly seals of the event store are not made: esetlog-seal failed at its last run"
+  warn sealing "$m (journalctl -u esetlog-seal: an event file it cannot read, seals.log it cannot write, jq missing)"
+else clear sealing; fi
 # the seals of the event store (seal.sh): once a day every file against its seal and the chain of the seals; a
 # changed file or a broken chain is warned once a day (rule 100629) until a check finds everything as sealed
 if [ -z "$(find "$VAR/seal-verified" -mmin -1440 2>/dev/null)" ]; then
@@ -187,7 +213,11 @@ if ha_enabled; then
     if ha_peer_fresh 120; then
       clear ha-peer
       if [ "$(ha_peer idfp)" != "$(ha_identity_fp)" ]; then warn ha-cert "HA pair: the nodes present different certificates (esetlog ha status; esetlog ha sync)"; else clear ha-cert; fi
-      if [ "$(ha_peer sdig)" != "$(ha_settings_digest)" ]; then warn ha-settings "HA pair: the shared settings differ between the nodes (esetlog ha status; esetlog ha sync)"; else clear ha-settings; fi
+      # this node's digest as its pair daemon publishes it: the administrator's SSH keys are part of it, and this
+      # service does not see the home directories (ProtectHome)
+      if [ "$(ha_peer sdig)" != "$(jq -r '.sdig // empty' "$ESETLOG_HA_RUN/state.json" 2>/dev/null)" ]; then
+        warn ha-settings "HA pair: the shared settings differ between the nodes (esetlog ha status; esetlog ha sync)"
+      else clear ha-settings; fi
       # two versions for more than a quarter of an hour: an upgrade of the pair that stopped half-way (the standby
       # node upgrades first, so two versions for some minutes are as it should be)
       pv=$(ha_peer version); mv=$(cat /etc/esetlog/version 2>/dev/null); vs=/run/esetlog/ha-versions-since

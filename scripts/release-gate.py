@@ -5,7 +5,9 @@
 
 The commit defaults to HEAD, the repository to the one "origin" names. GitHub is asked for the workflow runs of
 exactly this commit: `checks` and `vm` must have ended with success (`vm` is started by hand for the commit), and
-`agent-contract` too when it ran for the commit (it runs when the delivery code changed). One line for each;
+`agent-contract` too when it ran for the commit (it runs when the delivery code changed; its weekly run, which tests
+the newest agent only, does not count; a run started by hand tests the newest agent too, and its result counts
+whole). One line for each;
 exit 0 when all are green, 1 when one failed, still runs or is missing, 2 when GitHub could not be asked.
 A public repository needs no token; GH_TOKEN or GITHUB_TOKEN is sent when set.
 """
@@ -52,6 +54,9 @@ def main():
         return 2
     newest = {}
     for run in sorted(runs, key=lambda r: r["created_at"]):
+        # the weekly run of agent-contract tests the newest agent only, not the versions this release names
+        if run["name"] in IF_RAN and run.get("event") == "schedule":
+            continue
         newest[run["name"]] = run
     print("commit %s of %s" % (sha, repo))
     rc = 0

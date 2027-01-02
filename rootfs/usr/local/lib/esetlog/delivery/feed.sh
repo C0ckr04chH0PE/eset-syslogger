@@ -52,10 +52,13 @@ feed_reader(){ # FR_pid, FR_fd: the process holding the current feed file open (
 
 dose_append(){ # dose_append <event file> <offset> <inode> <feed file> [rest]: appends the complete lines of <event
   # file> from <offset>, at most ESETLOG_DOSE_LINES of them and ESETLOG_DOSE_BYTES (a longer single line whole), to
-  # <feed file> in one write; with "rest" everything from <offset> to the end as one line, given a line end. The event
+  # <feed file> in one write; with "rest" everything from <offset> to the end as one line, given a line end. Of these
+  # only the lines that are one JSON object (from "{" to "}", as the receiver writes every line) go to the feed: the
+  # agent forwards nothing else and would not count it, so a line cut by a writer that stopped, or one that a power
+  # cut left with zero bytes, is passed over (the position still moves past it; a dose may write nothing). The event
   # file is read only while it is the regular file of that inode, the feed file written only while it exists, neither
-  # through a symbolic link. Prints "<bytes taken> <lines> <bytes written>", nothing when no complete line is there
-  # yet. perl is Essential in Debian.
+  # through a symbolic link. Prints "<bytes taken> <lines written> <bytes written> <lines passed over>", nothing when
+  # no complete line is there yet. perl is Essential in Debian.
   perl -e '
     use Fcntl qw(O_RDONLY O_WRONLY O_APPEND O_NOFOLLOW O_NONBLOCK);
     my ($src, $off, $ino, $maxb, $maxl, $dst, $rest) = @ARGV;
@@ -75,17 +78,20 @@ dose_append(){ # dose_append <event file> <offset> <inode> <feed file> [rest]: a
       }
     }
     exit 0 if $end == 0;
-    my $out_buf = substr($buf, 0, $end) . $add;
+    my @a = split(/(?<=\n)/, substr($buf, 0, $end) . $add);
+    my @l = grep { /\A\{.*\}[ \t\r]*\n\z/s } @a;
+    my $out_buf = join("", @l); $lines = scalar @l;
     sysopen(my $out, $dst, O_WRONLY | O_APPEND | O_NOFOLLOW) or exit 4; binmode($out);
     my $w = syswrite($out, $out_buf); exit 5 unless defined $w && $w == length($out_buf);
     close($out) or exit 6;
-    print "$end $lines " . length($out_buf) . "\n";' \
+    print "$end $lines " . length($out_buf) . " " . (@a - @l) . "\n";' \
     "$1" "$2" "$3" "$ESETLOG_DOSE_BYTES" "$ESETLOG_DOSE_LINES" "$4" "${5:-}"
 }
 feed_once(){ # one dose from the oldest event file with complete lines not fed yet into the current feed file: 0 fed,
   # 1 nothing to feed, 2 the feed file is not as the guard left it or a dose could not be written whole (FO_WHY; a
   # rewind is due). A file whose rest is a line without its end is passed over while it may still grow; an older one
-  # that has not grown for 2 minutes (its writer ended in the middle of a line) gives that rest as a line of its own.
+  # that has not grown for 2 minutes (its writer ended in the middle of a line) gives that rest as a line of its own,
+  # which dose_append passes over (it is no JSON object) and the position moves to the end of the file.
   FO_WHY=""
   _of=$(feed_current); if [ -z "$_of" ] || [ ! -f "$_of" ]; then FO_WHY="the feed file $_of is missing"; return 2; fi
   feed_dose
@@ -100,7 +106,11 @@ feed_once(){ # one dose from the oldest event file with complete lines not fed y
     _oa=$(dose_append "$_op" "$_oo" "$_oi" "$_of") || { FO_WHY="a dose of $_op could not be written to $_of (exit $?)"; return 2; }
     if [ -z "$_oa" ] && [ "$_op" != "$_on" ] && [ $(( $(date +%s) - $(stat -c %Y "$_op" 2>/dev/null || echo 0) )) -ge 120 ]; then
       _oa=$(dose_append "$_op" "$_oo" "$_oi" "$_of" rest) || { FO_WHY="a dose of $_op could not be written to $_of (exit $?)"; return 2; }
-      logger -t esetlog-watchdog "WARNING: $_op ends in a line without its end (its writer stopped there): fed as it is"
+      _ow="passed over"; [ "${_oa##* }" != 0 ] || _ow="fed as it is (it looks like a JSON object)"
+      logger -t esetlog-watchdog "WARNING: $_op ends in a line without its end (its writer stopped there): $_ow"
+    elif [ -n "$_oa" ] && [ "${_oa##* }" != 0 ]; then
+      _ow="cut by a writer that stopped, or zero bytes after a power cut"
+      logger -t esetlog-watchdog "WARNING: ${_oa##* } line(s) of $_op are not JSON objects ($_ow): passed over"
     fi
     [ -n "$_oa" ] || continue
     # shellcheck disable=SC2086

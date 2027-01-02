@@ -6,6 +6,10 @@
 # esetlog-firstboot installs what is missing itself and does not finish without every package of pkg_required; the
 # update window installs a package that is missing later (docs/OPERATIONS.md, "Troubleshooting").
 ESETLOG_BASE_PACKAGES="rsyslog rsyslog-openssl nftables chrony jq ca-certificates"
+# the ones the installer medium carries, so that a first boot no mirror answered still loads its fallback ruleset:
+# nftables and what the pinned Debian image lacks for it (build-iso.sh takes them from the snapshot of build.env)
+# shellcheck disable=SC2034  # read by esetlog-firstboot and installer/build-iso.sh
+ESETLOG_MEDIUM_PACKAGES="nftables libnftables1 libjansson4"
 # the ones esetlog-harden installs for the CIS settings
 ESETLOG_HARDEN_PACKAGES="libpam-pwquality auditd audispd-plugins acl cron"
 

@@ -12,9 +12,15 @@
 # address over first when its update restarts the receiver or the machine, and does not update when the standby node
 # did not come back healthy (docs/HA.md, "Updates"). A new kernel gets ESET's kernel modules built and signed before
 # the restart (esetlog-edr kernel).
-# First of all, on every node and in every window: a package the appliance needs that is missing (packages.sh; a
-# first boot whose Debian mirror did not answer, before version 1.5.0, or a package removed by hand) is installed, and
-# the restart it needs is noted as due (the pair's own steps need jq, so this comes before them).
+# First of all, on every node and in every window: an apt run cut off inside dpkg (a power cut or a restart during a
+# window, an upgrade or esetlog-harden) is finished, since every later install and dist-upgrade stops until it is; and
+# a package the appliance needs that is missing (packages.sh; a first boot whose Debian mirror did not answer, before
+# version 1.5.0, or a package removed by hand) is installed, and the restart it needs is noted as due (the pair's own
+# steps need jq, so this comes before them). A package whose unpacking such a cut ended (half-installed) is installed
+# again before the dist-upgrade and counts as changed, as does one whose configuration the cut ended (a new kernel:
+# the restart, and ESET's kernel modules); one whose removal it ended is left to apt, which finishes the removal. The
+# Wazuh agent left half-installed (a cut of esetlog agent-upgrade) is an error that names the remedy: no source of the
+# window has it, and apt installs nothing until it is installed again.
 set -u
 export DEBIAN_FRONTEND=noninteractive
 . /etc/esetlog/config 2>/dev/null || true
@@ -29,7 +35,7 @@ mkdir -p /run/esetlog; exec 9> /run/esetlog/update.lock
 flock -n 9 || { log "an update window is already running"; exit 0; }
 T="$(mktemp -d)"; trap 'rm -rf "$T"; /usr/local/sbin/esetlog-open-mirrors --close' EXIT
 DUE=/run/esetlog/reboot-due
-CHANGED=""; NEED_REBOOT=0
+CHANGED=""; NEED_REBOOT=0; DONE=""
 # a staged upgrade of the appliance (esetlog-upgrade)
 UPG=""; UPGRADED=""
 if /usr/local/sbin/esetlog-upgrade pending 2>/dev/null; then UPG=$(cat /var/lib/esetlog/upgrade/staged.version); fi
@@ -43,16 +49,37 @@ apt_index(){ # apt-get update; every warning counts as a failure
   if apt-get -q -o APT::Update::Error-Mode=any update > "$T/update.out" 2>&1 && ! grep -qE '^(W|E):' "$T/update.out"; then cat "$T/update.out" >> "$LOG"; return 0; fi
   cat "$T/update.out" >> "$LOG"; log "ERROR: apt-get update failed or reported warnings (mirror unreachable or blocked? details in $LOG)"; return 1
 }
+half_installed(){ # the packages a cut left half-installed while dpkg unpacked them (selected for installation or
+  # held), on one line; the Wazuh agent aside (no source of the window has it: see the end). One whose removal a cut
+  # ended is selected for removal: apt finishes that at its next install or dist-upgrade, and it is not installed again
+  dpkg-query -W -f '${db:Status-Want} ${db:Status-Status} ${Package}\n' 2>/dev/null | awk '$2 == "half-installed" &&
+    ($1 == "install" || $1 == "hold") && $3 != "wazuh-agent" {printf "%s%s", s, $3; s = " "}'; }
+needs_restart(){ # needs_restart <packages>: one of them is the kernel, libc, OpenSSL (libssl), rsyslog, nftables or
+  # systemd; wazuh-agent changes here only when its hold was lifted by hand
+  printf '%s' "$1" | tr ' ' '\n' | grep -qE '^(linux-image-|libc6|libssl|rsyslog|nftables|systemd|wazuh-agent)'; }
 run_update(){ # dist-upgrade; sets CHANGED and NEED_REBOOT
   dpkg-query -W -f '${Package} ${Version}\n' | sort > "$T/before"
+  # what a cut left half-installed first: apt does not always install it again by itself, and an upgrade that needs
+  # it fails until then (a new kernel's metapackage). The same packages again, without what they recommend
+  _ri=$(half_installed)
+  if [ -n "$_ri" ]; then
+    log "packages a cut left half-installed: $_ri; installing them again"
+    # shellcheck disable=SC2086
+    if ! apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --reinstall \
+         --no-install-recommends $_ri >>"$LOG" 2>&1; then
+      log "ERROR: the packages a cut left half-installed could not be installed again: $_ri (details in $LOG)"; return 1
+    fi
+  fi
   if ! apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade >>"$LOG" 2>&1; then
     log "ERROR: apt-get dist-upgrade failed (details in $LOG)"; return 1; fi
   apt-get -y -q autoremove --purge >>"$LOG" 2>&1; apt-get clean
   dpkg-query -W -f '${Package} ${Version}\n' | sort > "$T/after"
-  CHANGED="$(grep -vxF -f "$T/before" "$T/after" | awk '{print $1}' | tr '\n' ' ')"
+  # what changed, with what was installed again and what dpkg --configure -a finished (in the same version as before)
+  # shellcheck disable=SC2086
+  CHANGED="$({ printf '%s\n' $DONE $_ri; grep -vxF -f "$T/before" "$T/after" | awk '{print $1}'; } | grep -v '^$' |
+    sort -u | tr '\n' ' ')"
   if [ -n "$CHANGED" ]; then log "updated: $CHANGED"; else log "no new packages"; fi
-  # libssl is OpenSSL; wazuh-agent changes here only when its hold was lifted by hand
-  printf '%s' "$CHANGED" | tr ' ' '\n' | grep -qE '^(linux-image-|libc6|libssl|rsyslog|nftables|systemd|wazuh-agent)' && NEED_REBOOT=1
+  needs_restart "$CHANGED" && NEED_REBOOT=1
   [ -f /run/reboot-required ] && NEED_REBOOT=1
   # ESET's kernel modules for a new kernel, built and signed before the restart
   if printf '%s' "$CHANGED" | grep -q 'linux-image-' && [ -x /usr/local/sbin/esetlog-edr ]; then /usr/local/sbin/esetlog-edr kernel >>"$LOG" 2>&1 || log "warning: ESET's kernel modules for the new kernel: see $LOG"; fi
@@ -74,8 +101,13 @@ repair_packages(){ # the packages the appliance needs from the Debian mirror tha
   # shellcheck disable=SC2046  # one word per package
   _rp=$(pkg_missing $(pkg_debian)); [ -n "$_rp" ] || return 0
   log "packages the appliance needs are missing: $_rp; installing them"
+  # cron without what it recommends (a mail server, exim4, for the output of its jobs), as esetlog-harden installs it;
+  # --reinstall: one that a cut left half-installed (dpkg counts it as missing) is installed again
+  _ai="apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --reinstall"
+  _rpo=""; _rpc=""; for _p in $_rp; do if [ "$_p" = cron ]; then _rpc=cron; else _rpo="$_rpo $_p"; fi; done
   # shellcheck disable=SC2086
-  if open_mirrors && apt_index && apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $_rp >>"$LOG" 2>&1; then
+  if open_mirrors && apt_index && { [ -z "$_rpo" ] || $_ai $_rpo >>"$LOG" 2>&1; } &&
+     { [ -z "$_rpc" ] || $_ai --no-install-recommends cron >>"$LOG" 2>&1; }; then
     log "installed the missing packages: $_rp (a restart is due: the services start with them)"
     [ -f "$DUE" ] || { mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; }
   else
@@ -86,6 +118,11 @@ reboot_or_defer(){ # reboot_or_defer [ha]: the restart a window owes, or why it 
   [ -f "$DUE" ] || return 0
   if outage_in_progress && [ -z "$UPGRADED" ]; then
     log "reboot deferred: the delivery guard holds the events back while the manager does not answer; it is retried in the next window"
+  # a node of the pair that took the shared address during its window (the other node failed meanwhile) hands it over
+  # before it restarts, and keeps it when the other node does not take it
+  elif [ "${1:-}" = ha ] && [ "$(ha_role)" = MASTER ] &&
+       ! /usr/local/sbin/esetlog-ha switchover --wait 300 --reason "update window: restart" >>"$LOG" 2>&1; then
+    log "reboot deferred: this node holds the shared address and the other node did not take it (next window)"
   elif [ "${AUTO_REBOOT:-yes}" = "yes" ] || [ -n "$UPGRADED" ]; then
     [ "${1:-}" = ha ] && { touch "$ESETLOG_HA_VAR/update-verify"; ha_upd_set rebooting; }
     if [ -n "$UPGRADED" ]; then log "rebooting: the appliance was upgraded to version $UPGRADED"
@@ -146,8 +183,20 @@ standby_window(){
 upgrade_active(){ # the active node of a pair with a staged upgrade: the standby node upgrades first
   other=$(ha_other | tr 'ab' 'AB')
   ha_peer_fresh 15 || { log "HA pair: node $other does not answer: the upgrade to $UPG waits until it does"; exit 1; }
-  t0=$(date +%s)
-  a=$(ha_request update-start 2>&1 | head -n 1); log "HA pair: asked node $other to upgrade to $UPG first: $a"
+  # the other node installs the upgrade only in a window this node asks for: a window of its own that runs (its timer
+  # started it) installs none, so this node asks once that one has ended (at most an hour, 15 s steps)
+  n=0; said=no
+  while :; do
+    case "$(ha_peer upd)" in "running $today "*|"rebooting $today "*) runs=yes ;; *) runs=no ;; esac
+    if [ "$runs" = no ] || [ "$n" -ge 240 ]; then
+      t0=$(date +%s); a=$(ha_request update-start 2>&1 | head -n 1)
+      # a window that began a moment ago, before its state tells: its answer does
+      case "$a" in "OK the update is already running"*) [ "$n" -lt 240 ] || break ;; *) break ;; esac
+    fi
+    [ "$said" = yes ] || log "HA pair: node $other runs an update window of its own: the upgrade waits for its end"
+    said=yes; sleep 15; n=$((n + 1))
+  done
+  log "HA pair: asked node $other to upgrade to $UPG first: $a"
   n=0; u=""
   while [ "$n" -lt 240 ]; do                      # at most an hour (15 s steps); only a result after the request counts
     u=$(ha_peer upd); ut=$(printf '%s' "$u" | cut -d' ' -f3); case "$ut" in ''|*[!0-9]*) ut=0 ;; esac
@@ -186,19 +235,33 @@ active_window(){
       if ! ha_peer_fresh 15; then log "HA pair: node $other does not answer: this node updates alone and does not restart"; single alone; fi
       t0=$(date +%s); a=$(ha_request update-start 2>&1 | head -n 1); log "HA pair: asked node $other to update first: $a" ;;
   esac
+  # a result counts with the date of this window or the date now: one written after midnight carries the next day's
   n=0
   while [ "$n" -lt 240 ]; do                      # at most an hour (15 s steps)
-    u=$(ha_peer upd); ut=$(printf '%s' "$u" | cut -d' ' -f3); case "$ut" in ''|*[!0-9]*) ut=0 ;; esac
-    case "$u" in "done-ok $today "*|"failed $today "*) break ;; "skipped $today "*) [ "$ut" -lt "$t0" ] || break ;; esac
+    u=$(ha_peer upd); ut=$(printf '%s' "$u" | cut -d' ' -f3); case "$ut" in ''|*[!0-9]*) ut=0 ;; esac; d=$(date +%F)
+    case "$u" in "done-ok $today "*|"failed $today "*|"done-ok $d "*|"failed $d "*) break ;;
+      "skipped $today "*|"skipped $d "*) [ "$ut" -lt "$t0" ] || break ;; esac
     sleep 15; n=$((n + 1))
   done
-  case "$(ha_peer upd)" in
-    "done-ok $today "*) log "HA pair: node $other is updated and healthy" ;;
-    "failed $today "*) ha_upd_set skipped "the other node failed"; log "UPDATE STOPPED: node $other did not come back healthy after its update ($(ha_peer upd | cut -d' ' -f4-)); this node does not update today"; exit 1 ;;
+  d=$(date +%F); u=$(ha_peer upd)
+  case "$u" in
+    "done-ok $today "*|"done-ok $d "*) log "HA pair: node $other is updated and healthy" ;;
+    "failed $today "*|"failed $d "*)
+      ha_upd_set skipped "the other node failed"; w=$(printf '%s' "$u" | cut -d' ' -f4-)
+      log "UPDATE STOPPED: node $other did not come back healthy after its update ($w); this node does not update today"
+      exit 1 ;;
     *) ha_upd_set skipped "no result from the other node"; log "UPDATE STOPPED: no result of node $other's update within an hour; this node does not update today"; exit 1 ;;
   esac
   open_mirrors && apt_index || { ha_upd_set failed "apt"; exit 1; }
-  pending=$(apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade 2>/dev/null | awk '/^Inst /{print $2}' | tr '\n' ' ' | sed 's/ $//')
+  # what apt cannot plan (a package it has no archive for, half-installed: the Wazuh agent) is not "nothing to install"
+  if ! _sim=$(apt-get -s -o Dpkg::Options::=--force-confdef dist-upgrade 2>&1); then
+    printf '%s\n' "$_sim" >> "$LOG"; log "ERROR: apt-get dist-upgrade cannot be planned (details in $LOG)"
+    ha_upd_set failed "apt"; exit 1
+  fi
+  pending=$(printf '%s\n' "$_sim" | awk '/^Inst /{print $2}' | tr '\n' ' ' | sed 's/ $//')
+  # with what run_update installs again (half-installed) and what dpkg --configure -a finished: it counts both
+  pending=$(printf '%s %s %s' "$pending" "$(half_installed)" "$DONE" | tr ' ' '\n' | awk 'NF && !seen[$0]++' |
+    tr '\n' ' ' | sed 's/ $//')
   crit=$(printf '%s' "$pending" | tr ' ' '\n' | grep -E "$ESETLOG_HA_CRITICAL" | tr '\n' ' ' | sed 's/ $//')
   # a restart owed from before (deferred by an earlier window, or asked for by a package) is made in this window too
   if [ -f /run/reboot-required ] && [ ! -f "$DUE" ]; then mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; fi
@@ -221,6 +284,33 @@ active_window(){
   ha_upd_set done-ok "${CHANGED:+updated}"; exit 0
 }
 
+# an apt run cut off inside dpkg leaves its journal behind: every later apt-get install and dist-upgrade stops with
+# "dpkg was interrupted" until the configuration it began is finished (nothing to do when none is pending). What it
+# finishes counts as changed in this window (run_update): a kernel whose configuration the cut ended notes the
+# restart here, and gets ESET's kernel modules with the update
+_st=$(dpkg-query -W -f '${db:Status-Status} ${Package}\n' 2>/dev/null)
+_pend=$(printf '%s\n' "$_st" |
+  awk '$1 ~ /^(unpacked|half-configured|triggers-awaited)$/ {printf "%s%s", s, $2; s = " "}')
+dpkg --configure -a --force-confdef --force-confold >>"$LOG" 2>&1 ||
+  log "ERROR: dpkg --configure -a failed (details in $LOG)"
+if [ -n "$_pend" ]; then
+  # shellcheck disable=SC2086
+  _left=" $(pkg_missing $_pend) "
+  for _p in $_pend; do case "$_left" in *" $_p "*) ;; *) DONE="${DONE:+$DONE }$_p" ;; esac; done
+  if [ -n "$DONE" ]; then
+    log "dpkg --configure -a finished what a cut left unconfigured: $DONE"
+    if needs_restart "$DONE" && [ ! -f "$DUE" ]; then mkdir -p /run/esetlog; date -u +%FT%TZ > "$DUE"; fi
+  fi
+fi
+# the Wazuh agent half-installed: a cut of esetlog agent-upgrade, the only apt run that installs it after the first
+# start. No source of the window has it (only agent-upgrade opens Wazuh's repository), and apt installs and upgrades
+# nothing until it is installed again: agent-upgrade with the version it had (WAZUH_VERSION, which that command
+# changes only once it has installed a version) installs it again
+if printf '%s\n' "$_st" | grep -qx 'half-installed wazuh-agent'; then
+  _m="the Wazuh agent was left half-installed (an esetlog agent-upgrade that a power cut or a restart ended)"
+  log "ERROR: $_m: apt installs and updates nothing until it is installed again:" \
+    "sudo esetlog agent-upgrade ${WAZUH_VERSION:-<version>}"
+fi
 repair_packages || true
 if ha_enabled && ha_paired; then
   case "$(ha_role)" in

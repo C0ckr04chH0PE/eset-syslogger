@@ -14,7 +14,8 @@
 #   2. downloads SHA256SUMS, SHA256SUMS.asc and the signed upgrade package of the release;
 #   3. checks the signature of SHA256SUMS with the keys in the tag's own tree (release-key.pgp) and names the key
 #      that signed: compare it with the fingerprints in RELEASING.md;
-#   4. builds with the tag's installer/build-iso.sh (its pinned inputs, the agent named above);
+#   4. builds with the tag's installer/build-iso.sh (its pinned inputs, not those of the environment, and the agent
+#      named above);
 #   5. compares: the ISO, its package list, its build-info and the list of its components (CycloneDX) with
 #      SHA256SUMS, the list of an appliance's components made again from the published package list, the files for
 #      the Wazuh manager in the tree with SHA256SUMS, and the package the build wrote with what the release's
@@ -69,9 +70,14 @@ if ! grep -q 'includes.chroot -type f -exec chmod 0644' "$W/src/installer/build-
   find "$W/src" -path "$W/src/.git" -prune -o -type f -exec chmod 0777 {} +
 fi
 echo "== the build, with the Wazuh agent $AGENT (several minutes)"
-( cd "$W/src" && WAZUH_AGENT_VERSION="$AGENT" bash installer/build-iso.sh ) > "$W/build.log" 2>&1; built=$?
+# the tag's pinned inputs only: a build variable of this shell (build.env and build-iso.sh let the environment win;
+# SOURCE_DATE_EPOCH from nix-shell, a version left from trying an upgrade) would give other files
+( cd "$W/src" && env -u SOURCE_DATE_EPOCH -u DEBIAN_SNAPSHOT -u DEBIAN_IMAGE_URL -u DEBIAN_IMAGE_SHA512 -u BUILD_IMAGE \
+    -u ESETLOG_VERSION -u UPDATE_ONLY -u UPDATE_MIN_FROM -u ESETLOG_TEST_BUILD WAZUH_AGENT_VERSION="$AGENT" \
+    bash installer/build-iso.sh ) > "$W/build.log" 2>&1; built=$?
 # the build's container wrote its files as root: they go back to the user who runs this, who can then delete them
-( # shellcheck source=/dev/null
+( unset BUILD_IMAGE
+  # shellcheck source=/dev/null
   . "$W/src/installer/build.env"; MSYS_NO_PATHCONV=1 docker run --rm -v "$(dv "$W"):/w" "$BUILD_IMAGE" chown -R "$(id -u):$(id -g)" /w/src ) >/dev/null 2>&1 || true
 [ "$built" = 0 ] || { tail -n 15 "$W/build.log"; echo "the build failed (log: $W/build.log)"; exit 2; }
 tail -n 4 "$W/build.log" | sed 's/^/   /'

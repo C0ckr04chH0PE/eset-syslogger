@@ -7,7 +7,7 @@ This document describes the workflow where the seed is generated on a build host
 
 | Interface | Purpose | Traffic |
 |---|---|---|
-| `eth0` (WAN/DMZ) | reachable from ESET's data-center addresses on 6514/tcp, outbound DNS/NTP and Debian mirrors (update window) | inbound only from `ESET_SYSLOG_SOURCES` and `ECOS_SOURCES` (+ `TEST_SOURCES`), outbound only to `DNS_SERVERS`, `NTP_SERVERS`, resolved `APT_MIRRORS` (and packages.wazuh.com for `esetlog agent-upgrade` and, in this workflow, the first boot) |
+| `eth0` (WAN/DMZ) | reachable from ESET's data-center addresses on 6514/tcp, outbound DNS/NTP and Debian mirrors (update window) | inbound only from `ESET_SYSLOG_SOURCES` and `ECOS_SOURCES` (+ `TEST_SOURCES`), outbound only to `DNS_SERVERS`, `NTP_SERVERS`, resolved `APT_MIRRORS` (and packages.wazuh.com for `esetlog agent-upgrade`, and at the first boot: always in this workflow, with the installer ISO when another agent version was chosen in the wizard or the answers file) |
 | `eth1` (LAN) | Wazuh manager or cluster nodes, optional administrative SSH | outbound 1514/1515 tcp to the addresses in `WAZUH_MANAGER`, inbound 22/tcp from `SSH_ALLOWED_FROM` (if enabled) |
 
 * ESET needs a **fixed public IPv4**: either the appliance's `eth0` carries it, or an edge device forwards 6514/tcp to
@@ -27,7 +27,8 @@ This document describes the workflow where the seed is generated on a build host
 ## 2. Build
 
 ```bash
-cp config.env.example config.env     # edit: FQDN, WAN/LAN, WAZUH_*, ESET_SYSLOG_SOURCES and/or ECOS_SOURCES, DNS/NTP, SSH (optional)
+cp config.env.example config.env     # edit: FQDN, WAN/LAN, WAZUH_*, ESET_SYSLOG_SOURCES and/or ECOS_SOURCES,
+                                     # DNS/NTP, SSH (optional)
 ./build.sh --check                    # tools and configuration sanity
 ./build.sh                            # full build: out/
 ```
@@ -64,15 +65,18 @@ VM and its seed copy again).
 
 ## 4. First boot
 
-1. cloud-init applies the network configuration (interfaces matched by MAC), stops and masks the image's SSH
-   server, installs the base packages from the configured Debian mirror, `APT_MIRRORS` (before the firewall is
-   loaded, with no inbound service listening), unpacks the appliance payload and runs `esetlog-firstboot`: firewall
-   first, then the Wazuh agent (from packages.wazuh.com, verified by apt with the repository key shipped in the
-   appliance; the installer ISO carries the package instead), rsyslog, hardening, timers; then it reboots. It does
-   not finish while a package the appliance needs is missing: base packages that the package stage could not
-   install (no mirror answered) it installs itself, and a failure leaves a FIRST BOOT FAILED line on the banner and
-   no reboot. Once the cause is fixed, `sudo esetlog firstboot-retry` runs it again and restarts the appliance
-   when it has finished.
+1. cloud-init applies the network configuration (interfaces matched by MAC), stops and masks the image's SSH server,
+   installs the base packages from the configured Debian mirror, `APT_MIRRORS` (before the firewall is loaded, with
+   no inbound service listening), unpacks the appliance payload and runs `esetlog-firstboot`: firewall first (only
+   what the package stage could not install and what a power cut or a restart left half-installed while dpkg unpacked
+   it come before it, under the same conditions), then the Wazuh agent (from packages.wazuh.com, verified by apt with
+   the repository key shipped in the appliance; the installer ISO carries the package instead), rsyslog, hardening,
+   timers; then it reboots. It does not finish while a package the appliance needs is missing: base packages that the
+   package stage could not install (no mirror answered) it installs itself, with the Debian updates of that stage,
+   and a failure leaves a FIRST BOOT FAILED line on the banner and no reboot; so does a first boot that a restart, a
+   power cut or a shutdown ended, from the next boot on. Once the cause is fixed, `sudo esetlog firstboot-retry` runs
+   it again (as every run of the first boot, it first finishes what such a cut left unfinished in dpkg and installs
+   again what it left half-installed while dpkg unpacked it) and restarts the appliance when it has finished.
 2. On the second boot `esetlog-trim` removes cloud-init, netplan and python (unless a protected package depends on
    them) and the appliance settles. Total time: 2-6 minutes depending on the mirror speed (an appliance installed
    from the ISO shows a notice and its progress on the console meanwhile, see [INSTALLER.md](INSTALLER.md)).
@@ -87,9 +91,9 @@ present, and the agent reads the feed (`esetlog doctor`: "the Wazuh agent reads 
 ## 5. Verify from both sides
 
 * From an allowed address (`TEST_SOURCES`): `tests/send-test-event.sh <appliance> 6514 out/ca.pem <FQDN>` produces two
-  `Threat_Event` alerts (rule 100516, the EICAR test file) on the manager, one HEARTBEAT line in `/var/log/esetlog/heartbeat.log`. With a
-  CA file it verifies the chain and the name (the `<FQDN>` argument, an IPv4 address included) the way ESET does,
-  and it exits non-zero when the connection or the verification fails.
+  `Threat_Event` alerts (rule 100516, the EICAR test file) on the manager, one HEARTBEAT line in
+  `/var/log/esetlog/heartbeat.log`. With a CA file it verifies the chain and the name (the `<FQDN>` argument, an IPv4
+  address included) the way ESET does, and it exits non-zero when the connection or the verification fails.
 * From the internet: `tests/public-check.sh <public-ip>` must show no ping replies, no TCP connections on
   6514/22/80/443/1514/1515; it exits 1 when a node got a reply or a check did not complete. It sends the address to
   check-host.net and Shodan InternetDB.
@@ -106,9 +110,9 @@ present, and the agent reads the feed (`esetlog doctor`: "the Wazuh agent reads 
 * Certificate renewal: the same procedure (the CA stays, ESET keeps trusting it). Renew before `CERT_DAYS` expires;
   `esetlog status` and the banner show the expiry date.
 * Everything else is changed on the appliance with the `esetlog` commands ([OPERATIONS.md](OPERATIONS.md)):
-  `set-region`, `set-ecos-region`, `set-sources`, `set-test-sources`, `set-tenant`, `set-wazuh`, `set-agent-name`, `set-retention`,
-  `ssh-enable`, `ssh-keys-only`, `ssh-disable`. Network addressing, DNS and NTP have no command: redeploy, or edit
-  the files in `/etc/systemd/network/` (and `/etc/chrony/chrony.conf` for NTP) together with the same values in
+  `set-region`, `set-ecos-region`, `set-sources`, `set-test-sources`, `set-tenant`, `set-wazuh`, `set-agent-name`,
+  `set-retention`, `set-dns`, `set-ntp`, `ssh-enable`, `ssh-keys-only`, `ssh-disable`. Network addressing has no
+  command: redeploy, or edit the files in `/etc/systemd/network/` together with the same values in
   `/etc/esetlog/config`, then run `esetlog fw-reload` and reboot.
 * Rebuilding a fresh appliance under the same Wazuh agent name: remove the old agent on the manager first
   (`manage_agents -r <id>`).

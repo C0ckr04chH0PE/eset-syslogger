@@ -6,8 +6,13 @@
 
 # --- health check and role changes (keepalived) ---------------------------------------------------------------
 agent_status(){ # connected when the agent's state file or its connection to a node (as ss shows it) says so; the
-  # state file's word otherwise (its name began with ossec- before Wazuh 4.2)
-  _as=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state /var/ossec/var/run/ossec-agentd.state 2>/dev/null | head -n 1)
+  # state file's word otherwise (its name began with ossec- before Wazuh 4.2). The file keeps its last word after a
+  # power cut, a failed start or a stop: it counts only while the agent's unit is active
+  _as=""
+  if [ "$(systemctl is-active wazuh-agent 2>/dev/null)" = active ]; then
+    _as=$(awk -F"'" '/^status=/{print $2}' /var/ossec/var/run/wazuh-agentd.state \
+      /var/ossec/var/run/ossec-agentd.state 2>/dev/null | head -n 1)
+  fi
   if [ "$_as" = connected ] || ss -Htn state established '( dport = :1514 )' 2>/dev/null | grep -q .; then echo connected; else echo "${_as:-disconnected}"; fi
 }
 # check: keepalived's health check: exit 0 when this node may hold the shared address, else exit 1
@@ -34,6 +39,13 @@ check(){
     if ! arping -D -q -c 2 -w 2 -I eth0 "$(ha_vip_ip)" >/dev/null 2>&1; then
       _why="the shared address also answers from another machine"; echo $(( $(now) + 300 )) > "$VAR/yield-until"; fi
   fi
+  # ... and does not take it while it answers from there and node A is silent on the channel (the LAN between the
+  # nodes cut: no VRRP either, and node A would announce the address again only at its next refresh). A node A that
+  # failed stops answering, and node B takes over; before the first contact (no peer.json) node B does not look
+  if [ -z "$_why" ] && [ "${HA_MODE:-}" = b ] && [ "$(ha_role)" != MASTER ] && [ -s "$RUN/peer.json" ] &&
+     ! ha_peer_fresh 15 && command -v arping >/dev/null 2>&1 &&
+     ! arping -D -q -c 2 -w 2 -I eth0 "$(ha_vip_ip)" >/dev/null 2>&1; then
+    _why="the shared address answers from another machine and node $OT does not answer on the channel"; fi
   if [ -n "$_why" ]; then printf '%s\n' "$_why" > "$RUN/check-reason.new" 2>/dev/null && mv -f "$RUN/check-reason.new" "$RUN/check-reason"; return 1; fi
   rm -f "$RUN/check-reason"; return 0
 }
@@ -103,6 +115,8 @@ notify(){ # notify <INSTANCE|GROUP> <name> <MASTER|BACKUP|FAULT|STOP> <priority>
     *) _m="role $_st" ;;
   esac
   ha_log "$_m"
-  ( /usr/local/sbin/esetlog-banner >/dev/null 2>&1 & ) 2>/dev/null
+  # the console follows the role, but not during the first start: its notice and steps stay on the screen until its
+  # restart (keepalived starts while the first start installs it; a failed one keeps its FIRST BOOT FAILED screen)
+  [ ! -f /etc/esetlog/state/firstboot.done ] || ( /usr/local/sbin/esetlog-banner >/dev/null 2>&1 & ) 2>/dev/null
   return 0
 }

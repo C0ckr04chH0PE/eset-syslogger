@@ -16,7 +16,9 @@ mkdir -p "$RUND"
 rm -f "$RUND/reconnected-since"
 date +%s > "$RUND/agent-started"                                     # the guard gives the handshake its time
 [ -d /var/ossec/etc ] || exit 0                                      # agent not installed yet
-. /etc/esetlog/config 2>/dev/null || true
+# a configuration that does not parse would end this shell and so the agent's start: the agent then starts with the
+# nodes of its own configuration (esetlog and doctor name the file)
+! sh -n /etc/esetlog/config 2>/dev/null || . /etc/esetlog/config 2>/dev/null || true
 . /usr/local/lib/esetlog/nodes.sh
 . /usr/local/lib/esetlog/outage.sh
 . /usr/local/lib/esetlog/delivery.sh

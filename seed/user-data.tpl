@@ -6,6 +6,11 @@
 # systemd reload of the package stage, is masked
 bootcmd:
   - [ systemctl, mask, --now, ssh.service, ssh.socket ]
+  # a first start that a restart, a power cut or a shutdown ended (no marker of its own): FIRST BOOT FAILED from then on
+  - [ sh, -c, "[ ! -e /var/log/esetlog/firstboot.log ] || [ -e /etc/esetlog/state/firstboot.done ] ||
+      [ -e /etc/esetlog/state/firstboot.failed ] || { date -Iseconds > /etc/esetlog/state/firstboot.failed;
+      date '+[firstboot %H:%M:%S] FAILED: a restart, a power cut or a shutdown ended the first start;
+      sudo esetlog firstboot-retry' >> /var/log/esetlog/firstboot.log; /usr/local/sbin/esetlog-banner --no-redraw; }" ]
   - [ sh, -c, "dmesg -n 4; mkdir -p /etc/systemd/system-generators && ln -sfn /dev/null /etc/systemd/system-generators/systemd-ssh-generator" ]
 hostname: @@HOSTNAME@@
 fqdn: @@FQDN@@

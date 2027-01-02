@@ -38,7 +38,9 @@ purge_if_safe socat socat
 purge_if_safe tcpdump tcpdump
 purge_if_safe polkitd polkitd
 $APT autoremove --purge >>"$LOG" 2>&1; apt-get clean
-log "installed packages: $(dpkg-query -W | wc -l); disk: $(df -h / | awk 'NR==2{print $3" used, "$4" free"}')"
+# the installed ones: dpkg also lists the removed packages whose configuration files are left (systemd-timesyncd)
+n=$(dpkg-query -W -f '${db:Status-Status}\n' | grep -c '^installed$')
+log "installed packages: $n; disk: $(df -h / | awk 'NR==2{print $3" used, "$4" free"}')"
 rm -f /etc/esetlog/state/trim-pending
 systemctl disable esetlog-trim.service >/dev/null 2>&1 || true
 log "done"

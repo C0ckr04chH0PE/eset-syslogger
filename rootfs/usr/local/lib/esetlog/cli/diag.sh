@@ -21,9 +21,11 @@ cmd_trace_event(){ # esetlog trace-event
     hits=$(mktemp) || exit 1; trap 'rm -f "$hits"' EXIT
     for f in $(find "$LOGD" -maxdepth 1 -type f -regextype posix-extended -regex '.*/eset-[0-9]{8}-[0-9]{2}\.json(\.gz)?' 2>/dev/null | sort); do
       [ "$n" -le "$max" ] || break
+      # no more hits of a file than are still shown, and one to tell that there are more (/tmp is small)
+      m=$(( max + 1 - n ))
       case "$f" in
-        *.gz) as_receiver zcat -- "$f" 2>/dev/null | grep -F -- "$t" | sed 's/^/-:/' > "$hits" ;;
-        *) as_receiver grep -F -b -- "$t" "$f" > "$hits" 2>/dev/null ;;
+        *.gz) as_receiver zcat -- "$f" 2>/dev/null | grep -F -m "$m" -- "$t" | sed 's/^/-:/' > "$hits" ;;
+        *) as_receiver grep -F -b -m "$m" -- "$t" "$f" > "$hits" 2>/dev/null ;;
       esac
       [ -s "$hits" ] || continue
       co=$(delivered_offset "$f"); fo=$(fed_offset "$f")
@@ -158,8 +160,11 @@ cmd_support_bundle(){ # esetlog support-bundle
       s="$O/state/$(printf '%s' "${d#/}" | tr '/' '_')"; mkdir -p "$s"
       find "$d" -maxdepth 1 -type f ! -name 'work.*' ! -name '.*' -size -256k -exec cp -p -- {} "$s/" \; 2>/dev/null
     done
+    # the installed packages only: dpkg also lists the removed ones whose configuration files are left
     # shellcheck disable=SC2016  # dpkg-query's own format
-    { echo "eset-syslogger $VERSION"; uname -a; cat /etc/os-release; echo; dpkg-query -W -f '${Package}\t${Version}\n'; } > "$O/packages.txt" 2>&1
+    { echo "eset-syslogger $VERSION"; uname -a; cat /etc/os-release; echo
+      dpkg-query -W -f '${db:Status-Status}\t${Package}\t${Version}\n' | sed -n 's/^installed\t//p'
+    } > "$O/packages.txt" 2>&1
     find /usr/local/sbin /usr/local/lib/esetlog -type f 2>/dev/null | sort | xargs sha256sum > "$O/files.sha256" 2>/dev/null
     # a second line of defence: whatever a tool printed (the status shows the one-time password of ESET's signing key
     # while it waits), no secret's value stays in what was collected
@@ -170,10 +175,38 @@ cmd_support_bundle(){ # esetlog support-bundle
           { o = ""; while ((i = index($0, s)) > 0) { o = o substr($0, 1, i - 1) "(removed)"; $0 = substr($0, i + n) } print o $0 }' "$rf" > "$rf.red" &&
           mv -f "$rf.red" "$rf"
       done; }
-    for k in WAZUH_ENROLL_PASSWORD HA_PAIR_PASSWORD EDR_MOK_PASSWORD EDR_INSTALL_LINK; do eval "redact \"\${$k:-}\""; done
+    cfg_last(){ # cfg_last <key>: the value of the key's last line in the configuration file, read as the shell reads
+      # it: in single quotes ('\'' for a quote, as setcfg writes it), in double quotes (config.env, a sed of the first
+      # boot), or bare up to a blank; blanks before the key too; a quote left open takes the rest of the line
+      sed -n "s/^[[:blank:]]*$1=//p" "$CFG" 2>/dev/null | tail -n 1 | awk '{
+        v = ""; q = ""; n = length($0)
+        for (i = 1; i <= n; i++) {
+          ch = substr($0, i, 1)
+          if (q == "\047") { if (ch == "\047") q = ""; else v = v ch; continue }
+          if (q == "\"") {
+            if (ch == "\"") q = ""
+            else if (ch == "\\" && i < n && index("$`\"\\", substr($0, i + 1, 1))) { i++; v = v substr($0, i, 1) }
+            else v = v ch
+            continue
+          }
+          if (ch == "\047" || ch == "\"") { q = ch; continue }
+          if (ch == "\\" && i < n) { i++; v = v substr($0, i, 1); continue }
+          if (ch == " " || ch == "\t" || ch == ";") break
+          v = v ch
+        }
+        print v }'
+    }
+    # the secrets of the configuration as the shell read it, and from the file itself: esetlog does not read a
+    # configuration that does not parse, and a support bundle is made all the same
+    for k in WAZUH_ENROLL_PASSWORD HA_PAIR_PASSWORD EDR_MOK_PASSWORD EDR_INSTALL_LINK; do
+      eval "redact \"\${$k:-}\""; redact "$(cfg_last "$k")"; done
     redact "$(head -n 1 /var/ossec/etc/authd.pass 2>/dev/null)"
     redact "$(awk 'NR == 1 { print $4 }' /var/ossec/etc/client.keys 2>/dev/null)"
     redact "$(sed -n 's/^MOK password //p' /var/lib/esetlog/edr/mok-pending 2>/dev/null)"
+    # the administrator's account (the bundle's group) and the LAN address of the hint: from the file itself too,
+    # while the configuration does not parse
+    [ -n "${ADMIN_USER:-}" ] || u=$(cfg_last ADMIN_USER); u=${u:-admin}
+    la=${LAN_ADDR:-$(cfg_last LAN_ADDR)}; la=${la%/*}
     cat > "$O/README.txt" <<R
 eset-syslogger $VERSION: support bundle of $(hostname -f), made $(date -u +%FT%TZ) with "esetlog support-bundle".
 
@@ -193,13 +226,13 @@ R
     chgrp "$(id -gn "$u" 2>/dev/null || echo root)" "$D/$B.tar.gz"; chmod 0640 "$D/$B.tar.gz"
     c "support bundle: $D/$B.tar.gz ($(du -h "$D/$B.tar.gz" | cut -f1), $(find "$O" -type f | wc -l) files)"
     echo "  not in it: events, keys, passwords. It names addresses, host names and ESET tenants: read it before you pass it on"
-    echo "  fetch it over the administrative SSH: scp $u@${LAN_ADDR%/*}:$D/$B.tar.gz ."
+    echo "  fetch it over the administrative SSH: scp $u@${la:-<its LAN address>}:$D/$B.tar.gz ."
     echo "  the next bundle replaces it; to remove it now: sudo rm $D/$B.tar.gz"
 }
 
 cmd_set_state_report(){ # esetlog set-state-report
     case "${2:-}" in on) v=yes ;; off) v=no ;;
-      *) echo "usage: esetlog set-state-report on|off   (now: $([ "${STATE_REPORT:-yes}" = no ] && echo off || echo on); every 15 minutes the state of the appliance for the Wazuh manager, rule 100627)"; exit 1 ;; esac
+      *) echo "usage: esetlog set-state-report on|off   (now: $([ "${STATE_REPORT:-yes}" = no ] && echo off || echo on); every 15 minutes the state of the appliance for the Wazuh manager, rules 100627, 100688 and 100689)"; exit 1 ;; esac
     setcfg STATE_REPORT "$v"
     if [ "$v" = yes ]; then c "state report on: every 15 minutes the appliance writes its state for the Wazuh manager (esetlog status --json shows it)"
     else c "state report off: nothing is written for the Wazuh manager (esetlog status --json still shows the state)"; fi

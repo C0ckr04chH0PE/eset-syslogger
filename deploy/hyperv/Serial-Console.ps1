@@ -34,15 +34,18 @@ function Read-Until([string]$pattern, [int]$maxMs) {
 function Send([string]$s) { $b = $enc.GetBytes($s + "`n"); $client.Write($b, 0, $b.Length); $client.Flush() }
 Send ""; $o = Read-Until "login:|[$#]\s*$" 3000
 if ($o -match "login:") {
-  Send $Login; [void](Read-Until "Password:" 3000)
+  Send $Login
+  if ((Read-Until "Password:" 5000) -notmatch "Password:") { Write-Host "no password prompt"; exit 2 }
   Send $pw; $o = Read-Until "[$#]\s*$|Login incorrect" 5000
   if ($o -match "Login incorrect") { Write-Host "login failed"; exit 2 }
 }
-# runs as root through sudo, which reads the password from the next console line
-Send "sudo -S -p '' sh -c 'dmesg -n 1; $Command'; echo END-MARK-`"`"CMD"
-Send $pw
-$out = Read-Until "(?m)^END-MARK-CMD\s*$" ($MaxSec * 1000)
+# runs as root through sudo. The password goes only to sudo's own prompt, which comes once sudo has turned the echo
+# off: sent earlier, the console could echo it, and a sudo that asks nothing (credentials still valid, a root shell)
+# would leave it to the shell as a command line, shown and kept in the history
+Send "sudo -S -p 'SUDO-''PASSWORD:' sh -c 'dmesg -n 1; $Command'; echo END-MARK-`"`"CMD"
+$out = Read-Until "SUDO-PASSWORD:|(?m)^END-MARK-CMD\s*$" ($MaxSec * 1000)
+if ($out -match "SUDO-PASSWORD:") { Send $pw; $out += Read-Until "(?m)^END-MARK-CMD\s*$" ($MaxSec * 1000) }
 $txt = (($out -replace "`e\[[0-9;?]*[A-Za-z]", "") -replace "`r", "")
-($txt -split "`n" | Where-Object { $_ -notmatch 'END-MARK-CMD' }) -join "`n"
+($txt -split "`n" | Where-Object { $_ -notmatch 'END-MARK-CMD|^SUDO-PASSWORD:' }) -join "`n"
 Send "exit"; [void](Read-Until "login:" 2000)
 exit 0

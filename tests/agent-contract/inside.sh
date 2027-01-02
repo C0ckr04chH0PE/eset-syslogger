@@ -2,8 +2,9 @@
 # shellcheck disable=SC2154  # the S_, R_, L_, D_ and FR_ names come from delivery.sh (sourced by libs)
 # tests/agent-contract/inside.sh - the steps of tests/agent-contract/run.sh inside the agent's container
 #   inside.sh setup <manager address> <agent version> <agent name> <enrollment password>
-#   inside.sh start | read <tag> <from> <to> | confirmed | crash <tag> | restart-outside <tag> | outage-start |
-#             outage-end | backlog <tag> <lines> | drops-start | drops-end | change <version> <tag> | final
+#   inside.sh start | read <tag> <from> <to> | confirmed | cut <tag> | state <tag> | crash <tag> |
+#             restart-outside <tag> | outage-start | outage-end | backlog <tag> <lines> | drops-start | drops-end |
+#             change <version> <tag> | final
 # Runs the appliance's own scripts unchanged (esetlog-agent-prestart and -prestop, esetlog-watchdog, the libraries)
 # with stand-ins for logger (a file) and systemctl (the agent's unit: its hooks and the agent's control script, as
 # systemd runs them). Lines of the test event file carry an id ("contract-<name>-<tag>-<n>") the manager's archive is
@@ -65,6 +66,8 @@ case "${1:-}" in
     # an agent before Wazuh 4.1 enrolls through agent-auth, as the appliance's first boot does it
     agent_enroll_old || { echo "FAIL the agent $(agent_version) could not enroll with agent-auth"; exit 1; }
     : > "$E"; chmod 0644 "$E"
+    # the state reports' file is there before the agent's first start, as esetlog-precreate makes it at boot
+    : > /var/log/esetlog/state.log; chmod 0640 /var/log/esetlog/state.log
     cat > "$BIN/logger" <<'EOF'
 #!/bin/sh
 t=logger; while [ $# -gt 0 ]; do case "$1" in -t) t=$2; shift 2 ;; -*) shift ;; *) break ;; esac; done
@@ -112,6 +115,36 @@ EOF
   confirmed)
     libs
     wait_for 150 confirmed_all && pass "the manager confirmed everything fed ($(delivered_time))" || bad "no confirmation of everything fed within 150 s (unconfirmed: $(unconfirmed); views: $(guard_views_note))" ;;
+
+  cut) # cut <tag>: an older event file whose writer stopped in the middle of its last line (the receiver killed while
+    # it wrote): its lines are fed and the cut rest is passed over (the agent forwards only JSON objects and would not
+    # count it), so the agent's reader passes over no line of the feed and nothing is fed again
+    libs; C=/var/log/eset/eset-20981231-23.json; T=/var/log/eset/.contract-cut; n0=$(grep -c 'passed over lines' "$MSG")
+    lines "$T" "$2" 1 40
+    printf '{"id":"contract-%s-%s-cut","event_type":"ContractTest","detail":"cut by a po' "$(name)" "$2" >> "$T"
+    chmod 0644 "$T"; touch -d '-3 minutes' "$T"; mv "$T" "$C"            # older than the test's event file, idle
+    wait_for 120 fed_all && pass "lines $2-1..40 of a file cut in its last line: fed, the cut rest passed over" ||
+      bad "the file cut in its last line is not fed to its end within 120 s (unfed: $(unfed))"
+    grep -q "$C ends in a line without its end (its writer stopped there): passed over" "$MSG" &&
+      pass "said: $(grep "$C ends in a line" "$MSG" | tail -n 1 | cut -c1-160)" ||
+      bad "the cut rest was not said to be passed over"
+    sleep 15                          # the reader rests at the end of the feed: the guard compares its statistics
+    n1=$(grep -c 'passed over lines' "$MSG")
+    [ "$n1" = "$n0" ] && pass "the reader passed over no line of the feed (its statistics)" ||
+      bad "the reader passed over lines $((n1 - n0)) time(s): $(grep 'passed over lines' "$MSG" | tail -n 1)"
+    wait_for 150 confirmed_all && pass "the manager confirmed everything fed, the cut file to its end" ||
+      bad "no confirmation of everything fed within 150 s (unconfirmed: $(unconfirmed))" ;;
+
+  state) # state <tag>: a state report written while the agent is stopped (esetlog-state, every 15 minutes) reaches the
+    # manager once the agent runs again: the agent takes state.log up at the position it saved (from agent 4.2 on; an
+    # older one starts at the end of the file, and run.sh only shows whether the report arrived)
+    libs; sleep 6                                                      # read positions are saved every 5 s
+    /usr/local/sbin/esetlog-agent-prestop >/dev/null 2>&1; ctl stop >/dev/null 2>&1
+    printf '{"collector_event":"state","id":"contract-%s-%s-00001","collector_state":{"time":"%s"}}\n' "$(name)" "$2" \
+      "$(date -u +%FT%TZ)" >> /var/log/esetlog/state.log
+    agent_start
+    if wait_for 120 connected && wait_for 60 feed_reader; then pass "the agent runs again after the stop"
+    else bad "the agent is not connected again after its stop"; fi ;;
 
   crash) # crash <tag>: lines come in, the agent's processes are killed (as by a crash), the unit starts the agent again
     libs; lines "$E" "$2" 1 300; sleep 3
@@ -177,6 +210,7 @@ EOF
     echo "  info fed again by the guard (rewinds): $(grep -c 'esetlog-watchdog: .*fed again from the positions' "$MSG"); the guard went by: $(guard_views_note)"
     echo "  -- the last messages of the appliance's scripts"; tail -n 12 "$MSG" | cut -c1-220 | sed 's/^/     /' ;;
 
-  *) echo "usage: inside.sh setup|start|read|confirmed|crash|restart-outside|outage-start|outage-end|backlog|drops-start|drops-end|change|final"; exit 2 ;;
+  *) u="setup|start|read|confirmed|cut|state|crash|restart-outside|outage-start|outage-end|backlog|drops-start"
+     echo "usage: inside.sh $u|drops-end|change|final"; exit 2 ;;
 esac
 [ "$fails" = 0 ]

@@ -23,7 +23,6 @@ comm -23 "$W/old.sorted" "$W/new.sorted" | while IFS= read -r f; do
   rm -f "/$f"
 done
 
-echo "$V" > /etc/esetlog/version; chmod 0644 /etc/esetlog/version
 # up to 1.0.x the task types set by hand were kept in the receiver's directory; now root's file in /etc/esetlog,
 # read with the receiver's rights, keeping only lines of the form name"type"date
 if [ ! -e /etc/esetlog/tasks-taught ] && [ -e /var/lib/esetlog-tasks/taught ]; then
@@ -32,6 +31,18 @@ if [ ! -e /etc/esetlog/tasks-taught ] && [ -e /var/lib/esetlog-tasks/taught ]; t
   install -m 0640 -o root -g esetlog /etc/esetlog/tasks-taught.new /etc/esetlog/tasks-taught; rm -f /etc/esetlog/tasks-taught.new
 fi
 rm -f /var/lib/esetlog-tasks/taught
+# up to 1.5.1 an agent version chosen at the installation left the medium's version as WAZUH_VERSION: the version
+# installed, written as the first start writes it
+INST=$(dpkg-query -W -f '${Version}' wazuh-agent 2>/dev/null || true)
+if [ -n "$INST" ] && grep -q '^WAZUH_VERSION=' /etc/esetlog/config &&
+   ! grep -qxF -e "WAZUH_VERSION='$INST'" -e "WAZUH_VERSION=\"$INST\"" /etc/esetlog/config; then
+  sed -i "s/^WAZUH_VERSION=.*/WAZUH_VERSION=\"$INST\"/" /etc/esetlog/config
+fi
+# up to 1.5.1 chrony got the leap second zone right/UTC, which Debian 13 no longer ships: the leap second list of
+# tzdata instead (chrony reads it at the restart that follows)
+if [ -f /etc/chrony/chrony.conf ] && grep -qx 'leapsectz right/UTC' /etc/chrony/chrony.conf; then
+  sed -i 's|^leapsectz right/UTC$|leapseclist /usr/share/zoneinfo/leap-seconds.list|' /etc/chrony/chrony.conf
+fi
 sed -i "s/^OnCalendar=.*/OnCalendar=*-*-* $(printf '%02d' "${UPDATE_HOUR:-4}"):00:00/" /etc/systemd/system/esetlog-update.timer
 systemctl daemon-reload
 systemctl enable --quiet esetlog-precreate.service esetlog-precreate.timer esetlog-cleanup.timer esetlog-update.timer \
@@ -62,9 +73,14 @@ if [ -n "$M" ]; then
     # shellcheck disable=SC2086
     /usr/local/sbin/esetlog-open-mirrors 1 ${APT_MIRRORS:-deb.debian.org security.debian.org} > /dev/null 2>&1 || true
   fi
+  # cron without what it recommends (a mail server, exim4), as esetlog-harden and the update window install it;
+  # --reinstall: a package that a cut left half-installed (pkg_missing counts it) is installed again, not kept as it is
+  MO=""; MC=""; for _p in $M; do if [ "$_p" = cron ]; then MC=cron; else MO="$MO $_p"; fi; done
+  AI="apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install --reinstall"
   # shellcheck disable=SC2086
-  if apt-get -q -o APT::Update::Error-Mode=any update > /dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive \
-     apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $M > /dev/null 2>&1; then
+  if apt-get -q -o APT::Update::Error-Mode=any update > /dev/null 2>&1 &&
+     { [ -z "$MO" ] || DEBIAN_FRONTEND=noninteractive $AI $MO > /dev/null 2>&1; } &&
+     { [ -z "$MC" ] || DEBIAN_FRONTEND=noninteractive $AI --no-install-recommends cron > /dev/null 2>&1; }; then
     echo "installed the packages the appliance needs that were missing: $M"
   else
     echo "WARNING: the packages the appliance needs could not be installed: $M (no Debian mirror answered; the update window tries again)"
@@ -75,4 +91,7 @@ fi
 /usr/local/sbin/esetlog-harden || echo "esetlog-harden ended with an error (/var/log/esetlog/harden.log)"
 rsyslogd -N1 -f /etc/rsyslog.conf > /dev/null 2>&1 || { echo "the new rsyslog.conf does not validate"; exit 1; }
 sshd -t || { echo "the SSH configuration does not validate"; exit 1; }
+# the new version number last: an apply cut short (a power cut, a restart) leaves the old one, so the package stays
+# pending and is applied again, then checked after its restart
+echo "$V" > /etc/esetlog/version; chmod 0644 /etc/esetlog/version
 echo "version $V installed"

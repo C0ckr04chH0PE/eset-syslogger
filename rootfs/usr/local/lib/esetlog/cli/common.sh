@@ -19,7 +19,10 @@ setcfg(){ # setcfg KEY "value" [file]: written single-quoted, so any character i
   case "$2" in *"$NL"*) echo "ERROR: $1 takes one line only: nothing changed"; exit 1 ;; esac
   _f="${3:-$CFG}"; [ "$_f" != "$CFG" ] || keep_old
   _v=$(printf '%s' "$2" | sed "s/'/'\\\\''/g")
-  (umask 077; { grep -v "^$1=" "$_f"; printf "%s='%s'\n" "$1" "$_v"; } > "$_f.new") && cat "$_f.new" > "$_f"; rm -f "$_f.new"
+  # a file that cannot be written (full or read-only file system) is no success: undo and fail
+  (umask 077; { grep -v "^$1=" "$_f"; printf "%s='%s'\n" "$1" "$_v"; } > "$_f.new") && cat "$_f.new" > "$_f" ||
+    { rm -f "$_f.new"; undo "$1 could not be written to $_f (disk full or read-only?)"; }
+  rm -f "$_f.new"
 }
 undo(){ # undo "what failed": writes the configuration back as it was before this command, renders it again, fails
   echo "ERROR: $1"
@@ -51,6 +54,8 @@ read_secret(){ # read_secret VAR "prompt"
   printf '%s: ' "$2"; stty -echo 2>/dev/null; IFS= read -r _s; stty echo 2>/dev/null; echo; eval "$1=\$_s"; unset _s
 }
 name_ok(){ # a name typed on the command line: one line of printable characters, at most $2 long
+  # (grep reads line by line and never sees a line break: that is looked for first)
+  case "$1" in *"$NL"*) return 1 ;; esac
   [ -n "$1" ] && [ "${#1}" -le "$2" ] && ! printf '%s' "$1" | grep -q '[[:cntrl:]]'; }
 # ip2int <IPv4 address>: the address as a 32-bit number
 ip2int(){ printf '%s\n' "$1" | { IFS=. read -r _a _b _c _d; echo $(( (_a << 24) + (_b << 16) + (_c << 8) + _d )); }; }

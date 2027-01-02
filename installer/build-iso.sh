@@ -10,9 +10,10 @@
 # Runs scripts/validate.sh first. Needs a Debian/Ubuntu host with live-build, or Docker: the script then runs itself
 # in a privileged debian:trixie container (live-build needs chroot and mounts).
 # The inputs are pinned in installer/build.env (a dated Debian image with its SHA-512, a snapshot.debian.org time
-# for the build tools and the live system, the container by digest, the Wazuh agent: the newest one or a version of
-# your choice), and SOURCE_DATE_EPOCH (default: the snapshot time) dates every file the build writes;
-# out/eset-syslogger-installer-<version>.packages lists the live system, BUILD-INFO on the medium the agent taken;
+# for the build tools, the live system and the nftables packages on the medium, the container by digest, the Wazuh
+# agent: the newest one or a version of your choice), and SOURCE_DATE_EPOCH (default: the snapshot time) dates every
+# file the build writes; out/eset-syslogger-installer-<version>.packages lists the live system, BUILD-INFO on the
+# medium the agent and the nftables packages taken;
 # out/eset-syslogger-installer-<version>.cdx.json is the list of the medium's components (CycloneDX, scripts/sbom.py).
 # The ISO holds a minimal live system with the wizard (no network services, firewall drops everything), the
 # unmodified Debian cloud image as the appliance disk and the payload (rootfs/): everything the installation needs,
@@ -102,6 +103,45 @@ DEB="cache/wazuh-agent_${WAZUH_VERSION}_amd64.deb"
 mv -f "$WA/get/wazuh-agent_${WAZUH_VERSION}_amd64.deb" "$DEB" || { echo "the Wazuh agent package is not where apt put it"; exit 1; }
 WAZUH_DEB_SHA256=$(sha256sum "$DEB" | cut -d' ' -f1); rm -rf "$WA"
 echo "Wazuh agent $WAZUH_VERSION ($( [[ "$WAZUH_AGENT_VERSION" == latest ]] && echo "the newest in Wazuh's repository" || echo "as asked for"); sha256 $WAZUH_DEB_SHA256)"
+# nftables goes on the medium too (ESETLOG_MEDIUM_PACKAGES, packages.sh): a first boot that no Debian mirror answers
+# installs it from there, so that its fallback ruleset loads. From the snapshot of build.env (the normal mirrors with
+# DEBIAN_SNAPSHOT=none), whose indexes apt verifies with Debian's archive key; with an empty package status and no
+# pins, so that the packages installed on the build host and its apt pins do not change the versions taken
+# shellcheck source=rootfs/usr/local/lib/esetlog/packages.sh
+. rootfs/usr/local/lib/esetlog/packages.sh
+KR=/usr/share/keyrings/debian-archive-keyring.gpg
+[[ -s "$KR" ]] || { echo "$KR not found (debian-archive-keyring): it verifies the nftables packages"; exit 1; }
+DM=http://deb.debian.org/debian/; DS=http://security.debian.org/debian-security/; VU=true
+if [[ "$DEBIAN_SNAPSHOT" != none ]]; then           # the snapshot's Release files are past their Valid-Until by design
+  DM="http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT/"
+  DS="http://snapshot.debian.org/archive/debian-security/$DEBIAN_SNAPSHOT/"; VU=false
+fi
+DA="$PWD/work/debian-apt"; NFT_DIR="$PWD/work/nft"; rm -rf "$DA" "$NFT_DIR"
+mkdir -p "$DA/lists/partial" "$DA/get" "$NFT_DIR"; : > "$DA/status"
+cat > "$DA/sources.list" <<SRC
+deb [signed-by=$KR] $DM trixie main
+deb [signed-by=$KR] $DM trixie-updates main
+deb [signed-by=$KR] $DS trixie-security main
+SRC
+DAPT=(-o "Dir::Etc::SourceList=$DA/sources.list" -o Dir::Etc::SourceParts=- -o "Dir::State::Lists=$DA/lists"
+      -o "Dir::State::status=$DA/status" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
+      -o Dir::Etc::Preferences=/dev/null -o Dir::Etc::PreferencesParts=/dev/null -o APT::Default-Release=
+      -o "Acquire::Check-Valid-Until=$VU" -o Acquire::Languages=none)
+apt-get "${DAPT[@]}" -q -o APT::Update::Error-Mode=any update >/dev/null ||
+  { echo "the Debian archive could not be read or verified ($DM, $DS)"; exit 1; }
+# shellcheck disable=SC2086
+( cd "$DA/get" && apt-get "${DAPT[@]}" -q download $ESETLOG_MEDIUM_PACKAGES >/dev/null 2>&1 ) ||
+  { echo "$ESETLOG_MEDIUM_PACKAGES could not be downloaded"; exit 1; }
+# the files (the appliance is amd64) in the order of the list, and their names and versions for BUILD-INFO
+NFT_DEBS=(); NFT_INFO=""
+for p in $ESETLOG_MEDIUM_PACKAGES; do
+  got=("$DA/get/${p}_"*_amd64.deb)
+  [[ ${#got[@]} == 1 && -f "${got[0]}" ]] || { echo "the package $p is not where apt put it"; exit 1; }
+  n="${got[0]##*/}"; mv -f "${got[0]}" "$NFT_DIR/$n"; NFT_DEBS+=("$n")
+  NFT_INFO+="${NFT_INFO:+, }$p $(dpkg-deb -f "$NFT_DIR/$n" Version)"
+done
+( cd "$NFT_DIR" && sha256sum "${NFT_DEBS[@]}" > SHA256SUMS ); rm -rf "$DA"
+echo "nftables for the medium: $NFT_INFO"
 fi
 
 echo "== [2/5] appliance payload (rootfs/)"
@@ -278,6 +318,8 @@ cp "$REPO/work/iso/rootfs.tar" config/includes.binary/appliance/rootfs.tar
 cp "$REPO/VERSION" config/includes.binary/appliance/VERSION
 echo "$WAZUH_VERSION" > config/includes.binary/appliance/WAZUH_VERSION
 cp "$REPO/$DEB" config/includes.binary/appliance/wazuh-agent.deb
+# nftables with its own checksums, for the first boot (esetlog-install copies the directory to the disk)
+mkdir -p config/includes.binary/appliance/nft; cp "$NFT_DIR"/* config/includes.binary/appliance/nft/
 # the agent taken, not how it was chosen: a build with WAZUH_AGENT_VERSION set to the version a release names gives
 # that release's medium bit for bit
 cat > config/includes.binary/appliance/BUILD-INFO <<INFO
@@ -286,10 +328,12 @@ source date:   $(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 base image:    $IMG
 image sha512:  $IMG_SHA512
 packages:      $( [[ "$DEBIAN_SNAPSHOT" == none ]] && echo "deb.debian.org at build time" || echo "snapshot.debian.org $DEBIAN_SNAPSHOT")
+nftables:      $NFT_INFO
 container:     $BUILD_IMAGE
 wazuh agent:   $WAZUH_VERSION (sha256 $WAZUH_DEB_SHA256)
 INFO
-( cd config/includes.binary/appliance && sha256sum appliance.qcow2 rootfs.tar VERSION WAZUH_VERSION wazuh-agent.deb BUILD-INFO > SHA256SUMS )
+( cd config/includes.binary/appliance && sha256sum appliance.qcow2 rootfs.tar VERSION WAZUH_VERSION wazuh-agent.deb \
+    BUILD-INFO nft/SHA256SUMS "${NFT_DEBS[@]/#/nft/}" > SHA256SUMS )
 [[ -n "$ANSWERS" ]] && cp "$ANSWERS" config/includes.binary/answers.env
 # the files put on the medium and into the live system carry the same modes wherever the tree lies (a folder that
 # Docker Desktop shares into the container shows every file as executable, a checkout on Linux does not) and the

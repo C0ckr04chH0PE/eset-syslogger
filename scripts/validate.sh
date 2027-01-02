@@ -1,13 +1,43 @@
 #!/usr/bin/env bash
 # validate.sh - offline checks of the repository, no VM needed (Linux or WSL)
+#   scripts/validate.sh                        every check
+#   scripts/validate.sh --release-key <file>   only the check of the keys appliances trust for upgrade packages, on
+#                                              that file (.github/workflows/checks.yml: a test key behind the release
+#                                              keys is refused)
 # Needs dash, bash, nft, rsyslogd with rsyslog-openssl, systemd-analyze and openssl; shellcheck, gpg and python3
 # (scripts/check-rules.py) are optional.
 # scripts/build-in-docker.sh and installer/build-iso.sh run it in a container that has them all.
 set -uo pipefail
+KEYFILE=""
+case "${1:-}" in
+  "") ;;
+  --release-key) [[ $# -eq 2 && -n "$2" ]] || { echo "usage: scripts/validate.sh [--release-key <file>]"; exit 2; }
+    case "$2" in /*) KEYFILE=$2 ;; *) KEYFILE=$PWD/$2 ;; esac ;;   # named from where it was called
+  *) echo "usage: scripts/validate.sh [--release-key <file>]"; exit 2 ;;
+esac
 cd "$(dirname "$0")/.." || exit 1
 rc=0; ok(){ echo "OK   $*"; }; fail(){ echo "FAIL $*"; rc=1; }
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 in_container(){ [[ -f /.dockerenv ]] || grep -qE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; }
+# the one public key appliances trust for upgrade packages; a test key only in a test build (ESETLOG_TEST_BUILD=1):
+# an ISO with it would run any package signed with that key
+release_key_check(){ # release_key_check <file>: the file holds OpenPGP public keys, none of them a test key
+  local K=$1 uid
+  if [[ ! -s "$K" ]]; then fail "missing $K (public key that signs upgrade packages)"
+  elif command -v gpg >/dev/null; then
+    # the user IDs of every key in the file, on one line: a test key after a release key is found too
+    uid=$(gpg --show-keys --with-colons "$K" 2>/dev/null |
+      awk -F: '$1 == "uid" {u = u (u == "" ? "" : ", ") $10} END {print u}')
+    if [[ -z "$uid" ]]; then fail "$K holds no OpenPGP public key"
+    elif [[ "$uid" == *TEST* && "${ESETLOG_TEST_BUILD:-}" == 1 ]]; then
+      echo "NOTE $K is a test key ($uid): a test build (ESETLOG_TEST_BUILD=1)"
+    elif [[ "$uid" == *TEST* ]]; then
+      fail "$K is a test key ($uid): put the release key there (RELEASING.md)," \
+        "or set ESETLOG_TEST_BUILD=1 for a test build"
+    else ok "release key: $uid"; fi
+  else echo "SKIP release key check (gpg not installed)"; fi
+}
+if [[ -n "$KEYFILE" ]]; then release_key_check "$KEYFILE"; exit $rc; fi
 
 echo "== shell syntax"
 SH_FILES=(rootfs/usr/local/sbin/* rootfs/usr/local/lib/esetlog/*.sh rootfs/usr/local/lib/esetlog/*/*.sh rootfs/etc/update-motd.d/* rootfs/etc/profile.d/*.sh scripts/*.sh tests/*.sh tests/agent-start/*.sh tests/rules/*.sh tests/receiver/*.sh tests/agent-contract/*.sh tests/cli/*.sh tests/decide/*.sh tests/rates/*.sh tests/seen/*.sh tests/seal/*.sh tests/ha/*.sh tests/vm/*.sh tests/load/*.sh build.sh deploy/proxmox/*.sh wazuh/*.sh installer/esetlog-install installer/build-iso.sh installer/update-apply.sh installer/sign-update.sh installer/sign-release.sh)
@@ -16,18 +46,7 @@ for f in "${SH_FILES[@]}"; do
   if head -1 "$f" | grep -q bash; then bash -n "$f" && ok "bash $f" || fail "$f"; else dash -n "$f" && ok "sh   $f" || fail "$f"; fi
 done
 if command -v shellcheck >/dev/null; then shellcheck -S warning "${SH_FILES[@]}" && ok "shellcheck" || fail "shellcheck"; else echo "SKIP shellcheck (not installed)"; fi
-# the one public key appliances trust for upgrade packages; a test key only in a test build (ESETLOG_TEST_BUILD=1):
-# an ISO with it would run any package signed with that key
-K=rootfs/usr/local/lib/esetlog/release-key.pgp
-if [[ ! -s "$K" ]]; then fail "missing $K (public key that signs upgrade packages)"
-elif command -v gpg >/dev/null; then
-  uid=$(gpg --show-keys --with-colons "$K" 2>/dev/null | awk -F: '$1 == "uid" {print $10; exit}')
-  if [[ -z "$uid" ]]; then fail "$K holds no OpenPGP public key"
-  elif [[ "$uid" == *TEST* ]]; then
-    if [[ "${ESETLOG_TEST_BUILD:-}" == 1 ]]; then echo "NOTE $K is a test key ($uid): a test build (ESETLOG_TEST_BUILD=1)"
-    else fail "$K is a test key ($uid): put the release key there (RELEASING.md), or set ESETLOG_TEST_BUILD=1 for a test build"; fi
-  else ok "release key: $uid"; fi
-else echo "SKIP release key check (gpg not installed)"; fi
+release_key_check rootfs/usr/local/lib/esetlog/release-key.pgp
 # text files only (-I): the shipped repository key is a binary keyring
 grep -rlI $'\r' rootfs scripts tests build.sh seed installer deploy/proxmox wazuh docs README.md config.env.example 2>/dev/null && fail "CRLF line endings found" || ok "no CRLF"
 grep -rlI $'\xEF\xBB\xBF' rootfs scripts tests build.sh seed installer deploy wazuh docs 2>/dev/null && fail "UTF-8 BOM found" || ok "no BOM"

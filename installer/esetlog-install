@@ -236,10 +236,12 @@ size_gb=0; EXISTING=""; JUMP=""; JUMP_TO=0; SUMMARY=""
 eject_medium(){ local dev; dev=$(findmnt -n -o SOURCE "$MEDIUM" 2>/dev/null || true); [[ -n "$dev" && -b "$dev" ]] || return 0; log "ejecting $dev"; eject -m "$dev" >/dev/null 2>&1 || true; sleep 1; }   # -m: the live root stays mounted
 # an answers volume in its own virtual DVD drive holds passwords: always ejected, whatever happens to the medium
 eject_answers(){ [[ "$ANSWERS_DEV" == /dev/sr* && -b "$ANSWERS_DEV" ]] || return 0; log "ejecting the answers volume $ANSWERS_DEV"; eject "$ANSWERS_DEV" >/dev/null 2>&1 || true; }
-# UEFI: a firmware boot entry for the disk, first in the boot order, whatever order the hypervisor set. Without it a
-# VM that tries network boot before the disk (the Hyper-V default for a new VM) spends minutes on it at every start,
-# and the firmware watchdog can reset it before the disk is reached. BOOT_ENTRY=yes: entry in place and first;
-# otherwise the medium stays attached and its boot menu starts the appliance.
+# UEFI: a firmware boot entry for the disk, put first in the firmware's boot order. Without it a VM that tries network
+# boot before the disk (the Hyper-V default for a new VM) spends minutes on it at every start, and the firmware
+# watchdog can reset it before the disk is reached. QEMU/KVM is the exception: its firmware takes the boot order of
+# the virtual machine at every start, so with the DVD drive first the medium, which QEMU/KVM puts back at the reset,
+# starts the appliance from its boot menu. BOOT_ENTRY=yes: entry in place and first; otherwise the medium stays
+# attached and its boot menu starts the appliance.
 BOOT_ENTRY=no; KEEP_MEDIUM=no
 register_boot_entry(){
   [[ -d /sys/firmware/efi ]] || return 0
@@ -468,7 +470,10 @@ s_region(){
   esac
   return 0
 }
-s_sources_custom(){ is_b && return 3; [[ "$ESET_REGION" == custom ]] || return 3; step_ask ESET_SYSLOG_SOURCES "ESET PROTECT source addresses (space separated IPv4):" "$ESET_SYSLOG_SOURCES" valid_ip_list_nonempty "Enter one or more IPv4 addresses separated by spaces."; }
+s_sources_custom(){ is_b && return 3; [[ "$ESET_REGION" == custom ]] || return 3
+  step_ask ESET_SYSLOG_SOURCES "ESET PROTECT source addresses or networks a.b.c.d/nn (space separated IPv4):" \
+    "$ESET_SYSLOG_SOURCES" valid_net_list \
+    "Enter one or more IPv4 addresses or networks a.b.c.d/nn (prefix 8 to 32) separated by spaces."; }
 s_ecos_region(){
   is_b && return 3
   local items=(none "ESET Cloud Office Security not used") r v label
@@ -484,7 +489,14 @@ s_ecos_region(){
 s_test_sources(){
   is_b && return 3
   ask TEST_SOURCES "Address allowed to port 6514 for a commissioning test, e.g. your workstation (leave empty for none; more can be added later with 'esetlog set-test-sources'):" "$TEST_SOURCES" || return 1
-  [[ -z "$TEST_SOURCES" ]] || valid_ip_list "$TEST_SOURCES" || { invalid "Not a valid IPv4 address (or leave the field empty)."; return 2; }; return 0
+  [[ -z "$TEST_SOURCES" ]] || valid_net_list "$TEST_SOURCES" ||
+    { invalid "TEST_SOURCES: not a list of IPv4 addresses or networks a.b.c.d/nn (or leave it empty)."; return 2; }
+  # the firewall keeps the sources of ESET PROTECT, of ECOS and of the tests as one set and takes none in which an
+  # entry lies inside another one: checked here, after the steps of the two ESET services
+  local cf one="the ESET PROTECT, ECOS and test sources are one list in the firewall"
+  if cf=$(addr_conflict "$ESET_SYSLOG_SOURCES $ECOS_SOURCES $TEST_SOURCES"); then
+    invalid "$cf: $one, where no entry may lie inside another one."; return 2; fi
+  return 0
 }
 s_mirror(){
   local items=() m v label hosts
@@ -657,7 +669,7 @@ $ident
 ESET PROTECT:  $( is_b && echo "settings from node A after the pairing" && exit; [[ -n "$ESET_SYSLOG_SOURCES" ]] && echo "region $ESET_REGION ($(echo "$ESET_SYSLOG_SOURCES" | wc -w) source addresses allowed on 6514)" || echo "not used" )${ESET_TENANT_ID:+
                only the tenant(s) $ESET_TENANT_ID}
 ECOS:          $( is_b && echo "settings from node A after the pairing" && exit; [[ -n "$ECOS_SOURCES" ]] && echo "ESET Cloud Office Security, data center $ECOS_REGION ($ECOS_SOURCES)" || echo "ESET Cloud Office Security not used" )
-Test sources:  ${TEST_SOURCES:-none}
+Test sources:  $( is_b && echo "settings from node A after the pairing" && exit; echo "${TEST_SOURCES:-none}" )
 $(two "DNS / NTP:     $DNS_SERVERS" "/ ${NTP_SERVERS:-hypervisor clock}")
 $(two "Updates:       daily at ${UPDATE_HOUR}:00 from $APT_MIRRORS" "$( [[ "$AUTO_REBOOT" == yes ]] && echo "(restarts by itself when an update needs it)" || echo "(no automatic restart)" )")
 $(two "Retention:     $RETENTION_DAYS days" "(earlier above $EVENTS_MAX_MB MB of events or $DISK_HIGHWATER % disk use)")
@@ -746,7 +758,7 @@ if [[ -n "$HA_MODE" ]]; then
   [[ "$HA_PREFER" =~ ^(a|b)?$ ]] || die "HA_PREFER must be a, b or empty"
 fi
 is_b || [[ -n "$ESET_SYSLOG_SOURCES$ECOS_SOURCES" ]] || die "no ESET cloud service selected (ESET_REGION, ECOS_REGION)"
-[[ -z "$ESET_SYSLOG_SOURCES" ]] || valid_ip_list_nonempty "$ESET_SYSLOG_SOURCES" || die "no valid ESET PROTECT source addresses"
+[[ -z "$ESET_SYSLOG_SOURCES" ]] || valid_net_list "$ESET_SYSLOG_SOURCES" || die "no valid ESET PROTECT source addresses"
 [[ -z "$ECOS_SOURCES" ]] || valid_ip_list_nonempty "$ECOS_SOURCES" || die "no valid ESET Cloud Office Security source address"
 if [[ -n "$SSH_ALLOWED_FROM" && -z "$SSH_ADMIN_PUBKEY" ]]; then SSH_PASSWORD_LOGIN=yes; else SSH_PASSWORD_LOGIN=no; fi
 [[ -z "$SSH_ADMIN_PUBKEY" ]] || valid_pubkey "$SSH_ADMIN_PUBKEY" || die "the SSH public key does not look valid"
@@ -766,7 +778,7 @@ OFF_LAN=$(off_lan "$WAZUH_MANAGER $SSH_ALLOWED_FROM")
 [[ -z "$OFF_LAN" || -n "$LAN_GW" ]] || die "LAN_GW is required: $OFF_LAN lie outside the LAN subnet $(net_of "$LAN_ADDR") and are reached through a router on the LAN side"
 valid_ip_list_nonempty "$DNS_SERVERS" || die "DNS_SERVERS must hold one or two IPv4 addresses"
 [[ -z "$NTP_SERVERS" ]] || valid_ip_list "$NTP_SERVERS" || die "NTP_SERVERS must hold IPv4 addresses"
-[[ -z "$TEST_SOURCES" ]] || valid_ip_list "$TEST_SOURCES" || die "TEST_SOURCES must hold IPv4 addresses"
+[[ -z "$TEST_SOURCES" ]] || valid_net_list "$TEST_SOURCES" || die "TEST_SOURCES must hold IPv4 addresses or networks"
 is_b || valid_identity "$FQDN" || die "FQDN is not a host name or an IPv4 address"
 [[ -z "$CERT_IP_SAN" ]] || valid_ip "$CERT_IP_SAN" || die "CERT_IP_SAN is not an IPv4 address"
 valid_tz "$TIMEZONE" || die "TIMEZONE is not a known tz database name"
@@ -816,6 +828,12 @@ install_steps() {
   # the agent package of this medium: the first boot needs no download (another version chosen: downloaded then)
   if [[ -z "$WAZUH_AGENT_VERSION" && -f "$APPLIANCE_DIR/wazuh-agent.deb" ]]; then
     mkdir -p /mnt/target/var/cache/esetlog; cp "$APPLIANCE_DIR/wazuh-agent.deb" /mnt/target/var/cache/esetlog/wazuh-agent.deb; chmod 0644 /mnt/target/var/cache/esetlog/wazuh-agent.deb
+  fi
+  # nftables of this medium, whatever agent was chosen: the first boot installs it when cloud-init's package stage
+  # could not (no Debian mirror answered), so that its fallback ruleset loads, and removes it either way
+  if [[ -d "$APPLIANCE_DIR/nft" ]]; then
+    mkdir -p /mnt/target/var/cache/esetlog/nft; cp "$APPLIANCE_DIR"/nft/* /mnt/target/var/cache/esetlog/nft/
+    chmod 0644 /mnt/target/var/cache/esetlog/nft/*
   fi
   T=/mnt/target/etc/esetlog; mkdir -p "$T/tls" "$T/pki" "$T/state"
   # sourced by the appliance's shell scripts: values are single-quoted, so nothing an operator types is interpreted
@@ -885,6 +903,11 @@ NET
 # SSH stays stopped and masked until the first boot has loaded the firewall (esetlog-ssh-setup unmasks it)
 bootcmd:
   - [ systemctl, mask, --now, ssh.service, ssh.socket ]
+  # a first start that a restart, a power cut or a shutdown ended (no marker of its own): FIRST BOOT FAILED from then on
+  - [ sh, -c, "[ ! -e /var/log/esetlog/firstboot.log ] || [ -e /etc/esetlog/state/firstboot.done ] ||
+      [ -e /etc/esetlog/state/firstboot.failed ] || { date -Iseconds > /etc/esetlog/state/firstboot.failed;
+      date '+[firstboot %H:%M:%S] FAILED: a restart, a power cut or a shutdown ended the first start;
+      sudo esetlog firstboot-retry' >> /var/log/esetlog/firstboot.log; /usr/local/sbin/esetlog-banner --no-redraw; }" ]
 hostname: $HOST_SHORT
 fqdn: $SEED_FQDN
 prefer_fqdn_over_hostname: true
@@ -937,16 +960,20 @@ unset CA_PASSPHRASE ADMIN_PASSWORD WAZUH_ENROLL_PASSWORD HASH HA_PAIR_PASSWORD E
 CAFP=""; is_b || CAFP=$(openssl x509 -in /tmp/ca-to-paste.pem -noout -fingerprint -sha256 | cut -d= -f2)
 busy "Registering the disk in the firmware boot order..."
 register_boot_entry
-# after the reboot the machine starts from its boot entry (UEFI), from the boot menu of the medium (UEFI firmware that
-# took no entry: the medium stays attached) or by the BIOS boot order (a medium still there starts it from its menu)
+# after the reboot the machine starts from its boot entry (UEFI; QEMU/KVM puts the medium back and takes the boot
+# order of the virtual machine), from the boot menu of the medium (UEFI firmware that took no entry: the medium stays
+# attached) or by the BIOS boot order (a medium still there starts it from its menu)
 if [[ ! -d /sys/firmware/efi ]]; then
   F1="Installation finished. BIOS firmware: the installer medium is ejected"
   F2="at the reboot; if it stays, its boot menu starts the appliance by itself."
   RTXT="BIOS firmware: the installer medium is ejected. If the hypervisor keeps it attached or puts it back at the reboot, its boot menu starts the installed appliance by itself after 5 seconds."
 elif [[ "$BOOT_ENTRY" == yes ]]; then
-  F1="Installation finished. The firmware now starts the appliance from the"
-  F2="disk first (boot entry eset-syslogger); the medium is ejected on reboot."
+  F1="Installation finished. The firmware starts the appliance from the disk"
+  F2="(boot entry eset-syslogger). On QEMU/KVM the medium's menu may start it."
   RTXT="The machine starts the appliance from its disk (firmware boot entry 'eset-syslogger', first in the boot order). The installer medium is ejected."
+  RTXT+=" QEMU/KVM is the exception: it puts the medium back at the reset and its firmware takes the boot order of the"
+  RTXT+=" virtual machine, so with the DVD drive first the boot menu of the medium starts the installed appliance by"
+  RTXT+=" itself after 5 seconds."
 else
   KEEP_MEDIUM=yes
   F1="Installation finished. The firmware took no boot entry for the disk: the"

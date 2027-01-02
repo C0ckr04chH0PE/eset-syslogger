@@ -40,7 +40,13 @@ cmd_set_wazuh(){ # esetlog set-wazuh
     g=""; [ -z "${3:-}" ] || g="; s|<groups>[^<]*</groups>|<groups>$3</groups>|"
     sed -i "/<manager_address>[^<]*<\/manager_address>/d$g" /var/ossec/etc/ossec.conf || undo "/var/ossec/etc/ossec.conf could not be updated"
     rc=0; lan_routes || rc=1; systemctl restart --no-block wazuh-agent
-    c "Wazuh server node(s) set to: $nodes (a manager outside the previous cluster needs a new enrollment: remove the old agent there); the agent restarts now, and while no node answers the events wait on disk; esetlog status shows it"; exit $rc
+    c "Wazuh server node(s) set to: $nodes (a manager outside the previous cluster needs a new enrollment: remove the old agent there); the agent restarts now, and while no node answers the events wait on disk; esetlog status shows it"
+    # the group is what the agent asks for when it enrolls: an agent that holds its key keeps the group it has
+    if [ -n "${3:-}" ]; then
+      echo "note: the agent asks for the group $3 when it enrolls next (another manager, a new agent name); an agent"
+      echo "enrolled already keeps the groups it has: add it on the manager (agent_groups -a -i <agent id> -g $3)"
+    fi
+    exit $rc
 }
 
 cmd_set_agent_name(){ # esetlog set-agent-name
@@ -83,10 +89,29 @@ cmd_set_delivery_guard(){ # esetlog set-delivery-guard
 cmd_agent_upgrade(){ # esetlog agent-upgrade
     v="${2:-}"; agent_version_ok "$v" || { echo "usage: esetlog agent-upgrade <version>   (a Wazuh 4 agent from ${ESETLOG_AGENT_TESTED%% *} on, e.g. 4.14.12 or 4.14.12-1; never newer than the manager, an older one for an older manager)"; exit 1; }
     case "$v" in *-*) ;; *) v="$v-1" ;; esac
+    # dpkg's journal left by an apt run that a cut ended (files named by a number in /var/lib/dpkg/updates; apt
+    # refuses to go on with it, "dpkg was interrupted"): nothing is changed. The update window finishes that run and
+    # counts what it finishes (a kernel: the restart, ESET's kernel modules); a dpkg --configure -a by hand would not,
+    # nor would the apt runs below (apt-mark's dpkg --set-selections takes the journal into dpkg's status, and apt-get
+    # then configures what the cut left). A dpkg that runs now (an update window) keeps its journal there as well
+    if [ -n "$(find /var/lib/dpkg/updates -maxdepth 1 -name '[0-9]*' ! -name '*[!0-9]*' 2>/dev/null)" ]; then
+      if pgrep -x dpkg >/dev/null 2>&1; then
+        echo "dpkg is running (an update window or another apt run): run this command again once it has ended"
+      else
+        echo "an apt run that a cut ended is not finished: the next update window finishes it" \
+          "(sudo esetlog update-now runs one now), then run this command again"
+      fi; exit 1
+    fi
     export DEBIAN_FRONTEND=noninteractive
     # like the update window: the repositories are opened in the firewall for this run only and closed again on exit;
-    # apt verifies packages.wazuh.com with the signing key shipped with the appliance (nothing is downloaded for it)
-    trap '/usr/local/sbin/esetlog-open-mirrors --close; rm -f /etc/apt/sources.list.d/wazuh.list' EXIT
+    # apt verifies packages.wazuh.com with the signing key shipped with the appliance (nothing is downloaded for it).
+    # Every exit pins the agent again. dash runs no EXIT trap when a signal ends the shell: Ctrl-C or a TERM ends it
+    # with exit 1, which runs it. A dropped SSH session (HUP) does not end it: apt finishes dpkg's run regardless, and
+    # the steps after it (WAZUH_VERSION, the agent's configuration for that version) are needed then; their output to
+    # the closed terminal is lost without ending them (no set -e). A HUP before dpkg runs ends apt-get: a failed install
+    trap '/usr/local/sbin/esetlog-open-mirrors --close; rm -f /etc/apt/sources.list.d/wazuh.list
+      apt-mark hold wazuh-agent >/dev/null 2>&1' EXIT
+    trap 'exit 1' INT TERM; trap ':' HUP
     install -m 0644 "${WAZUH_GPG_KEY:-$LIB/wazuh.gpg}" /usr/share/keyrings/wazuh.gpg || { echo "the Wazuh repository key shipped with the appliance is missing"; exit 1; }
     # shellcheck disable=SC2086
     /usr/local/sbin/esetlog-open-mirrors 1 packages.wazuh.com ${APT_MIRRORS:-deb.debian.org security.debian.org} || { echo "cannot resolve the repositories (DNS)"; exit 1; }
@@ -94,8 +119,11 @@ cmd_agent_upgrade(){ # esetlog agent-upgrade
     # every apt warning counts as a failure: an unreachable or unverified repository never passes as up to date
     o=$(apt-get -q -o APT::Update::Error-Mode=any update 2>&1) && ! printf '%s\n' "$o" | grep -qE '^(W|E):' || { printf '%s\n' "$o"; echo "apt update failed or reported warnings"; exit 1; }
     apt-mark unhold wazuh-agent >/dev/null
-    # --allow-downgrades: an older version for an older manager (an agent newer than its manager is refused there)
-    if apt-get -y -q --allow-downgrades -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install "wazuh-agent=$v"; then
+    # --allow-downgrades: an older version for an older manager (an agent newer than its manager is refused there);
+    # --reinstall: the version installed already is unpacked again too (an upgrade that a power cut ended leaves the
+    # agent half-installed in the version it had, which apt otherwise keeps as it is: "already the newest version")
+    if apt-get -y -q --allow-downgrades -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+         install --reinstall "wazuh-agent=$v"; then
       apt-mark hold wazuh-agent >/dev/null; setcfg WAZUH_VERSION "$v"
       # the agent's configuration for this version (an older agent refuses elements it does not know)
       agent_conf_write || echo "WARNING: the agent's configuration could not be written for this version (/var/ossec/etc/ossec.conf)"

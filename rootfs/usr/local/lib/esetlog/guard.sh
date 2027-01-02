@@ -31,8 +31,10 @@ agent_version_ok(){ case "$1" in ''|*[!0-9.-]*) return 1 ;; esac
 # catches up with one
 ESETLOG_AGENT_SAFE_FROM=4.12.0
 
-guard_setting(){ # the administrator's choice: auto or off (missing or anything else: auto)
-  _gs=$(sed -n "s/^DELIVERY_GUARD=[\"']\{0,1\}\([a-z]*\)[\"']\{0,1\}[[:space:]]*\$/\1/p" /etc/esetlog/config 2>/dev/null | tail -n 1)
+guard_setting(){ # the administrator's choice: auto or off (missing or anything else: auto); a comment after the
+  # value counts for nothing, as when the shell reads the file (build.sh copies the lines of config.env with theirs)
+  _gr="^DELIVERY_GUARD=[\"']\{0,1\}\([a-z]*\)[\"']\{0,1\}\([[:space:]][[:space:]]*#.*\)\{0,1\}[[:space:]]*\$"
+  _gs=$(sed -n "s/$_gr/\1/p" /etc/esetlog/config 2>/dev/null | tail -n 1)
   case "$_gs" in off) echo off ;; *) echo auto ;; esac
 }
 guard_mode(){ if [ "$(guard_setting)" = off ]; then echo off; else echo on; fi; }   # on or off

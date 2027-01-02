@@ -61,22 +61,31 @@ mkdir -p "$STUB"
 stub(){ # stub <name> <shell code>
   printf '#!/bin/sh\n%s\n' "$2" > "$STUB/$1"; chmod 0755 "$STUB/$1"; }
 note="printf '%s\\n' \"\$0 \$*\" | sed 's|^$STUB/||' >> $CALLS"
-stub systemctl "$note"'
+systemctl_stub(){ # systemctl_stub [shell code: more cases]: a unit listed in $SIM/active is active, one listed in
+  # $SIM/activating starts (a oneshot unit that runs: an update window)
+  stub systemctl "$note"'
 case " $* " in
   *" is-active "*)
     for u; do :; done; q=no; case " $* " in *" -q "*) q=yes ;; esac
     if grep -qx "$u" '"$SIM"'/active 2>/dev/null; then [ "$q" = yes ] || echo active; exit 0; fi
+    if grep -qx "$u" '"$SIM"'/activating 2>/dev/null; then [ "$q" = yes ] || echo activating; exit 3; fi
     [ "$q" = yes ] || echo inactive; exit 3 ;;
-  *" is-enabled "*) echo enabled ;;
+  *" is-enabled "*) echo enabled ;;'"${1:-}"'
 esac
-exit 0'
+exit 0'; }
+systemctl_stub
 for s in keepalived resolvectl networkctl; do stub "$s" "$note"; done
 # a message on standard input (logger -t <tag>, at the end of a pipe) is read to its end: a writer into the pipe
 # must not lose its line to a reader that went away
 stub logger '[ "$#" -gt 2 ] || cat > /dev/null; exit 0'
 stub ss 'case "$*" in *-Hltn*) cat '"$SIM"'/ss-listen 2>/dev/null ;; *established*) cat '"$SIM"'/ss-est 2>/dev/null ;; esac; exit 0'
 stub ip 'case "$*" in *"addr show dev eth0"*) cat '"$SIM"'/ip-eth0 2>/dev/null ;; esac; exit 0'
-stub nft '[ ! -f '"$SIM"'/nft-fail ] || exit 1; exit 0'
+# the loaded ruleset: its set of ESET sources lists them only when a case says so ($SIM/nft-elements)
+stub nft '[ ! -f '"$SIM"'/nft-fail ] || exit 1
+case "$*" in
+  *"list set inet filter eset_src"*) [ ! -f '"$SIM"'/nft-elements ] || echo "elements = { 20.170.86.116 }" ;;
+esac
+exit 0'
 stub sshd "$note"
 # the SSH server package: installed unless a case says otherwise ($SIM/no-openssh), and then its download may fail
 stub dpkg-query "$note"'; [ ! -f '"$SIM"'/no-openssh ] || exit 1; exit 0'
@@ -86,13 +95,19 @@ f=""; c=""; while [ $# -gt 0 ]; do case "$1" in -f) f=$2; shift ;; -C) c=$2; shi
 printf "FAKE PRIVATE KEY %s\n" "$c" > "$f"; chmod 0600 "$f"
 printf "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKEKEYFAKE %s\n" "$c" > "$f.pub"'
 # the pauses: none; the daemon ends at the end of its first round (not noted: a send it started in the background
-# may still be writing its own notes)
+# may still be writing its own notes); the update window's first pause ends the other node's window when a case says
+# so ($SIM/peer-ends: the state that node publishes then)
 stub sleep '
-case "$(tr "\0" " " < /proc/$PPID/cmdline 2>/dev/null)" in *"esetlog-ha daemon"*) kill -TERM "$PPID"; exit 0 ;; *esetlog-update*) exit 0 ;; esac
+case "$(tr "\0" " " < /proc/$PPID/cmdline 2>/dev/null)" in
+  *"esetlog-ha daemon"*) kill -TERM "$PPID"; exit 0 ;;
+  *esetlog-update*)
+    [ ! -f '"$SIM"'/peer-ends ] || { cp '"$SIM"'/peer-ends '"$R"'/peer.json; rm -f '"$SIM"'/peer-ends; }; exit 0 ;;
+esac
 '"$note"'
 exit 0'
 # the channel: the other node's state ($SIM/peer-state; $SIM/peer-second from the second time it is asked;
-# $SIM/peer-after once it accepted a switchover) and its answers to requests ($SIM/answer-<verb>, else OK <verb>)
+# $SIM/peer-after once it accepted a switchover) and its answers to requests ($SIM/answer1-<verb> the first time,
+# $SIM/answer-<verb>, else OK <verb>)
 stub ssh '
 for last; do :; done
 case "$last" in
@@ -112,7 +127,8 @@ case "$last" in
     [ "$v" != switchover ] || touch '"$SIM"'/switched
     # the state the other node publishes once it took this request (its daemon copies it here)
     [ ! -f '"$SIM"'/stored-after-"$v" ] || cp '"$SIM"'/stored-after-"$v" '"$R"'/peer.json
-    if [ -f '"$SIM"'/answer-"$v" ]; then cat '"$SIM"'/answer-"$v"; else echo "OK $v"; fi ;;
+    if [ -f '"$SIM"'/answer1-"$v" ]; then cat '"$SIM"'/answer1-"$v"; rm -f '"$SIM"'/answer1-"$v"
+    elif [ -f '"$SIM"'/answer-"$v" ]; then cat '"$SIM"'/answer-"$v"; else echo "OK $v"; fi ;;
   *) echo "ssh $last" >> '"$CALLS"'; exit 255 ;;
 esac'
 
@@ -212,7 +228,7 @@ server_stop(){ [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>
 
 # --- what a case may set up (shell code given to run) ---------------------------------------------------------------------
 defaults(){ # a healthy node and the other node active; the stand-ins report so unless a case says otherwise
-  printf 'keepalived\nkeepalived.service\nesetlog-ha.service\nesetlog-peer-sshd.service\n' > "$SIM/active"
+  printf 'keepalived\nkeepalived.service\nesetlog-ha.service\nesetlog-peer-sshd.service\nwazuh-agent\n' > "$SIM/active"
   echo "LISTEN 0 4096 0.0.0.0:6514 0.0.0.0:*" > "$SIM/ss-listen"
   : > "$SIM/ss-est"
   printf '2: eth0    inet %s brd 198.51.100.255 scope global eth0\n' "$(wan_of "$NODE")" > "$SIM/ip-eth0"
@@ -226,6 +242,8 @@ after(){ peer_json "$OTHER" "$1" "${2:-.}" > "$SIM/peer-after"; }      # ... onc
 nopeer(){ rm -f "$SIM/peer-state"; }                                    # the other node does not answer
 stored(){ peer_json "$OTHER" "$1" "${2:-.}" > "$R/peer.json"; }        # what it answered last (the daemon's copy)
 answer(){ printf '%s\n' "$2" > "$SIM/answer-$1"; }                      # its answer to a request
+answer1(){ printf '%s\n' "$2" > "$SIM/answer1-$1"; }                    # ... the first time it is asked
+ended(){ peer_json "$OTHER" "$1" "${2:-.}" > "$SIM/peer-ends"; }       # its state once the update window paused
 arping_dup(){ stub arping "$note"'; exit 1'; }                          # the shared address answers from elsewhere
 arping_free(){ stub arping "$note"'; exit 0'; }
 cfg(){ sed -i "s|^$1=.*|$1='$2'|" /etc/esetlog/config; }
@@ -292,7 +310,7 @@ run(){ # run <node> <case> [arguments...]: one esetlog-ha command on node a, b o
     echo "exit $rc"
     [ -z "$out" ] || printf '%s\n' "$out" | normalize
     echo "-- files:"; changes
-    echo "-- calls:"; normalize < "$CALLS" | head -n 60
+    echo "-- calls:"; normalize < "$CALLS" | awk 'NR <= 200; END { if (NR > 200) printf "(%d more calls)\n", NR - 200 }'
   } >> "$OUT"
   [ ! -e /usr/bin/jq.off ] || mv /usr/bin/jq.off /usr/bin/jq      # a case without jq: back for the next one
 }
@@ -396,11 +414,16 @@ run a 'echo 14 > $R/update-ready; touch -d "@$(( $(booted) - 10 ))" $V/update-ve
 run a 'touch $V/hold; echo 7 > $R/update-ready; touch -d "@$(( $(booted) - 1000 ))" $V/update-verify' daemon
 run a 'touch $V/hold; echo "held as standby (esetlog ha hold off)" > $R/check-reason
   touch -d "@$(( $(booted) - 1000 ))" $V/update-verify' daemon
+# ... and a node whose agent's unit is not active, also when it would be the last healthy round: the last word of the
+# agent's state file does not count then (the agent is disconnected)
+run a 'sed -i "/^wazuh-agent\$/d" $SIM/active
+  echo 14 > $R/update-ready; touch -d "@$(( $(booted) - 1000 ))" $V/update-verify' daemon
 run a 'cfg HA_PREFER b; role MASTER; vip; printf "done-ok %s 1765400000 after restart\n" "$(date +%F)" > $V/update.state
   peer BACKUP ".upd=\"done-ok $(date +%F) 1765400000 after restart\" | .sdig=\"$(sdig_now)\""; after MASTER' daemon
 run a 'inbox 100 ping; inbox 101 tasks "Monthly scan\"Run command\"2026-12-03\n"; inbox 102 bogus; inbox abc ping
   inbox 103 switchover; inbox 104 update-start; inbox 105 upgrade-start; inbox 106.hello part' daemon
-run a 'role MASTER; vip; peer BACKUP; inbox 107 update-start; echo esetlog-update.service >> $SIM/active; inbox 108 upgrade-start' daemon
+run a 'role MASTER; vip; peer BACKUP; inbox 107 update-start; echo esetlog-update.service >> $SIM/activating
+  inbox 108 upgrade-start' daemon
 run a 'settings_from 1765500000 RETENTION_DAYS=9 > $V/inbox/109.settings; chown esetlog-peer $V/inbox/109.settings' daemon
 run a 'settings_from 1765000000 RETENTION_DAYS=9 > $V/inbox/110.settings; chown esetlog-peer $V/inbox/110.settings' daemon
 run a 'identity_from 1765600000 > $V/inbox/111.identity; inbox 112 identity "1765600000\nnot a bundle"' daemon
@@ -437,24 +460,69 @@ run_cli a '' ssh-keys-only
 run_cli a '' ssh-enable
 run_cli a '' ssh-disable
 run_cli a 'touch $SIM/no-openssh $SIM/apt-fails' ssh-keys-only
-# the state as JSON on a node of the pair (its HA part: the rest belongs to the machine the test runs on), and the
-# switch of the state report, a shared setting
+# the state as JSON on a node of the pair (its HA part: the rest belongs to the machine the test runs on), also as its
+# unit runs it, with the home directories out of its reach (ProtectHome: the administrator's SSH keys are part of the
+# settings digest), and the switch of the state report, a shared setting
 restore a; NODE=a; OTHER=b; rm -rf "$SIM"; mkdir -p "$SIM"; defaults; touch "$R/peer.json"; case_n=$((case_n + 1))
 { echo "### $case_n: node a: esetlog-state, its HA part"
   PATH="$STUB:$PATH" /usr/local/sbin/esetlog-state 2>&1 | jq -c '.collector_state | with_entries(select(.key | startswith("ha_"))) | .ha_peer_age_s |= (if . >= 0 and . < 15 then "under 15" else . end)' | normalize
 } >> "$OUT"
+restore a; NODE=a; OTHER=b; rm -rf "$SIM"; mkdir -p "$SIM"; defaults; touch "$R/peer.json"; case_n=$((case_n + 1))
+mv /home/sysadmin/.ssh/authorized_keys /tmp/ha-keys
+{ echo "### $case_n: node a: esetlog-state, the home directories out of its reach (ProtectHome)"
+  PATH="$STUB:$PATH" /usr/local/sbin/esetlog-state 2>&1 | jq -c '.collector_state.ha_settings' | normalize
+} >> "$OUT"
+mv /tmp/ha-keys /home/sysadmin/.ssh/authorized_keys
 run_cli a '' set-state-report off
 # settings from the other node with a source list the firewall would refuse: nothing is applied
 run a 'settings_from 1765500000 TEST_SOURCES=20.170.0.0/16 > $V/inbox/113.settings; chown esetlog-peer $V/inbox/113.settings' daemon
+# node B, standby, while the other node does not answer on the channel: not eligible while the shared address answers
+# from another machine (the LAN between the nodes cut, node A still active), eligible when it does not or when the
+# other node answers (no look then)
+run b 'touch -d "-1 min" $R/peer.json; arping_dup' check
+run b 'touch -d "-1 min" $R/peer.json; arping_free' check
+run b 'arping_dup' check
+# settings from the other node: the receiver restarts only for what it accepts (its peers, the tenant filter), with
+# the loaded ruleset holding the sources; a Wazuh node outside the LAN subnet is refused without a LAN-side gateway
+# (the events would wait for it), an SSH source outside it is taken (it waits for a route); only the administrator's
+# keys changed (one added with ssh-copy-id): they are written, and the password login stays
+run a 'role MASTER; vip; peer BACKUP; touch $SIM/nft-elements
+  settings_from 1765500000 DNS_SERVERS=198.51.100.54 > $V/inbox/115.settings
+  chown esetlog-peer $V/inbox/115.settings' daemon
+run a 'touch $SIM/nft-elements
+  settings_from 1765500000 TEST_SOURCES=198.51.100.50 > $V/inbox/116.settings
+  chown esetlog-peer $V/inbox/116.settings' daemon
+run a 'settings_from 1765500000 WAZUH_MANAGER=10.20.30.40 > $V/inbox/117.settings
+  chown esetlog-peer $V/inbox/117.settings' daemon
+run a 'touch $SIM/nft-elements
+  settings_from 1765500000 SSH_ALLOWED_FROM=10.20.30.0/24 > $V/inbox/118.settings
+  chown esetlog-peer $V/inbox/118.settings' daemon
+run b 'touch $SIM/nft-elements; cfg SSH_PASSWORD_LOGIN yes
+  settings_from 1765500000 > $V/inbox/119.settings; chown esetlog-peer $V/inbox/119.settings
+  rm -f /home/sysadmin/.ssh/authorized_keys' daemon
+# a request to update while this node's own window runs: said so, nothing requested (a start would only be merged)
+run a 'inbox 120 update-start; echo esetlog-update.service >> $SIM/activating' daemon
 
 # --- the update window (esetlog-update): a single appliance, the standby and the active node of a pair, an upgrade of
 # the pair and one that stopped half-way, the packages the appliance needs. Stand-ins for the upgrade tool, the
 # mirrors and apt, each set up by the case: $SIM/pkgs and $SIM/pkgs-after (the installed packages before and after
 # dist-upgrade), $SIM/pending (what the active node's simulated dist-upgrade would install), $SIM/missing-pkgs (dpkg
 # does not have them; apt install takes them off), $SIM/staged (an upgrade of the appliance waits: staged), the other
-# node's state once it took the request update-start ($SIM/stored-after-update-start: done_peer)
+# node's state once it took the request update-start ($SIM/stored-after-update-start: done_peer), $SIM/takeover (this
+# node takes the shared address while dist-upgrade runs), $SIM/dpkg-interrupted (an apt run cut off inside dpkg: apt
+# installs nothing until dpkg --configure -a), $SIM/unconfigured (packages whose configuration a cut ended: dpkg
+# --configure -a finishes them), $SIM/half-pkgs (packages a cut left half-installed while dpkg unpacked them: apt
+# install takes them off; while wazuh-agent is one of them apt installs and plans nothing), $SIM/removing (packages
+# whose removal a cut ended: half-installed and selected for removal), $SIM/date-once (the date the window reads first:
+# it began on another day). While /etc/apt/sources.list.d/wazuh.list is there (left by a cut esetlog agent-upgrade)
+# apt-get update fails: the firewall keeps Wazuh's repository closed. A switchover stops keepalived: this node is
+# standby from then on (keepalived's report is not simulated). ESET's kernel modules for a new kernel (esetlog-edr
+# kernel): a stand-in that notes its call
+systemctl_stub '
+  *" stop keepalived "*) echo BACKUP > '"$R"'/role ;;'
 cp -p /usr/local/sbin/esetlog-upgrade /tmp/esetlog-upgrade.real; cp -p /usr/local/sbin/esetlog-open-mirrors /tmp/esetlog-open-mirrors.real
-cp -p /usr/local/sbin/esetlog-render /tmp/esetlog-render.real
+cp -p /usr/local/sbin/esetlog-render /tmp/esetlog-render.real; cp -p /usr/local/sbin/esetlog-edr /tmp/esetlog-edr.real
+printf '#!/bin/sh\necho "esetlog-edr $*" >> %s\n' "$CALLS" > /usr/local/sbin/esetlog-edr
 cat > /usr/local/sbin/esetlog-upgrade <<EOF
 #!/bin/sh
 echo "esetlog-upgrade \$*" >> $CALLS
@@ -469,18 +537,57 @@ echo "esetlog-open-mirrors \$*" >> $CALLS
 [ "\$1" = --close ] || [ ! -f $SIM/mirrors-fail ] || { echo "ERROR: cannot resolve deb.debian.org (DNS blocked?)"; exit 1; }
 EOF
 printf '#!/bin/sh\necho esetlog-render >> %s\n' "$CALLS" > /usr/local/sbin/esetlog-render
-chmod 0755 /usr/local/sbin/esetlog-upgrade /usr/local/sbin/esetlog-open-mirrors /usr/local/sbin/esetlog-render
+chmod 0755 /usr/local/sbin/esetlog-upgrade /usr/local/sbin/esetlog-open-mirrors /usr/local/sbin/esetlog-render \
+  /usr/local/sbin/esetlog-edr
 stub apt-get "$note"'
 [ ! -f '"$SIM"'/apt-fails ] || exit 100
 case " $* " in
+  *" update "*)
+    [ ! -f /etc/apt/sources.list.d/wazuh.list ] || {
+      printf "E: Failed to fetch %s  Temporary failure resolving '\''%s'\''\n" \
+        https://packages.wazuh.com/4.x/apt/dists/stable/InRelease packages.wazuh.com
+      echo "E: Some index files failed to download. They have been ignored, or old ones used instead."; exit 100; } ;;
+  *" -s "*|*" dist-upgrade "*|*" install "*)
+    ! grep -qx wazuh-agent '"$SIM"'/half-pkgs 2>/dev/null || {
+      echo "E: The package wazuh-agent needs to be reinstalled, but I can'\''t find an archive for it."; exit 100; } ;;
+esac
+case " $* " in
   *" -s "*) sed "s/^/Inst /" '"$SIM"'/pending 2>/dev/null ;;
-  *" dist-upgrade "*) touch '"$SIM"'/dist-upgraded ;;
-  *" install "*) for a in "$@"; do grep -vxF -- "$a" '"$SIM"'/missing-pkgs > '"$SIM"'/m.new 2>/dev/null; mv '"$SIM"'/m.new '"$SIM"'/missing-pkgs 2>/dev/null; done ;;
+  *" dist-upgrade "*|*" install "*)
+    [ ! -f '"$SIM"'/dpkg-interrupted ] || { echo "E: dpkg was interrupted"; exit 100; } ;;
+esac
+case " $* " in
+  *" -s "*) ;;
+  *" dist-upgrade "*) touch '"$SIM"'/dist-upgraded; [ ! -f '"$SIM"'/takeover ] || echo MASTER > '"$R"'/role ;;
+  *" install "*)
+    for a in "$@"; do
+      grep -vxF -- "$a" '"$SIM"'/missing-pkgs > '"$SIM"'/m.new 2>/dev/null
+      mv '"$SIM"'/m.new '"$SIM"'/missing-pkgs 2>/dev/null
+      grep -vxF -- "$a" '"$SIM"'/half-pkgs > '"$SIM"'/h.new 2>/dev/null
+      mv '"$SIM"'/h.new '"$SIM"'/half-pkgs 2>/dev/null
+    done ;;
 esac
 exit 0'
+stub dpkg "$note"'
+case " $* " in *" --configure "*) rm -f '"$SIM"'/dpkg-interrupted '"$SIM"'/unconfigured ;; esac
+exit 0'
+stub date '[ "$*" != +%F ] || [ ! -f '"$SIM"'/date-once ] ||
+  { cat '"$SIM"'/date-once; rm -f '"$SIM"'/date-once; exit 0; }
+exec /usr/bin/date "$@"'
 stub dpkg-query "$note"'
 case "$*" in
-  *db:Status-Status*) for a in "$@"; do case "$a" in -*|*"{"*) ;; *) grep -qxF -- "$a" '"$SIM"'/missing-pkgs 2>/dev/null || printf "%s installed\n" "$a" ;; esac; done ;;
+  *db:Status-Status*)
+    n=0
+    for a in "$@"; do case "$a" in -*|*"{"*) ;; *) n=1
+      if grep -qxF -- "$a" '"$SIM"'/missing-pkgs 2>/dev/null; then :
+      elif grep -qxF -- "$a" '"$SIM"'/half-pkgs 2>/dev/null; then printf "%s half-installed\n" "$a"
+      elif grep -qxF -- "$a" '"$SIM"'/unconfigured 2>/dev/null; then printf "%s half-configured\n" "$a"
+      else printf "%s installed\n" "$a"; fi ;; esac; done
+    # no package named: the ones dpkg has not installed whole, the status first (the selection before it when the
+    # format asks for it: install, and deinstall for the removals a cut ended)
+    [ "$n" = 1 ] || { w=""; case "$*" in *db:Status-Want*) w="install " ;; esac
+      sed "s/^/${w}half-installed /" '"$SIM"'/half-pkgs; sed "s/^/${w}half-configured /" '"$SIM"'/unconfigured
+      sed "s/^/${w:+deinstall }half-installed /" '"$SIM"'/removing; } 2>/dev/null ;;
   *Version*) if [ -f '"$SIM"'/dist-upgraded ]; then cat '"$SIM"'/pkgs-after 2>/dev/null; else cat '"$SIM"'/pkgs 2>/dev/null; fi ;;
 esac
 exit 0'
@@ -530,8 +637,53 @@ upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo rsyslog >
 upd a 'role MASTER; vip; stored BACKUP; staged; done_peer BACKUP done-ok ".version = \"9.9.9\""; peer BACKUP; after MASTER'
 upd a 'role MASTER; vip; stored BACKUP; staged; done_peer BACKUP done-ok'
 upd a 'role MASTER; vip; stored BACKUP; staged; done_peer BACKUP failed'
+# an apt run cut off inside dpkg: finished first, then the window goes on; cron without the mail server it recommends
+upd single 'touch $SIM/dpkg-interrupted'
+upd single 'printf "jq\ncron\n" > $SIM/missing-pkgs'
+# the standby node takes the shared address during its update (the other node failed): its restart waits while the
+# other node does not take the address back
+upd a 'critical; touch $SIM/takeover; peer FAULT ".check=\"the receiver does not listen on 6514\""'
+# the active node's window began the day before: the other node's result written after midnight counts
+upd a 'role MASTER; vip; stored BACKUP; date -d yesterday +%F > $SIM/date-once; done_peer BACKUP done-ok'
+# an upgrade of the pair while the other node runs a window of its own (its timer): its end is waited for, by its
+# state and then by its answer, and the request is made after it
+upd a 'role MASTER; vip; stored BACKUP ".upd=\"running $(date +%F) 1765400000\""; staged
+  ended BACKUP ".upd=\"done-ok $(date +%F) 1765400000 updated\""
+  answer1 update-start "OK the update is already running"
+  done_peer BACKUP done-ok ".version = \"9.9.9\""; peer BACKUP; after MASTER'
+# a cut while dpkg unpacked a new kernel: installed again before the dist-upgrade, a change (ESET's kernel modules,
+# the restart); one while it configured the kernel: dpkg --configure -a finishes it, a change too; a package the
+# appliance needs left half-installed: installed again first; the Wazuh agent left half-installed (no source of the
+# window has it): an error that names the remedy, and apt does nothing
+upd single 'echo linux-image-6.12.99-amd64 > $SIM/half-pkgs'
+upd single 'echo linux-image-6.12.99-amd64 > $SIM/unconfigured'
+upd single 'echo jq > $SIM/half-pkgs'
+upd single 'echo wazuh-agent > $SIM/half-pkgs'
+# a cut while dpkg removed an old kernel (the autoremove of a window): apt finishes the removal in the dist-upgrade,
+# nothing is installed again and nothing restarts
+upd single 'echo linux-image-6.12.96-amd64 > $SIM/removing'
+# the active node: a kernel left half-installed restarts the machine, so the shared address goes over first; with
+# the agent half-installed apt can plan nothing, which is a failure and not "nothing to install"; a kernel whose
+# removal a cut ended is nothing to install there (no handover)
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo linux-image-6.12.99-amd64 > $SIM/half-pkgs
+  peer BACKUP; after MASTER'
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo wazuh-agent > $SIM/half-pkgs'
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo linux-image-6.12.96-amd64 > $SIM/removing'
+# the active node, a kernel whose configuration a cut ended: dpkg --configure -a finishes it at the start of the
+# window, where it counts as changed: the shared address goes over first, then ESET's kernel modules, the restart
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo linux-image-6.12.99-amd64 > $SIM/unconfigured
+  peer BACKUP; after MASTER'
+# the agent left half-installed with the list of Wazuh's repository the cut left behind: the window fails at its
+# apt-get update, after the ERROR that names the remedy (with the version the agent had, WAZUH_VERSION) and before apt
+# could plan anything
+wazuh_list(){ echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" \
+  > /etc/apt/sources.list.d/wazuh.list; }
+upd single 'echo wazuh-agent > $SIM/half-pkgs; wazuh_list; echo "WAZUH_VERSION=\"4.14.11-1\"" >> /etc/esetlog/config'
+upd a 'role MASTER; vip; stored BACKUP; done_peer BACKUP done-ok; echo wazuh-agent > $SIM/half-pkgs; wazuh_list
+  echo "WAZUH_VERSION=\"4.14.11-1\"" >> /etc/esetlog/config'
+rm -f /etc/apt/sources.list.d/wazuh.list
 cp -p /tmp/esetlog-upgrade.real /usr/local/sbin/esetlog-upgrade; cp -p /tmp/esetlog-open-mirrors.real /usr/local/sbin/esetlog-open-mirrors
-cp -p /tmp/esetlog-render.real /usr/local/sbin/esetlog-render
+cp -p /tmp/esetlog-render.real /usr/local/sbin/esetlog-render; cp -p /tmp/esetlog-edr.real /usr/local/sbin/esetlog-edr
 server_stop
 
 if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "ha: $case_n commands, golden file written ($GOLD)"; exit 0; fi

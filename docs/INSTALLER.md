@@ -21,9 +21,9 @@ address of the Wazuh manager, or of every node of the Wazuh cluster the applianc
 password (`authd` must require one; the appliance does not enroll without it), the LAN-side gateway if a Wazuh node
 lies outside the LAN subnet, DNS and NTP servers (defaults are offered), the public name or IP ESET will connect
 to, the ESET PROTECT region of your tenant (`eu`, `de`, `us`, `ca` or `jp`) and the data center of your ESET Cloud
-Office Security instance (`ca`, `de`, `eu`, `us`), whichever of the two you use (see [ESET.md](ESET.md)), the name and password
-of the administrator account, optionally the SSH public key of that administrator, and a passphrase for the root CA
-key.
+Office Security instance (`ca`, `de`, `eu`, `us`), whichever of the two you use (see [ESET.md](ESET.md)), the name
+and password of the administrator account, optionally the SSH public key of that administrator, and a passphrase
+for the root CA key.
 
 Build host (to create the ISO): Docker, or a Debian/Ubuntu host with `live-build xorriso qemu-utils curl`.
 About 1.5 GB of downloads (Debian live packages and the cloud image), 10-20 minutes.
@@ -40,13 +40,16 @@ Without live-build on the host the script runs itself in a privileged `debian:tr
 with apt, which verifies the repository with the key shipped in the appliance (the newest agent this release was
 tested with, `installer/build.env`, or the version `WAZUH_AGENT_VERSION` names, such as
 `WAZUH_AGENT_VERSION=4.12.0 ./installer/build-iso.sh` for a manager 4.12; the wizard can install another version too),
-writes its version and checksum into the payload for the first boot, packs `rootfs/` into the appliance payload
-(and stops when the copy does not match a second listing of the directory: a folder shared into a container can
-list a directory incompletely while its files change, so leave the source tree alone while a build runs), writes
-`appliance/SHA256SUMS` and `appliance/BUILD-INFO` (version, source date, base image and its SHA-512, package
-snapshot, build container, the agent version taken; the pins are in `installer/build.env`, RELEASING.md) on the
-medium (checked by the wizard before anything is written to disk) and builds a BIOS+UEFI hybrid ISO with signed
-shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the ISO together with its `.sha256` file.
+writes its version and checksum into the payload for the first boot, takes `nftables`, `libnftables1` and
+`libjansson4` from the pinned Debian package snapshot with apt, which verifies them with Debian's archive key
+(`appliance/nft/` on the medium, for a first start that no Debian mirror answers), packs `rootfs/` into the
+appliance payload (and stops when the copy does not match a second listing of the directory: a folder shared into a
+container can list a directory incompletely while its files change, so leave the source tree alone while a build
+runs), writes `appliance/SHA256SUMS` and `appliance/BUILD-INFO` (version, source date, base image and its SHA-512,
+package snapshot, build container, the agent version taken, the nftables packages with their versions; the pins are
+in `installer/build.env`, RELEASING.md) on the medium (checked by the wizard before anything is written to disk) and
+builds a BIOS+UEFI hybrid ISO with signed shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish
+the ISO together with its `.sha256` file.
 
 ## What the wizard asks
 
@@ -62,16 +65,18 @@ shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the IS
    fixed WAN address is what ESET's port forwarding points at. Last the **operating mode**: one appliance, or a node
    of an HA pair ([HA.md](HA.md)): node A or node B, the other node's LAN address, the shared address on the WAN
    side and the pairing password (the same on both nodes, 16+ characters). Node B skips the identity, the ESET
-   services, the update hour, the retention, the agent group, the enrollment password and the certificate: it
-   takes them from node A when the two pair at their first start.
+   services and the test sources, the update hour, the retention, the agent group, the enrollment password and the
+   certificate: it takes them from node A when the two pair at their first start.
 3. **Identity**: the fully qualified host name ESET connects to, optionally the public IPv4 to include in the
    certificate (needed when ESET is configured with the IP instead of the name), the time zone. Without any DNS
    name enter the bare public IPv4: the certificate then carries only that IP and the host is called
    `eset-syslogger`.
 4. **ESET services**: the ESET PROTECT region (`eu`, `de`, `us`, `ca`, `jp`; the menu shows the console host of
-   each), a custom list of its source addresses, or `none`; then the data center of ESET Cloud Office Security
-   (`ca`, `de`, `eu`, `us`; the ECOS console names it under About) or `none`. At least one of the two is chosen;
-   their source addresses are the ones allowed on 6514/tcp. Then an optional test source for commissioning, the
+   each), a custom list of its source addresses or networks (`a.b.c.d/nn`), or `none`; then the data center of ESET
+   Cloud Office Security (`ca`, `de`, `eu`, `us`; the ECOS console names it under About) or `none`. At least one of
+   the two is chosen; their source addresses are the ones allowed on 6514/tcp. Then an optional test source for
+   commissioning, an address or a network (the sources of ESET PROTECT, of ECOS and of the tests are one list in the
+   firewall: an entry that lies inside another one is refused, and the question repeats), the
    **Debian mirrors** (CDN or a country mirror; the first start and every update use this choice), the hour of the
    daily update window (an update of the kernel, the system libraries, the receiver or the firewall restarts the
    appliance in that window, so choose a quiet hour) and the retention in days (7 to 14). Last **ESET's products
@@ -87,8 +92,9 @@ shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the IS
    packages.wazuh.com, HTTPS from the WAN side; each node of a pair is asked), the enrollment password (required, 8+
    characters; the manager's `authd` must be configured with `use_password` and the same value in
    `/var/ossec/etc/authd.pass`, in a cluster on every node given to the wizard).
-6. **Administrator account**: name (default `admin`) and password (12+ characters). It is the only login; root is
-   locked and `sudo` asks for this password.
+6. **Administrator account**: name (default `admin`) and password (14+ characters, with a lower-case and an
+   upper-case letter, a digit and another character). It is the only login; root is locked and `sudo` asks for
+   this password.
 7. **Administrative SSH** (optional, default No): allowed networks (the LAN subnet is offered; for a network
    outside it the wizard asks for the LAN-side gateway unless it is known already) and, optionally, the
    administrator's public key. Without a key the administrator logs in with the account password from the allowed
@@ -101,7 +107,8 @@ shim/GRUB/kernel for Secure Boot. Unknown arguments are rejected. Publish the IS
    certificate shown, reboot.
 
 The appliance then performs its first start like the build-host workflow, with the Wazuh agent package taken
-from the medium; see [DEPLOYMENT.md](DEPLOYMENT.md) section 4. What the console shows:
+from the medium (a version chosen in the wizard comes from packages.wazuh.com); see [DEPLOYMENT.md](DEPLOYMENT.md)
+section 4. What the console shows:
 
 1. a notice "FIRST START IN PROGRESS" on the login screen for 1 to 6 minutes. Below the login prompt a status
    line shows the elapsed time and the last message of the package manager while the packages come from the
@@ -118,12 +125,36 @@ from the medium; see [DEPLOYMENT.md](DEPLOYMENT.md) section 4. What the console 
    `activating` (they are starting); the banner is replaced within a minute. The appliance is ready; the second
    boot removes the provisioning tools in the background.
 
+Under Secure Boot every start of the appliance shows `error: prohibited by secure boot policy.` before the kernel
+starts: Debian 13's boot menu asks for a GRUB module (`bli`) that its signed GRUB does not carry and may not load
+from the disk, and the start goes on without it; nothing the appliance uses is missing.
+
 A first start that fails keeps the machine up without the restart and shows FIRST BOOT FAILED on the banner
 (`esetlog doctor`, `/var/log/esetlog/firstboot.log`). The first start needs the Debian mirror and the DNS servers
 chosen in the wizard: it does not finish while a package the appliance needs is missing, and it installs itself what
-cloud-init's package stage could not. Once the cause is fixed (for example the access to the mirror allowed on the
-edge), log in and run `sudo esetlog firstboot-retry`: the first start runs again and the appliance restarts when it
-has finished.
+cloud-init's package stage could not, with the Debian updates that stage brings. A first start that a restart, a
+power cut or a shutdown of the host ended is marked failed at the next start: FIRST BOOT FAILED on the login screen,
+and `firstboot.log` names the cause (`FAILED: a restart, a power cut or a shutdown ended the first start`). Once the
+cause is fixed (for example the access to the mirror allowed on the edge), log in and run
+`sudo esetlog firstboot-retry`: the first start runs again and the appliance restarts when it has finished. Every
+run of the first start begins by finishing what such a cut left unfinished in dpkg (`dpkg --configure -a`); after a
+cut in cloud-init's package stage the first start runs at the next start by itself.
+
+A package whose unpacking such a cut ended stays half-installed: `dpkg --configure -a` does not finish it, and an
+upgrade that needs it (a new kernel's metapackage) fails until it is installed again. The first start installs it
+again from the Debian mirror, before the Debian updates (`firstboot.log`:
+`packages an interrupted run left half-installed: ...`, then `installed again: ...`), and nftables again from the
+installer medium when the cut came while the first start installed it from there. One whose removal such a cut ended
+(systemd-timesyncd, which chrony replaces in cloud-init's package stage) is left to apt, which finishes the removal
+at its next install, and is not installed again. A Wazuh agent left half-installed is removed, with the list of
+Wazuh's repository that such a cut leaves behind, keeping its key, the enrollment password and the manager's CA, and
+the agent's step installs it again; also when a power cut ended that removal (the key then only when dpkg had not
+removed it yet: the agent enrolls again with the password). Without a mirror the first start stops as it does for
+missing base packages (`ERROR: ... the packages left half-installed could not be installed again: ...`). While
+another package whose unpacking such a cut ended is half-installed, apt refuses the medium's nftables too
+(`WARNING: apt refuses the medium's files while packages are half-installed`): a start without a mirror after a cut
+in cloud-init's package stage that came before nftables was installed then fails without the fallback ruleset, at a
+point where no service listens yet, until `sudo esetlog firstboot-retry` runs once the mirror answers.
 
 Console behaviour worth knowing:
 
@@ -209,8 +240,9 @@ wizard:
   the live system), `WAN_ADDR`, `WAN_GW`, `LAN_ADDR`, `WAZUH_MANAGER` (one address, or the nodes of one Wazuh
   cluster separated by spaces or commas in the order the agent tries them, at most five), `DNS_SERVERS` (one or two
   addresses), `FQDN`, `ESET_REGION` (`eu`, `de`, `us`, `ca`, `jp`, or `none` when only ESET Cloud Office Security
-  sends) or `ESET_SYSLOG_SOURCES`, `WAZUH_ENROLL_PASSWORD` (8+ characters), `ADMIN_PASSWORD` (14+, with a lower-case
-  and an upper-case letter, a digit and another character), `CA_PASSPHRASE` (16+);
+  sends) or `ESET_SYSLOG_SOURCES` (IPv4 addresses or networks `a.b.c.d/nn`, prefix 8 to 32, separated by spaces,
+  as `esetlog set-sources` takes them), `WAZUH_ENROLL_PASSWORD` (8+ characters), `ADMIN_PASSWORD` (14+, with a
+  lower-case and an upper-case letter, a digit and another character), `CA_PASSPHRASE` (16+);
 * optional, ESET Cloud Office Security: `ECOS_REGION` (`ca`, `de`, `eu`, `us`; default `none`); one of
   `ESET_REGION` and `ECOS_REGION` at least names a region;
 * optional, HA pair ([HA.md](HA.md)): `HA_MODE` (`single` by default, `a` or `b`), then required `HA_PEER` (the
@@ -225,7 +257,8 @@ wizard:
 * required in one case: `LAN_GW`, an address on the LAN subnet, when a Wazuh node or an SSH source lies outside
   the LAN subnet (otherwise leave it out);
 * optional, with their defaults: `NTP_SERVERS` (none: hypervisor clock), `CERT_IP_SAN` (none), `TIMEZONE` (`UTC`),
-  `TEST_SOURCES` (none), `DEBIAN_MIRROR` (`cdn`; or `fr`, `de`, `pl`, `uk`, `us`), `UPDATE_HOUR` (4),
+  `TEST_SOURCES` (none; addresses or networks as in `ESET_SYSLOG_SOURCES`, as `esetlog set-test-sources` takes
+  them), `DEBIAN_MIRROR` (`cdn`; or `fr`, `de`, `pl`, `uk`, `us`), `UPDATE_HOUR` (4),
   `RETENTION_DAYS` (7), `WAZUH_AGENT_NAME` (the short host name), `WAZUH_AGENT_GROUP` (`eset-syslogger`),
   `WAZUH_AGENT_VERSION` (empty: the agent on the medium; another version from 4.0.4 on, such as 4.9.2, is
   downloaded from packages.wazuh.com at the first start),
@@ -240,28 +273,33 @@ wizard:
   `esetlog set-tenant` sets them later).
 
 Every value is validated like the wizard's input (addresses, prefixes, gateways inside their prefix, password
-lengths, names); a missing or invalid value stops the installation with a message on the console instead of
-opening a dialog. The installation starts after a 10-second countdown and the machine reboots when finished. An
-ISO built with an answers file contains its passwords: do not publish it, treat it like the seed ISO of the
-build-host workflow and destroy it after use. The same holds for an answers volume: when it sits in a virtual DVD
-drive of its own, the installer ejects it before the reboot; remove the drive or the image afterwards.
+lengths, names, no entry of the ESET PROTECT, ECOS and test sources inside another one); a missing or invalid value
+stops the installation with a message on the console instead of opening a dialog. The installation starts after a
+10-second countdown and the machine reboots when finished. An ISO built with an answers file contains its
+passwords: do not publish it, treat it like the seed ISO of the build-host workflow and destroy it after use. The
+same holds for an answers volume: when it sits in a virtual DVD drive of its own, the installer ejects it before the
+reboot; remove the drive or the image afterwards.
 
 ## Hardening of the installer itself
 
 * The live system runs no network service, takes no address on any interface (`nonetworking`, DHCP clients
   masked) and loads a firewall that drops everything but loopback; the installation is fully offline.
-* Media integrity is verified (SHA-256 of the appliance image, payload, the Wazuh agent package and build
-  information) before the disk is touched; an existing appliance on the target disk is probed read-only, without
-  a journal replay.
+* Media integrity is verified (SHA-256 of the appliance image, payload, the Wazuh agent package, the nftables
+  packages and build information) before the disk is touched; an existing appliance on the target disk is probed
+  read-only, without a journal replay.
 * The first boot of the installed appliance: cloud-init masks the image's SSH server first; its package stage (base
   packages from the chosen Debian mirror) runs before the appliance's firewall is loaded, with no inbound service
   listening; the first-boot script then loads the firewall before it contacts the network (base packages the package
-  stage could not install, because no mirror answered, it installs first, under the same conditions as that stage),
-  installs the Wazuh agent from the medium (checksum pinned in the source tree, no download), does not finish while
-  a package the appliance needs is missing, and fails closed: an error leaves the appliance up with its firewall
-  loaded (or, when the error came before that, a fallback ruleset that drops all inbound traffic except loopback and
-  replies), no reboot and a FIRST BOOT FAILED line on the banner (`esetlog doctor`,
-  `/var/log/esetlog/firstboot.log`).
+  stage could not install, because no mirror answered, and packages whose unpacking a power cut or a restart ended it
+  installs first: nftables, which the fallback ruleset needs, from the medium without a download, the others under
+  the same conditions as that stage), installs the Wazuh agent from the medium (checked against the checksum the
+  build wrote into the payload, no download; a version chosen in the wizard comes from packages.wazuh.com, verified
+  with the shipped key), does not finish while a package the appliance needs is missing, and fails closed: an error
+  leaves the appliance up with its firewall loaded (or, when the error came before that, a fallback ruleset that
+  drops all inbound traffic except loopback and replies, which a restart loads again until `esetlog firstboot-retry`
+  has loaded the firewall), no reboot and a FIRST BOOT FAILED line on the banner (`esetlog doctor`,
+  `/var/log/esetlog/firstboot.log`). A first start that a restart, a power cut or a shutdown ended leaves no marker
+  of its own: cloud-init's `bootcmd` marks it failed at the next start (FIRST BOOT FAILED on the banner, no restart).
 * No login is possible on the live system except the wizard on tty1 (root account locked, no SSH).
 * Secrets (passphrase, passwords) are never logged; the CA key exists in plaintext only in RAM.
 * The live kernel boots with the same memory hardening parameters as the appliance and the boot chain is signed

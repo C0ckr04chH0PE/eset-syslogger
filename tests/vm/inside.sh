@@ -35,13 +35,26 @@
 #   bundle <node>                           esetlog support-bundle there; fails when the bundle holds a password of
 #                                           this run or a private key; a copy in /out/<node>/
 #   scan <target> <source>                  the TCP ports the target shows as open to that source (all 65535 tried)
+#   probe <target> <source>                 once the target answers ARP (its interface is up), what it answers that
+#                                           source: a ping and a TCP SYN to 22 and 6514 (a firewall that drops all:
+#                                           "echo: no reply; 22: filtered; 6514: filtered")
 #   cut <node>                              ends the machine at once, as a power cut does
+#   cut-at <node> <pattern> <seconds> [lines]   the same once the machine's serial console shows a line with the
+#                                           pattern (grep -E), or that many such lines: looked for five times a
+#                                           second, so that a step is cut off as it begins; prints the line and the
+#                                           console's last line then
 #   powerdown <node> <seconds>              the power button (ACPI), as a hypervisor's shutdown sends it
 #   shot <node> <label>                     a picture of the machine's screen, /out/<node>/<label>.png
 #   manager-cut | manager-back              the way to the manager closed (its connections end), and open again
 #   mirror-cut | mirror-back                the way out to the Debian mirrors refused (a connection is rejected at
 #                                           once; names still resolve), and open again: a network cut too far
-#   wait-console <node> <pattern> <seconds> until the machine's serial console shows a line with the pattern (grep -E)
+#   wazuh-cut | wazuh-back                  the way out to packages.wazuh.com alone refused in the same way (the
+#                                           resolver puts the addresses it answers for that name into a set; the
+#                                           Debian mirrors stay open), and open again; wazuh-cut prints how many
+#                                           addresses the set holds, wazuh-back how many packets were refused
+#   wait-console <node> <pattern> <seconds> [lines]   until the machine's serial console shows a line with the
+#                                           pattern (grep -E), or that many such lines (default 1: the console of a
+#                                           node goes on through all its machines)
 #   console-run <node> '<command>'          logs in on the machine's screen as the administrator and runs the command
 #                                           with sudo, typed on its keyboard (an operator at the hypervisor's
 #                                           console: for an appliance that has no SSH yet); a picture of the screen
@@ -110,13 +123,19 @@ net(){ # net <manager address> <enrollment password> <run id>
     ip tuntap add dev "$s-$n" mode tap && ip link set "$s-$n" master "br-$s" && ip link set "$s-$n" up || return 1
   done; done
   # the appliances reach the Debian mirrors through this container (first start, update window), nothing else leads out
+  # (vmwazuh: the addresses of packages.wazuh.com, which the resolver adds as it answers for that name; wazuh-cut)
   nft -f - <<EOF || return 1
 table ip vmtest {
   chain post { type nat hook postrouting priority 100; ip saddr $WAN.0/24 oifname != "br-wan" masquerade; }
   chain lan_stays { type filter hook forward priority 0; policy accept; iifname "br-lan" oifname != "br-lan" drop; }
 }
+table ip vmwazuh {
+  set refused { type ipv4_addr; }
+  chain refuse { type filter hook forward priority -10; policy accept; }
+}
 EOF
-  dnsmasq --listen-address=$WAN.1 --bind-interfaces --no-hosts --pid-file=$W/dnsmasq.pid --log-facility=$OUT/dnsmasq.log || return 1
+  dnsmasq --listen-address=$WAN.1 --bind-interfaces --no-hosts --nftset=/packages.wazuh.com/4#ip#vmwazuh#refused \
+    --pid-file=$W/dnsmasq.pid --log-facility=$OUT/dnsmasq.log || return 1
   echo "$1" > $W/manager; echo "$3" > $W/run
   ssh-keygen -q -t ed25519 -N "" -C esetlog-vm-test -f $W/key || return 1
   # passwords of this run: long enough, with a lower-case and an upper-case letter, a digit and another character
@@ -138,15 +157,22 @@ table ip vmcut {
 EOF
 }
 mirror_back(){ nft delete table ip vmcut 2>/dev/null; return 0; }
-wait_console(){ # wait-console <node> <pattern> <seconds>
-  node "$1"; local t0; t0=$(date +%s)
+# packages.wazuh.com alone: its addresses are in the set refused (net), the Debian mirrors are not
+wazuh_cut(){ # the rule, then the number of addresses the resolver has put into the set so far
+  nft add rule ip vmwazuh refuse ip saddr $WAN.0/24 ip daddr @refused counter reject || return 1
+  nft list set ip vmwazuh refused | grep -o -E '([0-9]{1,3}\.){3}[0-9]{1,3}' | wc -l; }
+wazuh_back(){ # the packets refused meanwhile, then the way open again
+  nft list chain ip vmwazuh refuse 2>/dev/null | sed -n 's/.* counter packets \([0-9]*\) .*/\1/p' | awk '{ n += $1 } END { print n + 0 }'
+  nft flush chain ip vmwazuh refuse 2>/dev/null; return 0; }
+wait_console(){ # wait-console <node> <pattern> <seconds> [lines]
+  node "$1"; local t0 n=${4:-1}; t0=$(date +%s)
   while [ $(( $(date +%s) - t0 )) -lt "$3" ]; do
-    if tr -d '\r' < "$O/serial.log" 2>/dev/null | grep -a -q -E -- "$2"; then
-      say "node $N: the console shows /$2/ $(( $(date +%s) - t0 )) s after this wait began"; return 0; fi
+    if [ "$(tr -d '\r' < "$O/serial.log" 2>/dev/null | grep -a -c -E -- "$2")" -ge "$n" ]; then
+      say "node $N: the console shows /$2/$([ "$n" = 1 ] || echo " ($n lines)") $(( $(date +%s) - t0 )) s after this wait began"; return 0; fi
     alive || { echo "the machine of node $N has ended by itself; its console:"; console; return 1; }
     sleep 5
   done
-  echo "node $N: the console did not show /$2/ in $3 s; its console:"; console 20; shot "$N" wait-console; return 1
+  echo "node $N: the console did not show /$2/$([ "$n" = 1 ] || echo " in $n lines") in $3 s; its console:"; console 20; shot "$N" wait-console; return 1
 }
 console_run(){ # console-run <node> '<command>': the administrator logs in on the screen and runs sudo <command>
   node "$1"; local cmd=$2
@@ -274,6 +300,23 @@ wait_up(){ # wait-up <node> <seconds> [boot id]: answers, the start finished, in
 shot(){ node "$1"; alive || return 0; qmp "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$O/$2.png\",\"format\":\"png\"}}" > /dev/null; }
 cut_power(){ node "$1"; alive || { echo "node $N does not run"; return 1; }
   kill -9 "$(cat "$D/pid")"; while alive; do sleep 0.2; done; ssh_reset; say "node $N: power cut"; }
+cut_at(){ # cut-at <node> <pattern> <seconds> [lines]
+  node "$1"; local t0 n=${4:-1} at last; t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt "$3" ]; do
+    if [ "$(tr -d '\r' < "$O/serial.log" 2>/dev/null | grep -a -c -E -- "$2")" -ge "$n" ]; then
+      kill -9 "$(cat "$D/pid")"; while alive; do sleep 0.2; done; ssh_reset
+      at=$(tr -d '\r' < "$O/serial.log" | grep -a -E -- "$2" | sed -n "${n}p" | sed 's/^\[ *[0-9.]*\] //' | cut -c1-150)
+      last=$(console 1 | cut -c6-150)
+      say "node $N: power cut $(( $(date +%s) - t0 )) s after this wait began, at the console's line: $at" \
+        "(its last line then: $last)"
+      return 0
+    fi
+    alive || { echo "the machine of node $N has ended by itself; its console:"; console; return 1; }
+    sleep 0.2
+  done
+  echo "node $N: the console did not show /$2/$([ "$n" = 1 ] || echo " in $n lines") in $3 s; its console:"; console 20
+  shot "$N" cut-at; return 1
+}
 powerdown(){ node "$1"; alive || { echo "node $N does not run"; return 1; }
   local t0; t0=$(date +%s); qmp '{"execute":"system_powerdown"}' > /dev/null
   while alive; do [ $(( $(date +%s) - t0 )) -lt "$2" ] || { echo "node $N still runs $2 s after the power button"; return 1; }; sleep 2; done
@@ -320,6 +363,19 @@ scan(){ # scan <target> <source>: "open: <ports>" or "open: none"; "scan failed"
   awk -F'Ports: ' '/Ports: / { sub(/\t.*/, "", $2); n = split($2, p, ", "); for (i = 1; i <= n; i++) { split(p[i], f, "/"); if (f[2] == "open") o = o " " f[1] + 0 } }
     END { print "open:" (o == "" ? " none" : o) }' <<< "$out"
 }
+probe(){ # probe <target> <source>: "echo: <reply|no reply>; 22: <state>; 6514: <state>" (nmap's port states); first
+  # until the target answers ARP, which no packet filter stops: no answer then comes from its filter, not from a
+  # machine whose network is not up yet
+  local dev=br-wan t0 e="no reply" out; case "$1" in "$LAN".*) dev=br-lan ;; esac; t0=$(date +%s)
+  until nmap -sn -PR -n -S "$2" -e "$dev" "$1" 2>&1 | grep -q '1 host up'; do
+    [ $(( $(date +%s) - t0 )) -lt 120 ] || { echo "no ARP answer from $1 in 120 s"; return 1; }; sleep 5; done
+  if nmap -sn -PE --disable-arp-ping -n -S "$2" -e "$dev" "$1" 2>&1 | grep -q '1 host up'; then e=reply; fi
+  out=$(nmap -Pn -n -sS -p 22,6514 --max-retries 2 -S "$2" -e "$dev" -oG - "$1" 2>&1)
+  grep -q '1 host up' <<< "$out" || { echo "probe failed: $(tail -n 2 <<< "$out" | tr '\n' ' ')"; return 1; }
+  awk -v e="$e" -F'Ports: ' '/Ports: / { sub(/\t.*/, "", $2); n = split($2, p, ", "); s = "echo: " e
+    for (i = 1; i <= n; i++) { split(p[i], f, "/"); s = s "; " (f[1] + 0) ": " f[2] } print s }
+    END { if (s == "") print "echo: " e "; no port states in the output of nmap" }' <<< "$out"
+}
 
 [ $# -ge 1 ] || die "a step is needed (see the head of this file)"
 step=$1; shift
@@ -341,13 +397,17 @@ case "$step" in
   now) date +%s ;;
   bundle) bundle "$@" ;;
   scan) scan "$@" ;;
+  probe) probe "$@" ;;
   cut) cut_power "$@" ;;
+  cut-at) cut_at "$@" ;;
   powerdown) powerdown "$@" ;;
   shot) shot "$@" ;;
   manager-cut) manager_cut ;;
   manager-back) manager_back ;;
   mirror-cut) mirror_cut ;;
   mirror-back) mirror_back ;;
+  wazuh-cut) wazuh_cut ;;
+  wazuh-back) wazuh_back ;;
   wait-console) wait_console "$@" ;;
   console-run) console_run "$@" ;;
   *) die "unknown step $step" ;;

@@ -12,35 +12,63 @@
 # Scenarios:
 #   single        one appliance: unattended installation, the first start, the health check, a stream with every
 #                 event counted at the manager, where an event is (trace-event), the state as JSON and at the
-#                 manager, a support bundle without this run's passwords, a port scan from an allowed and from a
-#                 foreign source, a restart and a power cut under a stream, the manager cut off under a stream,
-#                 upgrade packages with a foreign signature and with a changed byte refused, an upgrade and a
-#                 rollback under a stream, the power button
-#   pair          two appliances as an HA pair: pairing at the first start of node b, a stream to the shared
-#                 address, a power cut of the active node under a stream, a setting carried to the other node, an
-#                 upgrade of the pair under a stream
+#                 manager, a support bundle without this run's passwords (the receiver's log in it without the
+#                 errors of a start before the first start gave the receiver its files, its package list without
+#                 a package the first start removed), a port scan from an allowed and from a foreign source, a
+#                 restart under a stream (the receiver refuses connections only for a moment before the reset), a
+#                 power cut under a stream (the login screen of the next start names the last event and no agent
+#                 state while the agent does not run), the manager cut off under a stream, upgrade packages with a
+#                 foreign signature and with a changed byte refused, an upgrade and a rollback under a stream, the
+#                 power button
+#   pair          two appliances as an HA pair: pairing at the first start of node b (its installation summary shows
+#                 no test sources of its own, the console of a node keeps its first start's notice and steps, and the
+#                 manager refuses no enrollment for a missing password), a stream to the shared address, a power cut
+#                 of the active node under a stream (its login screen read as in single), a setting carried to the
+#                 other node, an upgrade of the pair under a stream
 #   store         one appliance with a small event store and the manager cut off: the store stays within its limit
 #                 and the appliance keeps receiving; what is left arrives when the manager is back
-#   restore       one appliance with settings changed after its installation, exported (esetlog config-export),
-#                 then lost: a new one installed from the ISO with the exported settings and the passwords filled
-#                 in, the time measured; with the commands the export lists it has the same settings (its own export
-#                 is the same), the health check passes, a stream arrives
-#   firstboot     one appliance installed while its way out to the Debian mirrors is refused: the first start stops
-#                 with FIRST BOOT FAILED, names the packages it could not install and does not restart; with the way
-#                 open again, esetlog firstboot-retry typed on the machine's console finishes it (the base packages
-#                 installed, the health check passes, a stream arrives). Then two packages removed from the running
-#                 appliance: the self-check, the banner, doctor and the manager (rules 100686, 100687) say so, and
-#                 the update window installs them and restarts the appliance
+#   restore       one appliance with settings changed after its installation (a network among the test sources),
+#                 exported (esetlog config-export), then lost: a new one installed from the ISO with the exported
+#                 settings and the passwords filled in, the time measured; with the commands the export lists it has
+#                 the same settings (its own export is the same), the health check passes, a stream arrives
+#   firstboot     one appliance installed while its way out to the Debian mirrors is refused: the first start installs
+#                 nftables from the installer medium, stops ("[firstboot <time>] FAILED (exit" on the serial
+#                 console), names the packages it could not install and does not restart (QEMU's RESET events); its
+#                 fallback ruleset answers no ping and no TCP SYN to 22 and 6514 from the WAN or the LAN side. A login
+#                 on its console finds the login screen redrawn with FIRST BOOT FAILED and the remedy (the banner's
+#                 state, written to the serial port) and only the local resolver listening (the NTP client's socket
+#                 aside), then restarts it: the fallback ruleset is loaded again, and the login screen the failed
+#                 first start drew names nftables active. With the way open again,
+#                 esetlog firstboot-retry typed on the console finishes it (the base packages installed, nothing of
+#                 the Debian image left to upgrade, the health check passes, a stream arrives). Then two packages
+#                 removed from the running appliance: the self-check, the banner, doctor and the manager (rules
+#                 100686, 100687) say so, and the update window installs them and restarts the appliance (the login
+#                 screen after it names the result of the window's update). Then installed again with the way open, and
+#                 a power cut as its first start begins the agent's step: the next start shows FIRST BOOT FAILED and the
+#                 remedy on the login screen (as the getty of the serial console prints it), esetlog firstboot-retry
+#                 typed on the console finishes it and the appliance restarts by itself (the health check passes, a
+#                 stream arrives). Then once more, with a power cut while cloud-init's package stage unpacks: at the
+#                 next start the first start finishes dpkg's run, goes on and restarts the appliance, and dpkg --audit
+#                 finds nothing
 #   agent-choice  one appliance installed with a Wazuh agent version that does not exist (WAZUH_AGENT_VERSION=4.99.0):
-#                 the first start stops with FIRST BOOT FAILED, names that version and does not restart; then one
-#                 installed with an older agent (WAZUH_AGENT_VERSION=4.9.2): the first start downloads it from
-#                 packages.wazuh.com (needs the internet) and pins it, the health check passes, a stream arrives,
-#                 esetlog status and esetlog config-export name that agent
+#                 the first start stops ("[firstboot <time>] FAILED (exit" on the serial console), names that version
+#                 and does not restart; then one installed with an older agent (WAZUH_AGENT_VERSION=4.9.2) while
+#                 packages.wazuh.com alone is refused: the first start stops at the agent's download and does not
+#                 restart, and its login screen is checked as in firstboot; with the way open again, esetlog
+#                 firstboot-retry typed on the console downloads the agent (needs the internet) and pins it, the health
+#                 check passes, a stream arrives, esetlog status and esetlog config-export name that agent. With
+#                 update-next.pgp, an upgrade of the appliance keeps that agent. Then esetlog agent-upgrade to the
+#                 manager's version: the agent pinned again, what the command opened closed again, the agent
+#                 connected, esetlog status and esetlog config-export name it, the health check passes, a stream arrives
 #   from-release  one appliance installed from the ISO of a published release (PREVIOUS=<that ISO>), given the test
-#                 key, then upgraded to this tree under a stream
-#                 With BROKEN=packages, jq and rsyslog-openssl are removed from the release first (the receiver no
-#                 longer listens: an appliance whose first start had no Debian mirror, before 1.5.0) and the upgrade
-#                 runs without a stream: it must install them and be kept, not taken back by its check
+#                 key and what 1.5.1 leaves on some appliances (WAZUH_VERSION naming another agent, chrony's leap
+#                 second zone right/UTC), then upgraded to this tree under a stream, which puts both right.
+#                 With BROKEN=packages, jq, rsyslog-openssl and cron are removed from the release first (the
+#                 receiver no longer listens: an appliance whose first start had no Debian mirror, before 1.5.0;
+#                 from 1.5.0 on as if removed by hand) and the upgrade runs without a stream: they must be installed
+#                 before its restart (from a release of 1.5.0 or later by its update window, before the upgrade;
+#                 from an older one by the apply step of this version, cron without the mail server it recommends:
+#                 only such a run tests that step) and the upgrade kept, not taken back by its check
 #   pair-from-release   the same for an HA pair: both nodes from the published ISO, then the upgrade of the pair
 #                 (the standby node first, so for a while the nodes run different versions); then an upgrade to the
 #                 later version that stops half-way (the window of the active node is ended) and is finished by
@@ -59,6 +87,8 @@
 #                 everything arrives when it is back. Started with KEEP=1, a run whose script ended early (a
 #                 closed terminal) is taken up again with RESUME=<its number>: the machine, the sender and the
 #                 manager go on in their containers meanwhile
+# Every upgrade of an appliance in these scenarios must keep its agent (its version, its hold and its lines in dpkg's
+# log as before it), and every first start of this tree must leave nothing of its medium in /var/cache/esetlog.
 # Under a break (restart, power cut) the sender loses what it had handed to its system for a connection that then
 # ended: such events never reached the receiver, and ESET sends again what it could not deliver. The tests therefore
 # ask: everything sent before the break is in the event files, everything the receiver wrote reached the manager,
@@ -108,9 +138,12 @@ bad(){ echo "  FAIL $*"; fails=$((fails + 1)); }
 phase(){ echo; echo "== [$(date -u +%T)] $*"; }
 vm(){ docker exec -e T -e MEM -e CPUS -e DISK_GB "$C" bash /src/tests/vm/inside.sh "$@"; }
 g(){ vm guest "$@"; }                       # g <node> '<commands for a root shell of the appliance>'
+manager_log(){ # the manager's whole log: the parts its rotation packed (at midnight UTC) first, then the current one
+  docker exec "$M" sh -c "find /var/ossec/logs -type f -name 'ossec-[0-9]*.log*' ! -samefile /var/ossec/logs/ossec.log -exec zcat -f {} + 2>/dev/null
+    cat /var/ossec/logs/ossec.log" 2>/dev/null; }
 cleanup(){
   docker cp -q "$C:/out/." "$(dv "$OUT")/" 2>/dev/null
-  docker exec "$M" tail -n 200 /var/ossec/logs/ossec.log > "$OUT/manager-ossec.log" 2>/dev/null
+  manager_log > "$OUT/manager-ossec.log"
   [ -n "${KEEP:-}" ] || { docker rm -f "$C" "$M" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; }
   echo "logs of the run: $OUT"
 }
@@ -252,7 +285,8 @@ echo "version=$(cat /etc/esetlog/version)"
 echo "failed=$(systemctl --failed --no-legend --plain | cut -d" " -f1 | tr "\n" " ")"
 echo "detail: kernel $(uname -r), lockdown $(cat /sys/kernel/security/lockdown 2>/dev/null | grep -o "\[[a-z]*\]"), agent $(/var/ossec/bin/wazuh-control info -v 2>/dev/null), $(systemd-detect-virt), disk $(lsblk -dn -o NAME,SIZE,TRAN | head -n 1 | tr -s " "), memory $(awk "/^MemTotal:/ {print int(\$2 / 1024)}" /proc/meminfo) MB"
 echo "listens: $(ss -Hlntu | awk "{print \$1 \" \" \$5}" | sort -u | tr "\n" ";" | sed "s/;\$//; s/;/; /g")"
-echo "mailserver=$(dpkg-query -W -f "\${db:Status-Abbrev}\${Package}\n" "exim4*" bsd-mailx postfix 2>/dev/null | sed -n "s/^ii *//p" | tr "\n" " ")"')
+echo "mailserver=$(dpkg-query -W -f "\${db:Status-Abbrev}\${Package}\n" "exim4*" bsd-mailx postfix 2>/dev/null | sed -n "s/^ii *//p" | tr "\n" " ")"
+echo "cache=$(find /var/cache/esetlog 2>/dev/null | head -n 5 | tr "\n" " ")"')
   if grep -q "^firmware=$want_fw secureboot=$want_sb\$" <<< "$info"; then ok "node $1 runs on the firmware asked for ($(sed -n 's/^firmware=//p' <<< "$info" | sed 's/ secureboot=/, Secure Boot variable /'))"
   else bad "node $1: firmware $want_fw with Secure Boot variable $want_sb expected, found: $(sed -n 1p <<< "$info")"; fi
   IVER=$(sed -n 's/^version=//p' <<< "$info"); failed=$(sed -n 's/^failed=//p' <<< "$info")
@@ -262,12 +296,22 @@ echo "mailserver=$(dpkg-query -W -f "\${db:Status-Abbrev}\${Package}\n" "exim4*"
   if [ -z "${failed// /}" ]; then ok "node $1: no failed unit"; else bad "node $1: failed units: $failed"; fi
   echo "       $(sed -n 's/^detail: //p' <<< "$info")"
   echo "       listening sockets: $(sed -n 's/^listens: //p' <<< "$info")"
-  # from 1.2.0 on no mail server comes with cron (an appliance of an earlier release still has it until its upgrade)
+  # from 1.2.0 on no mail server comes with cron (an appliance of an earlier release still has it until its upgrade);
+  # what the installer of this tree puts into /var/cache/esetlog (the agent's package, the nftables packages) is gone
+  # once the first start has finished (not asked of an earlier release)
   if [ "$IVER" = "$V" ] || [ "$IVER" = "$NEXT" ]; then
     grep -q '^mailserver=$' <<< "$info" && ok "node $1: no mail server installed" || bad "node $1: a mail server is installed: $(sed -n 's/^mailserver=//p' <<< "$info")"
+    grep -q '^cache=$' <<< "$info" && ok "node $1: the first start left nothing of the installer medium (/var/cache/esetlog)" ||
+      bad "node $1: the first start left $(sed -n 's/^cache=//p' <<< "$info")"
   fi
-  # the packages of the installed appliance with their versions, as the first start took them from the mirrors
-  g "$1" 'dpkg-query -W -f="\${Package}\t\${Version}\n"' > "$OUT/appliance-$1.packages" 2>/dev/null
+  # the packages of the installed appliance with their versions, as the first start took them from the mirrors: those
+  # dpkg has installed (one that was removed, as chrony removes systemd-timesyncd, keeps a line with its configuration)
+  g "$1" 'dpkg-query -W -f="\${db:Status-Status}\t\${Package}\t\${Version}\n" | sed -n "s/^installed\t//p"' \
+    > "$OUT/appliance-$1.packages" 2>/dev/null
+  if [ ! -s "$OUT/appliance-$1.packages" ]; then bad "node $1: no list of its installed packages"
+  elif grep -q '^systemd-timesyncd[[:space:]]' "$OUT/appliance-$1.packages"; then
+    bad "node $1: its list of installed packages names systemd-timesyncd, which the first start removes"
+  else ok "node $1: its package list names installed packages only, $(wc -l < "$OUT/appliance-$1.packages") of them"; fi
 }
 stream(){ # stream <what> <sender> <target> <marker> <rate> <seconds>: a stream with nothing breaking; sets LAST
   # (a sender ends in order: it waits up to 300 s until the receiver has read everything, so every wait for a
@@ -309,29 +353,128 @@ version_is(){ # version_is <node> <version> <seconds>: until the appliance runs 
   echo "       version ${v:-(no answer)} after $3 s, not $2; the end of the node's update log and of the pair's log:"
   g "$1" 'tail -n 12 /var/log/esetlog/update.log 2>/dev/null; esetlog-ha log 12 2>/dev/null' 2>/dev/null | cut -c1-300 | sed 's/^/       /'
   return 1; }
-kept(){ # kept <node> <seconds>: until the appliance has found itself healthy after the upgrade's restart and kept it
+kept(){ # kept <node> <version> <seconds>: until the appliance has found itself healthy after the restart of the upgrade
+  # to that version and kept it (the line of an earlier upgrade in the log does not count)
   local n=0 t0; t0=$(date +%s)
-  while [ $(( $(date +%s) - t0 )) -lt "$2" ]; do
-    n=$(g "$1" 'grep -c "finished: healthy after the restart" /var/log/esetlog/upgrade.log' 2>/dev/null); [ "${n:-0}" = 0 ] || return 0; sleep 10; done
+  while [ $(( $(date +%s) - t0 )) -lt "$3" ]; do
+    n=$(g "$1" "grep -cF 'to $2 finished: healthy after the restart' /var/log/esetlog/upgrade.log" 2>/dev/null)
+    [ "${n:-0}" = 0 ] || return 0; sleep 10; done
   g "$1" 'tail -n 5 /var/log/esetlog/upgrade.log' 2>/dev/null | sed 's/^/       /'; return 1; }
+agent_state(){ # agent_state <node>: "<agent version> <held|not-held> <wazuh-agent lines in dpkg's log>", read before an
+  # upgrade of the appliance, which keeps the agent it runs: a reinstallation adds lines (rotated logs counted too)
+  g "$1" 'echo "$(/var/ossec/bin/wazuh-control info -v 2>/dev/null) $(apt-mark showhold 2>/dev/null | grep -qx wazuh-agent && echo held || echo not-held) $(zcat -f /var/log/dpkg.log* 2>/dev/null | grep -c " wazuh-agent:")"' 2>/dev/null; }
+agent_kept(){ # agent_kept <node> <agent_state before the upgrade>
+  local now; now=$(agent_state "$1")
+  if [ -n "$2" ] && [ "$now" = "$2" ]; then ok "node $1: the upgrade kept the agent (${now% *}, ${now##* } lines of it in dpkg's log, as before)"
+  else bad "node $1: the agent before the upgrade: ${2:-no answer}; after it: ${now:-no answer} (version, hold, lines in dpkg's log)"; fi; }
 upgrade_under_stream(){ # upgrade_under_stream <package> <version> <sender> <marker>: node a, a stream of 10 events a second
-  local out boot now before
-  boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+  local out boot now before ag
+  ag=$(agent_state a); boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
   vm put a "/pkg/$1.pgp" "$1.pgp" || { bad "the package could not be copied to the appliance"; return; }
   vm send "$3" "$WANA" "$4" --rate 10 --seconds 900 --ca /w/ca.pem --name syslog.vm.test
   sleep 15; now=$(vm now); out=$(g a "esetlog upgrade /home/vmadmin/$1.pgp" 2>&1); echo "       $(head -n 1 <<< "$out")"
   if version_is a "$2" 600 && vm wait-up a 300 "$boot"; then ok "version $2 installed, the appliance restarted"; else bad "version $2 was not installed"; fi
-  kept a 300 && ok "the upgrade was kept: healthy after the restart" || bad "the appliance did not find itself healthy after the upgrade"
+  kept a "$2" 300 && ok "the upgrade was kept: healthy after the restart" || bad "the appliance did not find itself healthy after the upgrade"
+  agent_kept a "$ag"
   vm send-stop "$3" >/dev/null; out=$(vm send-wait "$3" 330); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
   before=$(vm sent-before "$3" $(( now - 2 )))
   settled a 240 || true
   after_break "upgrade" "$3" a "$4" "$LAST" "$before" 400
   doctor a "after the upgrade"
 }
+restarts(){ # restarts <node>: how often its machines have restarted, by QEMU's RESET events (qmp.py events: H:M:S, no
+  # date, all machines of the node; none when QEMU is killed). pve-bios reports a restart twice in the same second:
+  # RESETs less than 2 s apart count once
+  docker exec "$C" cat "/out/$1/qmp-events.log" 2>/dev/null | awk '$2 == "RESET" { split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]
+    if (!n || (s - p + 86400) % 86400 >= 2) n++; p = s } END { print n + 0 }'; }
+stays_up(){ # stays_up <node> <restarts before its installation>: cloud-init restarts the machine only after a first
+  # start that finished: after one that failed the installer's restart is the last, and QEMU still runs
+  local n q=ended; n=$(restarts "$1")
+  docker exec "$C" sh -c "kill -0 \"\$(cat /w/$1/pid)\"" 2>/dev/null && q=runs
+  if [ "$n" = $(( $2 + 1 )) ] && [ "$q" = runs ]; then ok "the machine stays up without a restart (QEMU's RESET events: only the installer's)"
+  else bad "the machine did not stay up after a first start that failed: $(( n - $2 )) restarts since its installation began (1 expected), QEMU $q"; fi; }
+console_said(){ # console_said <node> <marker>: what a command typed on the machine's console wrote to its serial port
+  # after a line ending in ==<marker>== (the login prompt can stand before it) up to the next marker, the last time
+  docker exec "$C" cat "/out/$1/serial.log" 2>/dev/null | tr -d '\r' | awk -v m="==$2==" '
+    length($0) >= length(m) && substr($0, length($0) - length(m) + 1) == m { f = 1; b = ""; next }
+    f && /==[a-z-]+==$/ { f = 0 } f { b = b $0 "\n" } END { printf "%s", b }'; }
+redrawn(){ # redrawn <node> <marker>: the login screen redrawn after the first start failed, by the banner's state that
+  # a command typed on the console wrote out: .redraw (systemd took the restart of getty@tty1) and what .shown holds
+  local out; out=$(console_said "$1" "$2")
+  if grep -q 'FIRST BOOT FAILED at ' <<< "$out" && grep -q 'cause fixed: sudo esetlog firstboot-retry' <<< "$out"; then
+    ok "the login screen on the console was redrawn: FIRST BOOT FAILED and the way back (sudo esetlog firstboot-retry)"
+  else bad "the login screen on the console was not redrawn with FIRST BOOT FAILED and the way back (the banner's state: $(tr '\n' ' ' <<< "${out:-nothing}" | sed 's/ *$//'))"; fi; }
+console_count(){ # console_count <node> <pattern>: the lines of the node's serial console with the pattern (grep -E)
+  docker exec "$C" sh -c 'tr -d "\r" < "/out/$1/serial.log" | grep -a -c -E -- "$2"' sh "$1" "$2" 2>/dev/null; }
+console_mark(){ # console_mark <node>: "<lines> <login prompts>" of the node's serial console so far
+  docker exec "$C" sh -c 'tr -d "\r" < "/out/$1/serial.log" | awk "/ login: / { p++ } END { print NR, p + 0 }"' \
+    sh "$1" 2>/dev/null; }
+login_screen(){ # login_screen <node> <console_mark before a start>: the login screen (/etc/issue) as the getty of the
+  # serial console printed it first after that mark, once its login prompt is there: what the banner wrote for that
+  # start (or the first start's notice), without the terminal's control sequences
+  local l p; read -r l p <<< "$2"
+  vm wait-console "$1" ' login: ' 180 $(( ${p:-0} + 1 )) >&2 || return 1
+  docker exec "$C" cat "/out/$1/serial.log" 2>/dev/null | tr -d '\r' |
+    sed 's/\x1b\[[!-?]*[ -\/]*[@-~]//g; s/\x1b\][^\x07]*\x07//g' |
+    awk -v n="${l:-0}" 'NR > n && /^  eset-syslogger / { f = 1 } f && / login: / { exit } f'; }
+start_banner(){ # start_banner <node> <console_mark before the start> <what>: the login screen of that start names the
+  # time of the last event (a power cut can leave the end of the audit log as NUL bytes, which the banner reads past)
+  # and no state of the agent while wazuh-agent is not active (the agent's state file outlives the agent)
+  local s e w a
+  s=$(login_screen "$1" "$2")
+  [ -n "$s" ] || { bad "$3: the serial console of node $1 shows no login screen after the start"; return; }
+  e=$(grep -o 'last event: .*' <<< "$s" | head -n 1)
+  if grep -qE '^last event: 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' <<< "$e"; then
+    ok "$3: the login screen of node $1 names the time of the last event (${e#last event: })"
+  else bad "$3: the login screen of node $1 names no time of the last event (${e:-no such line})"; fi
+  w=$(sed -n 's/.*wazuh-agent: \([a-z]*\).*/\1/p' <<< "$s" | head -n 1)
+  a=$(grep -m 1 '^  agent: ' <<< "$s" | sed 's/^ *//')
+  if [ "$w" = active ]; then ok "$3: the login screen of node $1 was drawn with wazuh-agent active (${a:-no agent})"
+  elif grep -q '^agent: [a-z]' <<< "$a"; then bad "$3: the login screen of node $1 shows '$a' while wazuh-agent is $w"
+  else ok "$3: the login screen of node $1 shows no state of the agent while wazuh-agent is ${w:-?}"; fi; }
+refused(){ # refused <sender> <node> <unix time>: "<seconds> <H:M:S>": how long before the node's first reset after that
+  # time (QEMU's RESET event; the events and the sender's lines have UTC times) the sender met its first send error
+  # after that time; "none" without such a reset
+  docker exec "$C" sh -c 'cat "/out/$2/qmp-events.log"; echo ==; cat "/out/send-$1.log"' sh "$1" "$2" 2>/dev/null |
+    awk -v c="$(( $3 % 86400 ))" '
+      function s(t, a) { split(t, a, ":"); return (a[1] * 3600 + a[2] * 60 + a[3] - c + 86400) % 86400 }
+      $0 == "==" { q = 1; next }
+      !q && $2 == "RESET" && r == "" && s($1) < 600 { r = s($1); rt = $1 }
+      q && / send error at / && e == "" && s($1) < 600 { e = s($1) }
+      END { if (r == "") { print "none"; exit } d = (e == "" || e > r) ? 0 : r - e; print d, rt }'; }
+getty_kept(){ # getty_kept <node>: the first start of an HA node keeps its notice and its steps on the console (tty1):
+  # no restart of getty@tty1 on the serial console from its HA step to its last step (keepalived, which its package
+  # starts at once, reports its first state meanwhile)
+  local n
+  n=$(docker exec "$C" cat "/out/$1/serial.log" 2>/dev/null | tr -d '\r' | awk '
+    /\[firstboot [0-9:]+\] HA pair: node / { f = 1; h = 1 } f && /\[firstboot [0-9:]+\] done: / { f = 0; d = 1 }
+    f && /Stopp(ing|ed) .*getty@tty1\.service/ { n++ } END { if (h && d) print n + 0; else print "none" }')
+  case "$n" in
+    0) ok "node $1: getty@tty1 ran on from the HA step to the end of the first start (its notice stays on screen)" ;;
+    none) bad "node $1: the serial console shows no HA step and no end of a first start" ;;
+    *) bad "node $1: getty@tty1 restarted during the first start, after its HA step ($n lines): its notice is gone" ;;
+  esac; }
+forget_agent(){ # forget_agent <node>: the manager removes the agent of the node: an appliance installed again in its
+  # place enrolls with the same name, which the manager refuses while it knows a recent agent of that name
+  local id
+  id=$(docker exec "$M" /var/ossec/bin/manage_agents -l 2>/dev/null |
+    sed -n "s/^ *ID: \([0-9]*\), Name: vm-$RUN-$1,.*/\1/p" | head -n 1)
+  [ -z "$id" ] || docker exec "$M" /var/ossec/bin/manage_agents -r "$id" > /dev/null 2>&1; }
+dpkg_whole(){ # dpkg_whole <node> <what>: dpkg --audit finds nothing (no package left half-installed, unpacked or
+  # half-configured)
+  local out; out=$(g "$1" 'dpkg --audit 2>&1' 2>&1)
+  if [ -z "$out" ]; then ok "$2: dpkg --audit finds nothing (no package half-installed, unpacked or half-configured)"
+  else bad "$2: dpkg --audit: $(tr -s ' \n' ' ' <<< "$out" | cut -c1-300)"; fi; }
+silent(){ # silent <when>: node a answers no ping and no TCP SYN to 22 and 6514, from the WAN side (the test source,
+  # which its own firewall lets through to 6514) and from the LAN side (the SSH source and the manager)
+  local s want="echo: no reply; 22: filtered; 6514: filtered"
+  s=$(vm probe "$WANA" "$SRC_OK"); [ "$s" = "$want" ] && ok "$1, WAN side: no answer to a ping, 22 and 6514 filtered" || bad "$1, WAN side: $s (expected: $want)"
+  s=$(vm probe "$LANA" "$LAN_HOST"); [ "$s" = "$want" ] && ok "$1, LAN side: no answer to a ping, 22 and 6514 filtered" || bad "$1, LAN side: $s (expected: $want)"
+}
 
 # --- scenarios --------------------------------------------------------------------------------------------------
 single(){
-  local out boot now before s n iv
+  local out boot now before s n iv x m
 
   phase "installation from the ISO, unattended, and the first start (variant $VARIANT)"
   vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
@@ -386,6 +529,25 @@ single(){
   [ "${n:-0}" -gt 0 ] && ok "the state of the appliance arrived at the manager (rule 100627)" || bad "no state of the appliance at the manager (rule 100627)"
   if out=$(vm bundle a 2>&1); then ok "support bundle without this run's passwords and without private keys ($(head -n 1 <<< "$out"))"
   else bad "support bundle"; sed 's/^/       /' <<< "$out"; fi
+  # the receiver's log in the bundle begins with a start that had its files (the receiver that the rsyslog package
+  # starts in cloud-init's package stage cannot read them yet), and its package list names installed packages only:
+  # for each, "<file> <its lines> <the lines that must not be there>"
+  out=$(docker exec "$C" sh -c 'f=$(ls -t /out/a/eset-syslogger-support-*.tar.gz 2>/dev/null | head -n 1)
+    [ -n "$f" ] || exit 0
+    l=$(tar -xzOf "$f" --wildcards "*/logs/rsyslogd.log" 2>/dev/null)
+    echo "rsyslogd.log $(printf "%s" "$l" | grep -c .)" \
+      "$(printf "%s\n" "$l" | grep -c -e "Permission denied" -e "Could not create tcp listener")"
+    l=$(tar -xzOf "$f" --wildcards "*/packages.txt" 2>/dev/null)
+    echo "packages.txt $(printf "%s" "$l" | grep -c .)" \
+      "$(printf "%s\n" "$l" | grep -c "^systemd-timesyncd[[:space:]]")"' 2>&1)
+  read -r _ n x <<< "$(grep '^rsyslogd.log ' <<< "$out")"
+  if [ "${n:-0}" = 0 ]; then bad "the support bundle holds no receiver's log (logs/rsyslogd.log)"
+  elif [ "$x" = 0 ]; then ok "the receiver's log in the bundle: no Permission denied, no Could not create tcp listener"
+  else bad "the receiver's log in the bundle: $x lines with Permission denied or Could not create tcp listener"; fi
+  read -r _ n x <<< "$(grep '^packages.txt ' <<< "$out")"
+  if [ "${n:-0}" = 0 ]; then bad "the support bundle holds no package list (packages.txt)"
+  elif [ "$x" = 0 ]; then ok "the package list in the bundle names installed packages only (no systemd-timesyncd)"
+  else bad "the package list in the bundle names systemd-timesyncd, which the first start removed"; fi
 
   phase "port scan: every TCP port, from the allowed test source, from a foreign source and from the LAN side"
   s=$(vm scan "$WANA" "$SRC_OK"); [ "$s" = "open: 6514" ] && ok "WAN side, allowed source: only 6514 is open" || bad "WAN side, allowed source: $s (expected: open: 6514)"
@@ -399,6 +561,14 @@ single(){
   sleep 20; now=$(vm now); g a 'systemctl reboot' >/dev/null 2>&1
   vm wait-up a 300 "$boot" && ok "up again after the restart" || bad "not up after the restart"
   out=$(vm send-wait s2 480); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
+  # the receiver stops only after the agent, whose stop waits for the manager to confirm what was fed: until then it
+  # takes what comes. 1.5.1 refused connections for 30 s before the reset here (24 s at an upgrade's restart), while the
+  # agent's stop waited for 23 to 29 s of it; what the shutdown does after the agent's stop takes a second or two
+  read -r n x <<< "$(refused s2 a "$now")"
+  if [ "${n:-none}" = none ]; then bad "restart: no reset of the machine in QEMU's events after the restart command"
+  elif [ "$n" -le 10 ]; then ok "restart: the receiver refused connections for $n s before the reset at $x (at most 10)"
+  else bad "restart: the receiver refused connections for $n s before the reset (at $x), more than 10 s:" \
+    "it stopped before the agent"; fi
   before=$(vm sent-before s2 $(( now - 2 )))
   settled a 240 || true
   # an orderly stop waits for the manager to confirm what was fed: next to nothing comes a second time
@@ -406,8 +576,9 @@ single(){
 
   phase "power cut under a stream"
   vm send s3 "$WANA" "${R}C" --rate 10 --seconds 150 --ca /w/ca.pem --name syslog.vm.test
-  sleep 20; now=$(vm now); vm cut a
+  sleep 20; m=$(console_mark a); now=$(vm now); vm cut a
   vm start a && vm wait-up a 300 && ok "up again after the power cut" || bad "not up after the power cut"
+  start_banner a "$m" "power cut"
   out=$(vm send-wait s3 480); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
   before=$(vm sent-before s3 $(( now - 2 )))
   settled a 240 || true
@@ -466,7 +637,7 @@ single(){
 }
 
 pair(){
-  local out now before act="" sby="" t0 ra="" rb="" n x
+  local out now before act="" sby="" t0 ra="" rb="" n x aga agb m
   NODES="a b"
 
   phase "installation of both nodes at the same time, unattended (variant $VARIANT); they pair at their first start"
@@ -475,6 +646,11 @@ pair(){
   vm wait-ready b 900 || { bad "node b did not finish its first start"; return; }
   ok "both nodes installed and started"
   installed a "$VARIANT"; installed b "$VARIANT"
+  getty_kept a; getty_kept b
+  # the installer of node b shows no test sources of its own in its summary: node a sends them after the pairing
+  n=$(docker exec "$C" grep -a -c 'Test sources:  settings from node A after the pairing' /out/b/serial.log)
+  [ "${n:-0}" -ge 1 ] && ok "node b's installation summary: test sources from node A after the pairing" ||
+    bad "node b's installation summary: $(docker exec "$C" grep -a -m 1 'Test sources:' /out/b/serial.log | tr -d '\r')"
   t0=$(date +%s)
   while [ $(( $(date +%s) - t0 )) -lt 600 ]; do
     ra=$(hastate a); rb=$(hastate b)
@@ -488,6 +664,10 @@ pair(){
   else bad "the nodes did not pair as expected (node a: ${ra:-no answer}; node b: ${rb:-no answer})"; g a 'esetlog ha status' 2>&1 | sed 's/^/       /'; return; fi
   vm ca a || { bad "node a showed no root CA (esetlog show-ca)"; return; }
   connected a 300 && connected b 300 && ok "the agents of both nodes are connected to the manager" || bad "an agent is not connected to the manager"
+  # node b has no enrollment password until node a sends it after the pairing: its agent does not ask for a key before
+  n=$(manager_log | grep -c 'Invalid password')
+  [ "${n:-0}" = 0 ] && ok "the manager refused no enrollment for a wrong password (Invalid password)" ||
+    bad "the manager refused $n enrollments for a wrong password (Invalid password in its log)"
   for n in a b; do settled "$n" 300 || true; doctor "$n" "node $n after the pairing"; done
 
   phase "a stream to the shared address: 10 events a second for 30 seconds"
@@ -509,10 +689,11 @@ pair(){
 
   phase "power cut of the active node (node $act) under a stream of 20 events a second to the shared address"
   vm send s2 "$VIP" "${R}B" --rate 20 --seconds 200 --ca /w/ca.pem --name syslog.vm.test
-  sleep 20; now=$(vm now); vm cut "$act"; t0=$(date +%s)
+  sleep 20; m=$(console_mark "$act"); now=$(vm now); vm cut "$act"; t0=$(date +%s)
   while [ "$(role "$sby")" != MASTER ] && [ $(( $(date +%s) - t0 )) -lt 60 ]; do sleep 1; done
   if [ "$(role "$sby")" = MASTER ]; then ok "node $sby took the shared address (seen $(( $(date +%s) - t0 )) s after the cut)"; else bad "node $sby did not take the shared address within a minute"; fi
   vm start "$act" && vm wait-up "$act" 300 && ok "node $act is up again" || bad "node $act is not up after the power cut"
+  start_banner "$act" "$m" "power cut of the active node"
   out=$(vm send-wait s2 530); LAST=$(sent "$out"); echo "       $(tail -n 1 <<< "$out")"
   before=$(vm sent-before s2 $(( now - 2 )))
   x=""; for _ in $(seq 1 12); do x="$(role "$act") $(role "$sby")"; [ "$x" != "BACKUP MASTER" ] || break; sleep 5; done
@@ -523,11 +704,12 @@ pair(){
 
   if [ -f "$B/update-next.pgp" ]; then
     phase "upgrade of the pair to $NEXT under a stream of 20 events a second to the shared address"
+    aga=$(agent_state a); agb=$(agent_state b)
     vm put "$act" /pkg/update-next.pgp update-next.pgp || bad "the package could not be copied to node $act"
     vm send s3 "$VIP" "${R}C" --rate 20 --seconds 2700 --ca /w/ca.pem --name syslog.vm.test
     sleep 15; now=$(vm now); out=$(g "$act" 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1); sed 's/^/       /' <<< "$out"
-    if version_is "$sby" "$NEXT" 900 && kept "$sby" 600; then ok "the standby node (node $sby) runs $NEXT and found itself healthy"; else bad "the standby node (node $sby) was not upgraded"; fi
-    if version_is "$act" "$NEXT" 1200 && kept "$act" 600; then ok "the node that was active (node $act) runs $NEXT and found itself healthy"; else bad "the node that was active (node $act) was not upgraded"; fi
+    if version_is "$sby" "$NEXT" 900 && kept "$sby" "$NEXT" 600; then ok "the standby node (node $sby) runs $NEXT and found itself healthy"; else bad "the standby node (node $sby) was not upgraded"; fi
+    if version_is "$act" "$NEXT" 1200 && kept "$act" "$NEXT" 600; then ok "the node that was active (node $act) runs $NEXT and found itself healthy"; else bad "the node that was active (node $act) was not upgraded"; fi
     t0=$(date +%s); x=""
     while [ $(( $(date +%s) - t0 )) -lt 300 ]; do
       x="$(hastate a)|$(hastate b)"
@@ -541,6 +723,7 @@ pair(){
     for n in a b; do connected "$n" 300 || true; settled "$n" 300 || true; done
     after_break "upgrade of the pair" s3 "a b" "${R}C" "$LAST" "$before" 800
     for n in a b; do doctor "$n" "node $n after the upgrade"; done
+    agent_kept a "$aga"; agent_kept b "$agb"
   fi
 
   for n in a b; do helpers "$n" "node $n at the end"; done
@@ -626,7 +809,7 @@ test_key(){ # test_key <node>: the appliance trusts the test key from now on, wh
     && ok "node $1: release-key.pgp replaced by the test key" || { bad "node $1: the test key could not be put on the appliance"; return 1; }; }
 
 from_release(){
-  local out n prev boot
+  local out n prev boot ag lp x v want what since inst order mta
 
   phase "installation of the published release from its ISO, unattended (variant $VARIANT)"
   vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
@@ -640,22 +823,58 @@ from_release(){
   test_key a || return
 
   if [ "${BROKEN:-}" = packages ]; then
-    phase "jq and rsyslog-openssl removed from version $prev: an appliance whose first start had no Debian mirror"
-    g a 'DEBIAN_FRONTEND=noninteractive apt-get -y -q purge jq rsyslog-openssl > /dev/null 2>&1; systemctl restart rsyslog' > /dev/null 2>&1
+    # who installs them: from 1.5.0 on, the update window the upgrade runs in installs the missing packages before it
+    # applies the new version (esetlog-update, in update.log; cron with what it recommends, the mail server, which the
+    # upgrade removes again); an older release leaves them to the apply step of this version (installer/update-apply.sh,
+    # in upgrade.log; cron without the mail server), which only such a run tests
+    if [ "$(printf '%s\n' "$prev" 1.5.0 | sort -V | head -n 1)" = 1.5.0 ]; then
+      x=update.log; want="installed the missing packages: rsyslog-openssl jq cron"
+      what="the update window of $prev installed the missing packages before the upgrade"
+      phase "jq, rsyslog-openssl and cron removed by hand from version $prev (its first start installs them all)"
+    else
+      x=upgrade.log; want="installed the packages the appliance needs that were missing: rsyslog-openssl jq cron"
+      what="the upgrade installed the missing packages before its restart"
+      phase "jq, rsyslog-openssl and cron removed from version $prev: as after a first start no Debian mirror answered"
+    fi
+    g a 'DEBIAN_FRONTEND=noninteractive apt-get -y -q purge jq rsyslog-openssl cron > /dev/null 2>&1
+      systemctl restart rsyslog' > /dev/null 2>&1
     sleep 15
-    out=$(g a 'dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl 2>/dev/null; echo "listening: $(ss -Hltn "sport = :6514" | wc -l)"' 2>&1)
-    if ! grep -q ' installed$' <<< "$out" && grep -q '^listening: 0$' <<< "$out"; then ok "both removed: the receiver runs without listening on 6514"
+    out=$(g a 'dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl cron 2>/dev/null
+      echo "listening: $(ss -Hltn "sport = :6514" | wc -l)"' 2>&1)
+    if ! grep -q ' installed$' <<< "$out" && grep -q '^listening: 0$' <<< "$out"
+    then ok "all three removed: the receiver runs without listening on 6514"
     else bad "the packages could not be removed as planned"; sed 's/^/       /' <<< "$out"; fi
     phase "upgrade from $prev to $TARGET (no stream: the receiver does not listen before it)"
-    boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+    ag=$(agent_state a); boot=$(g a 'cat /proc/sys/kernel/random/boot_id'); since=$(g a "date '+%F %T'")
     vm put a "/pkg/$PKG.pgp" "$PKG.pgp" || { bad "the package could not be copied to the appliance"; return; }
     out=$(g a "esetlog upgrade /home/vmadmin/$PKG.pgp" 2>&1); echo "       $(head -n 1 <<< "$out")"
     if version_is a "$TARGET" 600 && vm wait-up a 300 "$boot"; then ok "version $TARGET installed, the appliance restarted"; else bad "version $TARGET was not installed"; return; fi
-    kept a 300 && ok "the upgrade was kept: healthy after the restart, not taken back" || bad "the upgrade was not kept"
-    out=$(g a 'grep -h "packages the appliance needs" /var/log/esetlog/upgrade.log | tail -n 2; dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl' 2>&1)
-    if grep -q 'installed the packages the appliance needs that were missing: rsyslog-openssl jq' <<< "$out" && grep -q '^jq installed$' <<< "$out" &&
-       grep -q '^rsyslog-openssl installed$' <<< "$out"; then ok "the upgrade installed the missing packages before its restart"
-    else bad "the upgrade did not install the missing packages"; sed 's/^/       /' <<< "$out"; fi
+    kept a "$TARGET" 300 && ok "the upgrade was kept: healthy after the restart, not taken back" || bad "the upgrade was not kept"
+    # the lines of the installation and of the upgrade in both logs (the rotated part first: update.log rotates
+    # daily), what dpkg installed since the upgrade began, and the state of the three packages
+    out=$(g a "S='$since'"'
+      for f in update.log upgrade.log; do
+        cat "/var/log/esetlog/$f.1" "/var/log/esetlog/$f" 2>/dev/null |
+          grep -E "packages the appliance needs|missing packages|installing the appliance upgrade" | sed "s|^|$f: |"
+      done
+      zcat -f /var/log/dpkg.log* 2>/dev/null |
+        awk -v s="$S" "\$1 \" \" \$2 >= s && \$3 == \"install\" {print \"dpkg: install \" \$4}"
+      dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl cron' 2>&1)
+    inst=$(grep -c -E '^(jq|rsyslog-openssl|cron) installed$' <<< "$out")
+    if [ "$x" = update.log ]; then # the line of the installation before the line of the upgrade
+      order=$(awk -v w="$want" -v t="installing the appliance upgrade to version $TARGET" \
+        'index($0, "update.log: ") == 1 && index($0, w) && !u {r=1} index($0, t) {u=1} END {print r+0}' <<< "$out")
+    else order=$(grep -c -F "upgrade.log: $want" <<< "$out"); fi
+    if [ "$order" -ge 1 ] && [ "$inst" = 3 ]; then ok "$what"
+    else bad "the missing packages were not installed as an upgrade from $prev installs them (expected in $x: $want)"
+      sed 's/^/       /' <<< "$out"; fi
+    if [ "$x" = upgrade.log ]; then
+      mta=$(grep -E '^dpkg: install (exim4|bsd-mailx)' <<< "$out" | sed 's/^dpkg: install //' | tr '\n' ' ')
+      [ -z "$mta" ] && ok "cron came without the mail server it recommends (dpkg installed no exim4 or bsd-mailx)" ||
+        bad "cron came with the mail server it recommends: $mta"
+    fi
+    no_mail_server a
+    agent_kept a "$ag"
     V=$TARGET
     connected a 300 || true; settled a 300 || true
     doctor a "after the upgrade"
@@ -663,9 +882,25 @@ from_release(){
     return
   fi
 
+  # what 1.5.1 and earlier leave on some appliances, put right by the upgrade (installer/update-apply.sh): WAZUH_VERSION
+  # naming another agent than the one installed (an agent chosen at the installation), and chrony's leap second zone
+  # right/UTC, which Debian 13 no longer ships (lp: its lines and those of the leap second list, which takes the place
+  # of each of them)
+  lp=$(g a 'sed -i "s/^WAZUH_VERSION=.*/WAZUH_VERSION=\"4.14.11-1\"/" /etc/esetlog/config
+c=/etc/chrony/chrony.conf; echo "leapsectz right/UTC" >> $c
+grep -c -x -e "leapsectz right/UTC" -e "leapseclist /usr/share/zoneinfo/leap-seconds.list" $c' 2>/dev/null)
   phase "upgrade from $prev to $TARGET under a stream"
   upgrade_under_stream "$PKG" "$TARGET" s1 "${R}A"
   V=$TARGET
+  out=$(g a 'c=/etc/chrony/chrony.conf; l="leapseclist /usr/share/zoneinfo/leap-seconds.list"
+echo "$(grep "^WAZUH_VERSION=" /etc/esetlog/config) installed $(dpkg-query -W -f "\${Version}" wazuh-agent)"
+echo "leapsectz $(grep -c -x "leapsectz right/UTC" $c), leapseclist $(grep -c -x "$l" $c)"' 2>/dev/null)
+  x=$(sed -n 1p <<< "$out"); v=${x##* }
+  [ "$x" = "WAZUH_VERSION=\"$v\" installed $v" ] && ok "the upgrade set WAZUH_VERSION to the agent installed ($v)" ||
+    bad "after the upgrade ${x:-no answer} (the agent installed expected as WAZUH_VERSION, not 4.14.11-1)"
+  x=$(sed -n 2p <<< "$out")
+  [ "$x" = "leapsectz 0, leapseclist ${lp:-?}" ] && ok "the upgrade put the leap second list in chrony.conf ($x)" ||
+    bad "chrony.conf after the upgrade: ${x:-no answer} (leapsectz 0, leapseclist ${lp:-?} expected)"
 
   phase "what $V adds works on the upgraded appliance"
   out=$(g a "esetlog trace-event '${R}A-0000020'" 2>&1)
@@ -825,7 +1060,7 @@ outage(){
 }
 
 pair_from_release(){
-  local out now before act="" sby="" t0 ra="" rb="" n x prev
+  local out now before act="" sby="" t0 ra="" rb="" n x prev aga agb
   NODES="a b"
 
   phase "installation of both nodes from the ISO of the published release (variant $VARIANT)"
@@ -849,11 +1084,12 @@ pair_from_release(){
   test_key a && test_key b || return
 
   phase "upgrade of the pair from $prev to $TARGET under a stream of 20 events a second to the shared address"
+  aga=$(agent_state a); agb=$(agent_state b)
   vm put "$act" "/pkg/$PKG.pgp" "$PKG.pgp" || bad "the package could not be copied to node $act"
   vm send s1 "$VIP" "${R}A" --rate 20 --seconds 2700 --ca /w/ca.pem --name syslog.vm.test
   sleep 15; now=$(vm now); out=$(g "$act" "esetlog upgrade /home/vmadmin/$PKG.pgp" 2>&1); sed 's/^/       /' <<< "$out"
-  if version_is "$sby" "$TARGET" 900 && kept "$sby" 600; then ok "the standby node (node $sby) runs $TARGET and found itself healthy"; else bad "the standby node (node $sby) was not upgraded"; fi
-  if version_is "$act" "$TARGET" 1200 && kept "$act" 600; then ok "the node that was active (node $act) runs $TARGET and found itself healthy"; else bad "the node that was active (node $act) was not upgraded"; fi
+  if version_is "$sby" "$TARGET" 900 && kept "$sby" "$TARGET" 600; then ok "the standby node (node $sby) runs $TARGET and found itself healthy"; else bad "the standby node (node $sby) was not upgraded"; fi
+  if version_is "$act" "$TARGET" 1200 && kept "$act" "$TARGET" 600; then ok "the node that was active (node $act) runs $TARGET and found itself healthy"; else bad "the node that was active (node $act) was not upgraded"; fi
   t0=$(date +%s); x=""
   while [ $(( $(date +%s) - t0 )) -lt 300 ]; do
     x="$(hastate a)|$(hastate b)"
@@ -867,6 +1103,7 @@ pair_from_release(){
   for n in a b; do connected "$n" 300 || true; settled "$n" 300 || true; done
   after_break "upgrade of the pair" s1 "a b" "${R}A" "$LAST" "$before" 800
   for n in a b; do doctor "$n" "node $n after the upgrade"; no_mail_server "$n"; done
+  agent_kept a "$aga"; agent_kept b "$agb"
 
   phase "a setting the new version adds, changed on one node, reaches the other"
   case "$(role a) $(role b)" in "MASTER BACKUP") act=a; sby=b ;; *) act=b; sby=a ;; esac
@@ -881,6 +1118,7 @@ pair_from_release(){
   if [ "$TARGET" != "$NEXT" ] && [ -f "$B/update-next.pgp" ]; then
     phase "an upgrade of the pair that stopped half-way (to $NEXT) is finished by running it again, under a stream"
     case "$(role a) $(role b)" in "MASTER BACKUP") act=a; sby=b ;; *) act=b; sby=a ;; esac
+    aga=$(agent_state a); agb=$(agent_state b)
     for n in a b; do vm put "$n" /pkg/update-next.pgp update-next.pgp || bad "the package could not be copied to node $n"; done
     vm send s3 "$VIP" "${R}C" --rate 20 --seconds 2700 --ca /w/ca.pem --name syslog.vm.test
     sleep 15; now=$(vm now); out=$(g "$act" 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1); sed 's/^/       /' <<< "$out"
@@ -888,7 +1126,7 @@ pair_from_release(){
     # has asked the standby node to go first: the standby node upgrades, the active node does not
     x=0; for _ in $(seq 1 30); do x=$(g "$act" "grep -c 'to upgrade to $NEXT first' /var/log/esetlog/update.log" 2>/dev/null); [ "${x:-0}" = 0 ] || break; sleep 2; done
     g "$act" 'systemctl stop esetlog-update.service' >/dev/null 2>&1
-    if version_is "$sby" "$NEXT" 900 && kept "$sby" 600; then ok "the standby node (node $sby) runs $NEXT; the window of the active node was ended meanwhile"; else bad "the standby node (node $sby) was not upgraded"; fi
+    if version_is "$sby" "$NEXT" 900 && kept "$sby" "$NEXT" 600; then ok "the standby node (node $sby) runs $NEXT; the window of the active node was ended meanwhile"; else bad "the standby node (node $sby) was not upgraded"; fi
     x=$(g "$act" 'cat /etc/esetlog/version; systemctl is-active esetlog-update.service' 2>/dev/null | tr '\n' ' ')
     case "$x" in "$TARGET inactive "|"$TARGET failed ") ok "the active node (node $act) still runs $TARGET and its window has ended: the pair runs two versions" ;; *) bad "the active node after its window was ended: $x" ;; esac
     # the node that runs the new version says where the command belongs, and its self-check warns once the two
@@ -902,7 +1140,7 @@ pair_from_release(){
     # again, on the node with the older version
     out=$(g "$act" 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1); sed 's/^/       /' <<< "$out"
     grep -q "version $NEXT runs on this node already" <<< "$out" || bad "node $sby did not answer that it runs $NEXT already"
-    if version_is "$act" "$NEXT" 1200 && kept "$act" 600; then ok "run again on node $act, the upgrade finished: it runs $NEXT and found itself healthy"; else bad "the second run did not upgrade node $act"; fi
+    if version_is "$act" "$NEXT" 1200 && kept "$act" "$NEXT" 600; then ok "run again on node $act, the upgrade finished: it runs $NEXT and found itself healthy"; else bad "the second run did not upgrade node $act"; fi
     t0=$(date +%s); x=""
     while [ $(( $(date +%s) - t0 )) -lt 300 ]; do
       x="$(hastate a)|$(hastate b)"
@@ -916,6 +1154,7 @@ pair_from_release(){
     for n in a b; do connected "$n" 300 || true; settled "$n" 300 || true; done
     after_break "upgrade of the pair in two runs" s3 "a b" "${R}C" "$LAST" "$before" 800
     for n in a b; do doctor "$n" "node $n after the second run"; done
+    agent_kept a "$aga"; agent_kept b "$agb"
     out=$(g "$sby" '/usr/local/sbin/esetlog-selfcheck; ls /run/esetlog/selfcheck/ha-version /run/esetlog/ha-versions-since 2>/dev/null')
     [ -z "$out" ] && ok "the warning of the two versions is gone" || bad "the warning of the two versions stays: $out"
   fi
@@ -926,20 +1165,51 @@ pair_from_release(){
 }
 
 firstboot(){
-  local out n boot r
+  local out n boot r r0 m s w
 
   phase "installation from the ISO with the way out to the Debian mirrors refused (variant $VARIANT)"
   vm mirror-cut || { bad "the way out could not be refused"; return; }
+  r0=$(restarts a)
   vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
-  if vm wait-console a '\[firstboot [0-9:]+\] FAILED \(exit' 1800; then ok "the first start stopped: FIRST BOOT FAILED on the console"
-  else bad "the first start did not stop with FIRST BOOT FAILED"; vm mirror-back; return; fi
-  n=$(docker exec "$C" grep -a -c 'ERROR: the base packages could not be installed: rsyslog rsyslog-openssl nftables chrony jq' /out/a/serial.log)
+  if vm wait-console a '\[firstboot [0-9:]+\] FAILED \(exit' 1800; then ok "the first start stopped: '[firstboot <time>] FAILED (exit' on the serial console"
+  else bad "the first start did not stop: no '[firstboot <time>] FAILED (exit' on the serial console"; vm mirror-back; return; fi
+  n=$(docker exec "$C" grep -a -c 'nftables installed from the installer medium' /out/a/serial.log)
+  [ "${n:-0}" -ge 1 ] && ok "the first start installed nftables from the installer medium" || bad "the first start did not install nftables from the installer medium"
+  n=$(docker exec "$C" grep -a -c 'ERROR: the base packages could not be installed: rsyslog rsyslog-openssl chrony jq' /out/a/serial.log)
   [ "${n:-0}" -ge 1 ] && ok "the first start names the packages it could not install" || bad "the first start does not name the packages it could not install"
-  # cloud-init restarts the machine only after a first start that finished: this one stays up
+  n=$(docker exec "$C" grep -a -c 'WITHOUT its firewall: a fallback ruleset drops all inbound traffic except loopback and replies' /out/a/serial.log)
+  [ "${n:-0}" -ge 1 ] && ok "the first start says its fallback ruleset is loaded" || bad "the first start does not say its fallback ruleset is loaded"
+  # a restart, were there one, would follow within half a minute (cloud-init's power_state)
   sleep 60
-  n=$(docker exec "$C" grep -a -c 'first boot finished, rebooting' /out/a/serial.log)
-  [ "${n:-0}" = 0 ] && ok "the machine stays up without the restart" || bad "the machine restarted after a first start that failed"
+  stays_up a "$r0"
   vm shot a firstboot-failed
+
+  phase "the failed state: the fallback ruleset from both networks, the console's login screen and what listens, a restart"
+  silent "the failed state"
+  # typed on the console (SSH stays masked until a first start has finished): the banner's state and the listening
+  # sockets to the serial port, then a restart, which empties /run
+  n=$(docker exec "$C" grep -a -c ' login: ' /out/a/serial.log); m=$(console_mark a)
+  vm console-run a "sh -c '{ echo ==fb-banner==; test -s /run/esetlog-banner.redraw && grep -h -e FIRST.BOOT.FAILED -e cause.fixed /run/esetlog-banner.shown; echo ==fb-ss==; ss -Hlntup | cat; echo ==fb-end==; } > /dev/ttyS0; systemctl reboot'" ||
+    { bad "the commands could not be typed on the console"; vm mirror-back; return; }
+  vm wait-console a '==fb-end==$' 60 || bad "the commands typed on the console wrote nothing to its serial port"
+  redrawn a fb-banner
+  # systemd-timesyncd runs until the first start masks it: its NTP client socket (unconnected UDP on a random port,
+  # which ss -l lists) is no service
+  out=$(console_said a fb-ss | awk '/^(tcp|udp) / && !/"systemd-timesyn"/ {print $1 " " $5}' | sort -u)
+  if [ -n "$out" ] && ! grep -q -v -E '^(tcp|udp) 127\.0\.0\.5[34](%lo)?:53$' <<< "$out"; then ok "only the local resolver listens, the NTP client's socket aside ($(tr '\n' ';' <<< "$out" | sed 's/;$//; s/;/; /g'))"
+  else bad "listening in the failed state: $(tr '\n' ';' <<< "${out:-nothing}" | sed 's/;$//; s/;/; /g') (only 127.0.0.53 and 127.0.0.54 on 53 expected)"; fi
+  # cloud-init does not run the first start again at this start: nftables.service loads the fallback ruleset
+  if vm wait-console a ' login: ' 300 $(( ${n:-0} + 1 )); then
+    r=$(restarts a)
+    [ "$r" = $(( r0 + 2 )) ] && ok "restarted from its console in the failed state (QEMU's RESET events)" || bad "$(( r - r0 )) restarts since the installation began, 2 expected (the installer's, the one typed on the console)"
+  else bad "the machine did not come up again after the restart typed on its console"; vm mirror-back; return; fi
+  vm shot a firstboot-restarted
+  # the banner that the failed first start drew, as the getty of the serial console prints it after the restart
+  # (nothing draws it again before a first start has finished): the fallback ruleset's unit was started with it
+  s=$(login_screen a "$m"); out=$(grep -o 'nftables: [a-z]*' <<< "$s" | head -n 1)
+  [ "$out" = "nftables: active" ] && ok "the banner the failed first start drew names nftables active" ||
+    bad "the banner the failed first start drew names ${out:-no state of nftables}, not nftables: active"
+  silent "the failed state after a restart"
 
   phase "the way out open again, the first start run again from the machine's console (esetlog firstboot-retry)"
   vm mirror-back
@@ -950,10 +1220,19 @@ firstboot(){
   [ "$IVER" = "$V" ] && ok "version $IVER" || bad "version $IVER installed, $V expected"
   out=$(g a 'grep -E "base packages|FAILED|every package the appliance needs|^\[firstboot [0-9:]+\] done" /var/log/esetlog/firstboot.log' 2>&1)
   if grep -q 'ERROR: the base packages could not be installed' <<< "$out" && grep -q 'FAILED (exit 1)' <<< "$out" &&
-     grep -q 'base packages installed: rsyslog rsyslog-openssl nftables chrony jq' <<< "$out" &&
+     grep -q 'base packages installed: rsyslog rsyslog-openssl chrony jq' <<< "$out" &&
      grep -q 'every package the appliance needs is installed' <<< "$out"; then
     ok "the first start's log: the run that failed, then the run again, which installed the base packages"
   else bad "the first start's log does not show the run that failed and the run again"; sed 's/^/       /' <<< "$out"; fi
+  # cloud-init's package stage found no mirror: the run again brought the Debian updates of the image as well, so
+  # apt's package lists (the first start's) leave nothing to upgrade; one the mirror published during the run shows too
+  out=$(g a 'apt-get -s -o Debug::NoLocking=1 dist-upgrade < /dev/null 2>&1; echo "rc=$?"' 2>&1)
+  n=$(grep -c '^Inst ' <<< "$out")
+  if [ "$n" = 0 ] && grep -qx 'rc=0' <<< "$out"; then
+    ok "after the run again nothing of the Debian image is left to upgrade (apt-get -s dist-upgrade)"
+  else bad "after the run again apt would still upgrade $n packages of the Debian image (apt-get -s dist-upgrade):"
+    grep -e '^Inst ' -e '^E: ' -e '^rc=' <<< "$out" | head -n 5 | cut -c1-120 | sed 's/^/       /'
+    [ -n "$out" ] || echo "       (no answer)"; fi
   vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
   connected a 300 || true; settled a 300 || true
   doctor a "after the first start run again"
@@ -973,9 +1252,18 @@ firstboot(){
     n=0; for _ in $(seq 1 24); do n=$(docker exec "$M" grep -c "\"id\":\"$r\"" /var/ossec/logs/alerts/alerts.json 2>/dev/null); [ "${n:-0}" = 0 ] || break; sleep 5; done
     [ "${n:-0}" -ge 1 ] && ok "the manager alerts with rule $r" || bad "no alert of rule $r at the manager"
   done
-  boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+  boot=$(g a 'cat /proc/sys/kernel/random/boot_id'); m=$(console_mark a)
   g a 'systemctl start --no-block esetlog-update.service' > /dev/null 2>&1
   vm wait-up a 1200 "$boot" && ok "the update window restarted the appliance" || bad "the update window did not restart the appliance"
+  # the login screen of the start that follows names the result of the window's update ("updated:" or "no new
+  # packages", not the packages it installed because they were missing), not the restart it ended with
+  s=$(login_screen a "$m" | grep -m 1 'last update window: ' | sed 's/^ *//')
+  w="after the update window's restart the login screen"
+  case "$s" in
+    *" rebooting: "*|"") bad "$w names ${s:-no update window}, not the result of the window's update" ;;
+    *" updated:"*|*" no new packages"*) ok "$w names the result of the window's update (${s#last update window: })" ;;
+    *) bad "$w names $s, not the result of the window's update" ;;
+  esac
   out=$(g a 'grep -E "packages the appliance needs|missing packages" /var/log/esetlog/update.log | tail -n 3
 dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl' 2>&1)
   if grep -q 'installed the missing packages: rsyslog-openssl jq' <<< "$out" && grep -q '^jq installed$' <<< "$out" && grep -q '^rsyslog-openssl installed$' <<< "$out"; then
@@ -986,6 +1274,79 @@ dpkg-query -W -f "\${Package} \${db:Status-Status}\n" jq rsyslog-openssl' 2>&1)
   stream "stream after the update window" s2 "$WANA" "${R}G" 10 30
   r=$(g a 'systemctl --failed --no-legend --plain | cut -d" " -f1 | tr "\n" " "' 2>/dev/null)
   [ -z "${r// /}" ] && ok "no failed unit at the end" || bad "failed units at the end: $r"
+
+  first_start_cut
+  first_start_cut_packages
+}
+
+first_start_cut(){ # firstboot: a new installation, the way out open, and a power cut as its first start begins the
+  # agent's step, before the package is unpacked: the first start ends without a marker of its own, and cloud-init
+  # does not run it again
+  local out n m r s
+  phase "installed again, the way out open, and a power cut as its first start begins the agent's step"
+  # the appliance of the steps above is lost: the manager forgets its agent (the new one enrolls with its name)
+  vm cut a > /dev/null 2>&1; forget_agent a
+  n=$(console_count a '\[firstboot [0-9:]+\] (Wazuh agent |FAILED \(exit)')
+  vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+  out=$(vm cut-at a '\[firstboot [0-9:]+\] (Wazuh agent |FAILED \(exit)' 1800 $(( ${n:-0} + 1 ))); echo "$out"
+  case "$out" in
+    *"power cut"*"FAILED (exit"*) bad "the first start failed before its agent's step"; return ;;
+    *"power cut"*) ;;
+    *) bad "the first start did not begin the agent's step"; return ;;
+  esac
+  m=$(console_mark a)
+  vm start a || { bad "the machine did not start again after the power cut"; return; }
+  s=$(login_screen a "$m")
+  if grep -q 'FIRST BOOT FAILED at ' <<< "$s" && grep -q 'cause fixed: sudo esetlog firstboot-retry' <<< "$s"; then
+    ok "the next start shows FIRST BOOT FAILED and the way back (sudo esetlog firstboot-retry) on the login screen"
+  else s=$(grep -v '^ *-*$' <<< "${s:-nothing}" | head -n 3 | sed 's/^ *//' | tr '\n' '|')
+    bad "the login screen of the next start shows no FIRST BOOT FAILED with the way back: $s"; fi
+  vm shot a first-start-cut
+  r=$(restarts a)
+  vm console-run a 'esetlog firstboot-retry' || { bad "the command could not be typed on the console"; return; }
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start after esetlog firstboot-retry"; return; }
+  n=$(restarts a)
+  if [ "$n" = $(( r + 1 )) ]; then
+    ok "esetlog firstboot-retry typed on the console finished the first start, and the appliance restarted by itself"
+  else bad "esetlog firstboot-retry finished the first start: $(( n - r )) restarts (RESET events, 1 expected)"; fi
+  installed a "$VARIANT"
+  [ "$IVER" = "$V" ] && ok "version $IVER" || bad "version $IVER installed, $V expected"
+  vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
+  connected a 300 || true; settled a 300 || true
+  doctor a "after the first start cut off and run again"
+  dpkg_whole a "after the first start cut off and run again"
+  stream "stream after the first start cut off and run again" s3 "$WANA" "${R}H" 10 30
+}
+
+first_start_cut_packages(){ # firstboot: a new installation whose package stage (cloud-init) a power cut ends while it
+  # unpacks: dpkg was interrupted, and at the next start cloud-init runs the first start, which must finish dpkg's run
+  local out n d m r
+  phase "installed again, and a power cut while cloud-init's package stage unpacks"
+  vm cut a > /dev/null 2>&1; forget_agent a
+  n=$(console_count a 'cloud-init\[[0-9]+\]: Unpacking ')
+  d=$(console_count a '\[firstboot [0-9:]+\] (done: |FAILED \(exit)')
+  vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
+  out=$(vm cut-at a 'cloud-init\[[0-9]+\]: Unpacking ' 1800 $(( ${n:-0} + 1 ))); echo "$out"
+  case "$out" in *"power cut"*) ;; *) bad "cloud-init's package stage unpacked nothing"; return ;; esac
+  m=$(console_mark a); r=$(restarts a)
+  vm start a || { bad "the machine did not start again after the power cut"; return; }
+  vm wait-console a '\[firstboot [0-9:]+\] (done: |FAILED \(exit)' 1800 $(( ${d:-0} + 1 )) ||
+    { bad "the first start after the power cut did not end"; return; }
+  out=$(docker exec "$C" cat /out/a/serial.log 2>/dev/null | tr -d '\r' | awk -v n="${m%% *}" 'NR > n' |
+    sed 's/^\[ *[0-9.]*\] //')
+  if grep -qE '\[firstboot [0-9:]+\] done: ' <<< "$out"; then
+    ok "the first start at the next start finished dpkg's interrupted run and went on to its end"
+  else out=$(grep -E ': (E: |dpkg: error)|ERROR|FAILED \(exit' <<< "$out" | head -n 4 | cut -c1-200)
+    bad "the first start after the power cut in the package stage failed: $(tr '\n' '|' <<< "$out")"; return; fi
+  vm wait-ready a 900 || { bad "the appliance did not come up after its first start"; return; }
+  n=$(restarts a)
+  [ "$n" = $(( r + 1 )) ] && ok "the appliance restarted by itself after its first start" ||
+    bad "$(( n - r )) restarts after the power cut (QEMU's RESET events; 1 expected, the first start's)"
+  installed a "$VARIANT"
+  doctor a "after the power cut in cloud-init's package stage"
+  # a package whose unpacking the cut ended is left half-installed: dpkg --configure -a does not finish it, and apt
+  # does not always install it again by itself (apt-get install --reinstall does)
+  dpkg_whole a "after the power cut in cloud-init's package stage"
 }
 
 restore(){
@@ -995,17 +1356,20 @@ restore(){
   vm install a "$VARIANT" single || { bad "the machine did not start"; return; }
   vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
   installed a "$VARIANT"
-  # the tenant pinned is the one the test sender sends as (tests/load/send.py): the restored appliance keeps it
+  # the tenant pinned is the one the test sender sends as (tests/load/send.py): the restored appliance keeps it; a
+  # network among the test sources, beside the test sender's address: the installer takes it from the export
   out=$(T=180 g a 'esetlog set-retention 9 && esetlog set-update-hour 5 && esetlog set-tenant 00000000-0000-4000-8000-000000000005 &&
-esetlog set-task-type "Nightly scan" "Run command" && esetlog set-state-report off' 2>&1) && ok "settings changed with esetlog" ||
+esetlog set-task-type "Nightly scan" "Run command" && esetlog set-state-report off &&
+esetlog set-test-sources "198.51.100.1 198.51.100.4/30"' 2>&1) && ok "settings changed with esetlog" ||
     { bad "the settings could not be changed"; sed 's/^/       /' <<< "$out"; }
   g a 'esetlog config-export > /home/vmadmin/answers.env && chown vmadmin /home/vmadmin/answers.env' > /dev/null 2>&1
   vm get a /home/vmadmin/answers.env /w/restore.env && docker cp -q "$C:/w/restore.env" "$(dv "$OUT")/restore-answers.env" ||
     { bad "the export could not be fetched from the appliance"; return; }
   if grep -qx "ADMIN_PASSWORD=''" "$OUT/restore-answers.env" && grep -qx "WAZUH_ENROLL_PASSWORD=''" "$OUT/restore-answers.env" &&
      grep -qx "CA_PASSPHRASE=''" "$OUT/restore-answers.env" && grep -qx "RETENTION_DAYS='9'" "$OUT/restore-answers.env" &&
+     grep -qx "TEST_SOURCES='198.51.100.1 198.51.100.4/30'" "$OUT/restore-answers.env" &&
      grep -q "^#   esetlog set-task-type 'Nightly scan' 'Run command'$" "$OUT/restore-answers.env"; then
-    ok "the export holds the settings, the passwords empty, the task type as a command"
+    ok "the export holds the settings (a test source network too), the passwords empty, the task type as a command"
   else bad "the export is not as expected"; sed 's/^/       /' "$OUT/restore-answers.env" | head -n 60; fi
 
   phase "the appliance lost: a new one installed from the ISO with the exported settings, the passwords filled in"
@@ -1035,32 +1399,63 @@ esetlog set-task-type "Nightly scan" "Run command" && esetlog set-state-report o
 }
 
 agent_choice(){
-  local out n r
+  local out n na r r0 ag boot h
 
   phase "installation with a Wazuh agent version that does not exist (WAZUH_AGENT_VERSION=4.99.0, variant $VARIANT)"
+  r0=$(restarts a)
   vm install a "$VARIANT" single 'WAZUH_AGENT_VERSION="4.99.0"' || { bad "the machine did not start"; return; }
-  if vm wait-console a '\[firstboot [0-9:]+\] FAILED \(exit' 1800; then ok "the first start stopped: FIRST BOOT FAILED on the console"
-  else bad "the first start did not stop with FIRST BOOT FAILED"; return; fi
+  if vm wait-console a '\[firstboot [0-9:]+\] FAILED \(exit' 1800; then ok "the first start stopped: '[firstboot <time>] FAILED (exit' on the serial console"
+  else bad "the first start did not stop: no '[firstboot <time>] FAILED (exit' on the serial console"; return; fi
   n=$(docker exec "$C" grep -a -c 'ERROR: the Wazuh agent 4.99.0-1 could not be installed from packages.wazuh.com' /out/a/serial.log)
   [ "${n:-0}" -ge 1 ] && ok "the first start names the agent version it could not install" || bad "the first start does not name the agent version it could not install"
-  # cloud-init restarts the machine only after a first start that finished: this one stays up
+  # a restart, were there one, would follow within half a minute (cloud-init's power_state)
   sleep 60
-  n=$(docker exec "$C" grep -a -c 'first boot finished, rebooting' /out/a/serial.log)
-  [ "${n:-0}" = 0 ] && ok "the machine stays up without the restart" || bad "the machine restarted after a first start that failed"
+  stays_up a "$r0"
   vm shot a agent-choice-failed
   vm cut a > /dev/null 2>&1
 
-  phase "installation with an older agent for an older manager (WAZUH_AGENT_VERSION=4.9.2): downloaded at the first start"
-  vm install a "$VARIANT" single 'WAZUH_AGENT_VERSION="4.9.2"' || { bad "the machine did not start"; return; }
-  vm wait-ready a 1800 || { bad "the appliance did not finish its first start"; return; }
-  ok "installed and started"
+  phase "installation with an older agent for an older manager (WAZUH_AGENT_VERSION=4.9.2), packages.wazuh.com alone refused"
+  r0=$(restarts a)
+  # the resolver has put the addresses of packages.wazuh.com into the set as it answered the machine before: none
+  # there, and the first start would not stop
+  na=$(vm wazuh-cut) || { bad "the way to packages.wazuh.com could not be refused"; return; }
+  [ "${na:-0}" -gt 0 ] || { bad "no address of packages.wazuh.com to refuse (the resolver's nftset, dnsmasq.log)"; vm wazuh-back > /dev/null; return; }
+  # the update window lies an hour behind this run: it does not open during the upgrades below (apt, the mirror set)
+  h=$(( (10#$(date -u +%H) + 23) % 24 ))
+  vm install a "$VARIANT" single 'WAZUH_AGENT_VERSION="4.9.2"' "UPDATE_HOUR=\"$h\"" || { bad "the machine did not start"; vm wazuh-back > /dev/null; return; }
+  # the node's serial console goes on from the machine before, which stopped once already
+  if vm wait-console a '\[firstboot [0-9:]+\] FAILED \(exit' 1800 2; then ok "the first start stopped again: a second '[firstboot <time>] FAILED (exit' on the serial console"
+  else bad "the first start did not stop: no second '[firstboot <time>] FAILED (exit' on the serial console"; vm wazuh-back > /dev/null; return; fi
+  n=$(docker exec "$C" grep -a -c 'ERROR: packages.wazuh.com could not be read (apt update)' /out/a/serial.log)
+  [ "${n:-0}" -ge 1 ] && ok "the first start names the repository it could not read, after the steps the Debian mirrors served" ||
+    bad "the first start does not name packages.wazuh.com as the repository it could not read"
+  sleep 60
+  stays_up a "$r0"
+  vm shot a agent-choice-refused
+  n=$(vm wazuh-back)
+  [ "${n:-0}" -gt 0 ] && ok "the way to packages.wazuh.com ($na addresses) was refused ($n packets), and is open again" ||
+    bad "nothing on the way to packages.wazuh.com was refused (${n:-no answer})"
+
+  phase "the first start run again from the machine's console (esetlog firstboot-retry), in the login that reads the banner's state"
+  vm console-run a "sh -c '{ echo ==ac-banner==; test -s /run/esetlog-banner.redraw && grep -h -e FIRST.BOOT.FAILED -e cause.fixed /run/esetlog-banner.shown; echo ==ac-end==; } > /dev/ttyS0; esetlog firstboot-retry'" ||
+    { bad "the command could not be typed on the console"; return; }
+  vm wait-console a '==ac-end==$' 60 || bad "the command typed on the console wrote nothing to its serial port"
+  redrawn a ac-banner
+  vm wait-ready a 1800 || { bad "the appliance did not finish its first start after esetlog firstboot-retry"; return; }
+  ok "the first start ran again and finished, the appliance restarted"
   installed a "$VARIANT"
   [ "$IVER" = "$V" ] && ok "version $IVER" || bad "version $IVER installed, $V expected"
-  out=$(g a 'dpkg-query -W -f "\${Version}\n" wazuh-agent; apt-mark showhold; grep "^WAZUH_AGENT_VERSION=" /etc/esetlog/config; ls /etc/apt/sources.list.d' 2>&1)
-  if grep -qx '4.9.2-1' <<< "$out" && grep -qx 'wazuh-agent' <<< "$out" && grep -qx "WAZUH_AGENT_VERSION='4.9.2-1'" <<< "$out"; then
-    ok "the agent 4.9.2-1 installed from packages.wazuh.com and pinned"
-  else bad "the agent is not 4.9.2-1, pinned"; sed 's/^/       /' <<< "$out"; fi
+  out=$(g a 'dpkg-query -W -f "\${Version}\n" wazuh-agent; apt-mark showhold; grep -E "^WAZUH_(AGENT_)?VERSION=" /etc/esetlog/config; ls /etc/apt/sources.list.d' 2>&1)
+  # WAZUH_VERSION: the installer wrote the medium's agent there, the first start the one it installed
+  if grep -qx '4.9.2-1' <<< "$out" && grep -qx 'wazuh-agent' <<< "$out" && grep -qx "WAZUH_AGENT_VERSION='4.9.2-1'" <<< "$out" &&
+     grep -qxF -e "WAZUH_VERSION='4.9.2-1'" -e 'WAZUH_VERSION="4.9.2-1"' <<< "$out"; then
+    ok "the agent 4.9.2-1 installed from packages.wazuh.com, pinned, named in the configuration (WAZUH_VERSION)"
+  else bad "the agent is not 4.9.2-1, pinned, named in the configuration (WAZUH_VERSION)"; sed 's/^/       /' <<< "$out"; fi
   grep -q 'wazuh.list' <<< "$out" && bad "the Wazuh repository stayed in apt's sources" || ok "the Wazuh repository is not left in apt's sources"
+  out=$(g a 'grep -E "packages.wazuh.com could not be read|FAILED \(exit|Wazuh agent [0-9.-]+ installed" /var/log/esetlog/firstboot.log' 2>&1)
+  if grep -q 'packages.wazuh.com could not be read' <<< "$out" && grep -q 'FAILED (exit 1)' <<< "$out" && grep -q 'Wazuh agent 4.9.2-1 installed' <<< "$out"; then
+    ok "the first start's log: the run that could not read packages.wazuh.com, then the run again, which installed the agent 4.9.2-1"
+  else bad "the first start's log does not show the refused download and the run again"; sed 's/^/       /' <<< "$out"; fi
   vm ca a || { bad "the appliance showed no root CA (esetlog show-ca)"; return; }
   connected a 300 || true; settled a 300 || true
   out=$(g a 'esetlog status' 2>&1)
@@ -1070,6 +1465,42 @@ agent_choice(){
   stream "stream through the agent 4.9.2" s1 "$WANA" "${R}V" 10 30
   out=$(g a 'esetlog config-export' 2>&1)
   grep -qx "WAZUH_AGENT_VERSION='4.9.2'" <<< "$out" && ok "esetlog config-export names the agent 4.9.2" || bad "esetlog config-export does not name the agent 4.9.2"
+
+  # the only appliance of the scenarios whose agent is not the one of its medium; update-next.pgp of a test build names
+  # no agent (tests/vm/build.sh makes it with --update-only), while a release's package names the medium's
+  if [ -f "$B/update-next.pgp" ]; then
+    phase "upgrade to $NEXT: the appliance keeps the agent 4.9.2"
+    ag=$(agent_state a); boot=$(g a 'cat /proc/sys/kernel/random/boot_id')
+    vm put a /pkg/update-next.pgp update-next.pgp || { bad "the package could not be copied to the appliance"; return; }
+    out=$(g a 'esetlog upgrade /home/vmadmin/update-next.pgp' 2>&1); echo "       $(head -n 1 <<< "$out")"
+    if version_is a "$NEXT" 600 && vm wait-up a 300 "$boot"; then ok "version $NEXT installed, the appliance restarted"; else bad "version $NEXT was not installed"; return; fi
+    kept a "$NEXT" 300 && ok "the upgrade was kept: healthy after the restart" || bad "the upgrade was not kept"
+    agent_kept a "$ag"
+  fi
+
+  phase "esetlog agent-upgrade to the manager's version (${MV#v}), from packages.wazuh.com"
+  out=$(T=600 g a "esetlog agent-upgrade '${MV#v}'; echo \"rc=\$?\"" 2>&1)
+  if grep -q '^rc=0$' <<< "$out" && grep -q "Wazuh agent ${MV#v}-1 installed (pinned again)" <<< "$out"; then ok "esetlog agent-upgrade: Wazuh agent ${MV#v}-1 installed (pinned again)"
+  else bad "esetlog agent-upgrade ${MV#v} did not finish"; tail -n 12 <<< "$out" | sed 's/^/       /'; fi
+  out=$(g a 'dpkg-query -W -f "\${Version}\n" wazuh-agent; apt-mark showhold; grep "^WAZUH_VERSION=" /etc/esetlog/config
+echo "sources: $(ls /etc/apt/sources.list.d | tr "\n" " ")"; echo "mirror set: $(nft list set inet filter mirror | grep -c "elements = ")"
+echo "pinned in /etc/hosts: $(grep -c " # esetlog-mirror\$" /etc/hosts)"' 2>&1)
+  if grep -qx "${MV#v}-1" <<< "$out" && grep -qx 'wazuh-agent' <<< "$out" &&
+     grep -qxF -e "WAZUH_VERSION='${MV#v}-1'" -e "WAZUH_VERSION=\"${MV#v}-1\"" <<< "$out"; then ok "the agent ${MV#v}-1 installed, pinned, in the configuration (WAZUH_VERSION)"
+  else bad "the agent is not ${MV#v}-1, pinned, in the configuration (WAZUH_VERSION)"; sed 's/^/       /' <<< "$out"; fi
+  # what the command opened for its run (its trap): the repository, the firewall's set for it, the names pinned
+  if ! grep -q 'wazuh.list' <<< "$out" && grep -qx 'mirror set: 0' <<< "$out" && grep -qx 'pinned in /etc/hosts: 0' <<< "$out"; then
+    ok "closed again: no Wazuh repository in apt's sources, the firewall's set mirror empty, no name pinned in /etc/hosts"
+  else bad "esetlog agent-upgrade left open what it opened"; grep -e '^sources:' -e '^mirror set:' -e '^pinned in' <<< "$out" | sed 's/^/       /'; fi
+  connected a 300 && ok "the agent ${MV#v} is connected to the manager" || bad "the agent ${MV#v} is not connected to the manager"
+  settled a 300 || true
+  out=$(g a 'esetlog status' 2>&1)
+  grep -q "Wazuh agent ${MV#v}, a version this release was tested with" <<< "$out" && ok "esetlog status: the agent ${MV#v}, a version this release was tested with" ||
+    { bad "esetlog status does not name the agent ${MV#v} as tested"; grep -i 'agent' <<< "$out" | sed 's/^/       /'; }
+  out=$(g a 'esetlog config-export' 2>&1)
+  grep -qx "WAZUH_AGENT_VERSION='${MV#v}'" <<< "$out" && ok "esetlog config-export names the agent ${MV#v}" || bad "esetlog config-export does not name the agent ${MV#v}"
+  doctor a "with the agent ${MV#v}"
+  stream "stream through the agent ${MV#v}" s2 "$WANA" "${R}W" 10 30
   r=$(g a 'systemctl --failed --no-legend --plain | cut -d" " -f1 | tr "\n" " "' 2>/dev/null)
   [ -z "${r// /}" ] && ok "no failed unit at the end" || bad "failed units at the end: $r"
 }

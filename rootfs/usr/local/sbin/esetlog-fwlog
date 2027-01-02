@@ -15,7 +15,10 @@ KL=$D/kernel.log
 since=$(find "$D" -maxdepth 1 -type f \( -name 'firewall.log*' -o -name 'kernel.log*' \) -size +0c -printf '%T@\n' 2>/dev/null |
   sort -n | tail -n 1 | cut -d. -f1)
 set -- _TRANSPORT=kernel -f -n all -q -o short --no-pager
-[ -z "$since" ] || set -- "$@" --since "@$since"
+# after the clock was set back that time can lie ahead of it, and journalctl would copy nothing, new lines neither,
+# until the clock reaches it: this start then takes the lines of this boot
+if [ -n "$since" ] && [ "$since" -gt "$(date +%s)" ]; then set -- "$@" -b
+elif [ -n "$since" ]; then set -- "$@" --since "@$since"; fi
 journalctl "$@" | while IFS= read -r line; do
   case "$line" in *" kernel: nft-drop-"*) f=$FW ;; *) f=$KL ;; esac
   [ -L "$f" ] && exit 1

@@ -44,7 +44,9 @@ apply_dns(){ # the resolvers of eth0 (systemd-networkd), or of the local resolve
 apply_ntp(){ # chrony from NTP_SERVERS, as the first start writes it (none: the hypervisor's clock)
   if [ -n "${NTP_SERVERS:-}" ]; then
     { for _x in $NTP_SERVERS; do echo "server $_x iburst"; done
-      echo "driftfile /var/lib/chrony/chrony.drift"; echo "rtcsync"; echo "makestep 1 3"; echo "leapsectz right/UTC"
+      echo "driftfile /var/lib/chrony/chrony.drift"; echo "rtcsync"; echo "makestep 1 3"
+      # the leap seconds from tzdata's list (Debian 13 ships no right/ zones without tzdata-legacy)
+      echo "leapseclist /usr/share/zoneinfo/leap-seconds.list"
       echo "user _chrony"; } > /etc/chrony/chrony.conf.new &&
       mv -f /etc/chrony/chrony.conf.new /etc/chrony/chrony.conf || return 1
     systemctl enable chrony >/dev/null 2>&1; systemctl restart chrony >/dev/null 2>&1 || return 1
@@ -74,7 +76,8 @@ cmd_set_dns(){ # esetlog set-dns
 
 cmd_set_ntp(){ # esetlog set-ntp
     l=$(printf '%s %s' "${2:-}" "${3:-}" | tr -s ' ' | sed 's/^ //; s/ $//'); [ "$l" = none ] && l=""
-    if [ -n "$l" ] && ! valid_ip_list "$l" 1 2; then echo "usage: esetlog set-ntp <address> [address] | none   (one or two time servers through the WAN side; none: the hypervisor's clock)"; exit 1; fi
+    # no argument is no none: the usage, nothing changed
+    if [ $# -lt 2 ] || { [ -n "$l" ] && ! valid_ip_list "$l" 1 2; }; then echo "usage: esetlog set-ntp <address> [address] | none   (one or two time servers through the WAN side; none: the hypervisor's clock)"; exit 1; fi
     setcfg NTP_SERVERS "$l"; NTP_SERVERS=$l; reload_fw; apply_ntp || undo "the time servers could not be applied"
     if [ -n "$l" ]; then c "time servers: $l"; else c "no time server: the clock of the hypervisor"; fi
 }
@@ -87,9 +90,11 @@ cmd_set_timezone(){ # esetlog set-timezone
 
 cmd_set_lan_gw(){ # esetlog set-lan-gw
     g="${2:-}"
-    if [ -n "$g" ]; then
+    if [ -n "$g" ] || [ $# -lt 2 ]; then                    # no argument is no "" (none): the usage, nothing changed
       valid_ip "$g" || { echo "usage: esetlog set-lan-gw <address>   (router on the LAN subnet towards Wazuh nodes or SSH sources outside it; \"\" = none)"; exit 1; }
       if ! node_on_lan "$g" "$LAN_ADDR" || [ "$g" = "${LAN_ADDR%/*}" ]; then echo "the gateway must be another address inside the LAN subnet $(lan_net)"; exit 1; fi
+      # nor the network or broadcast address of the subnet, which the installer refuses too
+      why=$(nodes_check "$g" "$LAN_ADDR") || { echo "$why"; exit 1; }
     else
       off=$(nodes_off_lan "${WAZUH_MANAGER:-}" "$LAN_ADDR" | sed 's/ $//')
       [ -z "$off" ] || { echo "the Wazuh node(s) $off lie outside the LAN subnet $(lan_net) and need the gateway: change the nodes first (esetlog set-wazuh)"; exit 1; }

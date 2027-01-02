@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154,SC2034  # the S_, R_, L_, D_, FR_, V_ and FO_ names come from (and go to) delivery.sh and guard.sh
 # tests/agent-start/run.sh - the start hook (esetlog-agent-prestart) and the feed of the delivery guard (delivery.sh,
-# guard.sh), without a Wazuh agent: what a start gives the agent, how doses are cut from the event files, what is fed
-# again, how a checkpoint is confirmed by either view of the agent, the agent configuration for older versions, and
-# that nothing the receiver can place in the event store is followed or fed.
+# guard.sh), without a Wazuh agent: what a start gives the agent, how doses are cut from the event files (lines that
+# are not JSON objects passed over, a line cut by a writer that stopped ended by esetlog-precreate), what is fed
+# again, how a checkpoint is confirmed by either view of the agent, the agent configuration for older versions, that
+# nothing the receiver can place in the event store is followed or fed, and single looks of the guard
+# (esetlog-watchdog): when one is quiet, and the repair of a running agent that does not open the feed.
 # Runs the repository's scripts unchanged against prepared files, in a throwaway container as root (it writes the
 # appliance's paths: /var/log/eset, /var/ossec, /var/lib/esetlog, /run/esetlog). GitHub Actions runs it; by hand:
 #   docker run --rm -v "$PWD:/src:ro" debian:trixie bash -c \
@@ -81,11 +83,18 @@ delivered "$E1 $(upto "$E1" 30) $(ino "$E1")"; cp "$D" "$D.prev"; echo '{"files"
 prestart; libs
 check "delivered.json.prev used" '[ "$(fed_of "$E1")" = "$(upto "$E1" 30)" ]' "$(fed_of "$E1")"
 
-echo "== 5. the start hook does not fail when the feed cannot be made"
+echo "== 5. the start hook does not fail when the feed cannot be made, nor when the configuration does not parse"
 rm -rf "$LOGD"; : > "$LOGD"; : > "$MSG"
 prestart; rc=$?
 check "exit 0 and an error said" '[ "$rc" = 0 ] && grep -q "ERROR: no feed file could be made" "$MSG"' "exit $rc: $(cat "$MSG")"
 rm -f "$LOGD"
+# a quote left open by hand would end the hook's shell, and so the agent's start: the agent starts with the nodes of
+# its own configuration, and the feed is made as at any start
+reset; lines "$E1" 1 5 p; echo "EVENTS_MAX_MB='8192" >> /etc/esetlog/config
+prestart; rc=$?; libs
+check "a configuration that does not parse: exit 0, a new feed file, the event file fed from its beginning, said" \
+  '[ "$rc" = 0 ] && [ -f "$(feed_current)" ] && [ "$(fed_of "$E1")" = 0 ] &&
+   grep -q "^agent start: nothing is confirmed" "$MSG"' "exit $rc: $(cat "$MSG" 2>/dev/null)"
 
 echo "== 6. doses: complete lines, at most 500 (a quarter of a batch of 2000), the oldest event file first"
 reset; lines "$E1" 1 2000 d; printf '{"event_type":"Test","n":2001,"tag":"d","partial":"' >> "$E1"; lines "$E2" 1 3 e
@@ -107,6 +116,53 @@ check "the line, once complete, follows" '[ "$D_lines" = 2004 ] && [ "$(fed_of "
 check "the feed holds every line once" '[ "$(wc -l < "$F")" = 2004 ] && [ "$(sort "$F" | uniq -d | wc -l)" = 0 ]' "$(wc -l < "$F") lines"
 printf 'x' >> "$F"; feed_once; r3=$?
 check "a feed file not as the guard left it: no dose, a rewind is due" '[ "$r3" = 2 ] && [ -n "$FO_WHY" ]' "rc $r3"
+# lines that are not JSON objects (the receiver writes nothing else): the agent would neither forward nor count them,
+# and the guard would take that for lines its reader passed over (a rewind, again and again); they are passed over
+whole(){ [ "$(fed_of "$1")" = "$(stat -c %s "$1")" ]; }     # whole <event file>: fed to its end
+reset; lines "$E1" 1 3 x; printf '{"event_type":"Test","n":4,"tag":"x","detail":"cut by a po' >> "$E1"
+lines "$E2" 1 2 y; touch -d '-3 minutes' "$E1"       # its writer stopped there: not the newest file, idle for 2 minutes
+prestart; libs; F=$(feed_current)
+for _ in 1 2 3 4; do feed_once; done; feed_dose
+check "a file whose writer stopped in the middle of a line: its lines fed, the cut rest passed over, then the next" \
+  '[ "$D_lines" = 5 ] && whole "$E1" && whole "$E2"' "$D_lines lines, fed: $(cat "$RUND/fed")"
+check "  the feed holds only JSON objects, the lines counted as fed" \
+  '[ "$(wc -l < "$F")" = 5 ] && [ "$(jq -c . "$F" | wc -l)" = 5 ] && [ "$(stat -c %s "$F")" = "$D_bytes" ]' \
+  "$(cat "$F")"
+check "  said once" \
+  '[ "$(grep -c "$E1 ends in a line without its end (its writer stopped there): passed over" "$MSG")" = 1 ]' \
+  "$(cat "$MSG")"
+reset; lines "$E1" 1 2 z; printf '\0\0\0\0' >> "$E1"; lines "$E1" 3 4 z  # a power cut left zero bytes, a line follows
+prestart; libs; F=$(feed_current); feed_once; feed_dose
+check "a line that follows zero bytes is passed over, the lines around it are fed" \
+  '[ "$D_lines" = 3 ] && whole "$E1" && [ "$(jq -r .n "$F" | tr "\n" " ")" = "1 2 4 " ]' \
+  "$D_lines lines: $(jq -r .n "$F" | tr '\n' ' ')"
+check "  said" 'grep -q "1 line(s) of $E1 are not JSON objects" "$MSG"' "$(tail -n 2 "$MSG")"
+# esetlog-precreate, which runs before the receiver starts (its ExecStartPre=+, and at boot): the current hour's file
+# that ends in the middle of a line is ended, so that the receiver's next event starts a line of its own; not while a
+# receiver runs (the hourly run at :45). With the receiver's account, whose rights it writes with
+getent group esetlog >/dev/null || groupadd -r esetlog
+getent passwd esetlog >/dev/null || useradd -r -g esetlog -M -d /nonexistent -s /usr/sbin/nologin esetlog
+install -m 0755 "$SRC/rootfs/usr/local/sbin/esetlog-precreate" /usr/local/sbin/
+reset; while [ "$(date -u +%M%S)" -ge 5955 ]; do sleep 1; done     # the cases below within one hour
+CUR=$LOGD/eset-$(date -u +%Y%m%d-%H).json
+# written as the receiver writes, with its rights (fs.protected_regular: root may not open its files in the store)
+rcv(){ setpriv --reuid=esetlog --regid=esetlog --clear-groups tee -a "$CUR" > /dev/null; }
+printf '{"event_type":"Test","n":1}\n{"event_type":"Test","n":2,"detail":"cut by a po' > "$CUR"
+chown esetlog:esetlog "$CUR"; chmod 0640 "$CUR"
+/usr/local/sbin/esetlog-precreate
+check "esetlog-precreate without a receiver: the current hour's file that ends in the middle of a line is ended" \
+  '[ "$(tail -c 1 "$CUR" | od -An -tx1 | tr -d " ")" = 0a ] && [ "$(wc -l < "$CUR")" = 2 ] &&
+   grep -q "$CUR ended in the middle of a line" "$MSG"' "$(tail -c 16 "$CUR" | od -c | head -n 2 | tr '\n' ' ')"
+printf '{"event_type":"Test","n":3}\n' | rcv
+prestart; libs; F=$(feed_current); feed_once; feed_dose
+check "  the next event is a line of its own: fed, the ended line passed over" \
+  '[ "$D_lines" = 2 ] && [ "$(jq -r .n "$F" | tr "\n" " ")" = "1 3 " ]' "$(cat "$F")"
+cp /bin/sleep /tmp/agent-start-bin/rsyslogd; /tmp/agent-start-bin/rsyslogd 30 & RSD=$!
+printf '{"event_type":"Test","n":4,"detail":"being writ' | rcv; : > "$MSG"
+/usr/local/sbin/esetlog-precreate
+check "  while a receiver runs: the file is left as it is" \
+  '[ "$(tail -c 1 "$CUR")" = t ] && ! grep -q "middle of a line" "$MSG"' "$(tail -c 16 "$CUR"; cat "$MSG")"
+kill "$RSD" 2>/dev/null; wait "$RSD" 2>/dev/null; rm -f /tmp/agent-start-bin/rsyslogd
 
 echo "== 7. a line longer than a dose is fed whole"
 reset; perl -e 'print "{\"long\":\"" . ("x" x 2000000) . "\"}\n"' > "$E1"; lines "$E1" 2 3 f
@@ -242,6 +298,25 @@ check "confirmed again: quiet" '[ "$r" = 3 ]' "exit $r"
 kill "$SRV" "$CLI" 2>/dev/null; sleep 1; look
 check "the manager does not answer: not quiet" '[ "$r" = 0 ]' "exit $r"
 kill "$RDR" 2>/dev/null
+
+echo "== 14. a running agent that has not opened the feed file for a minute is repaired, in any local time zone"
+# systemctl, a stand-in: the agent's service active for five minutes, the time written as systemd writes it, in the
+# time zone of its own environment with the zone's abbreviation, which date does not read back in Guam's (ChST); the
+# guard asks for it in UTC. The feed file was made two minutes ago, and no reader holds it
+reset; lines "$E1" 1 5 r
+install -m 0755 "$SRC/rootfs/usr/local/sbin/esetlog-watchdog" /usr/local/sbin/
+prestart; libs
+read -r f1 _ < "$ESETLOG_FEED_CUR"; echo "$f1 $(( $(date +%s) - 120 ))" > "$ESETLOG_FEED_CUR"
+cat > /tmp/agent-start-bin/systemctl <<EOF
+#!/bin/sh
+case "\$*" in *ActiveEnterTimestamp*) date -d "@$(( $(date +%s) - 300 ))" '+%a %F %T %Z' ;; esac
+exit 0
+EOF
+chmod 0755 /tmp/agent-start-bin/systemctl; : > "$MSG"
+TZ=ChST-10 /usr/local/sbin/esetlog-watchdog > /dev/null 2>&1
+check "the agent active for five minutes (TZ=ChST-10), its feed file unopened for two: repaired, said" \
+  'grep -q "ERROR: the feed file $f1 has not been opened by the agent.s reader in" "$MSG"' "$(cat "$MSG")"
+rm -f /tmp/agent-start-bin/systemctl
 
 echo
 if [ "$fails" = 0 ]; then echo "agent-start: $cases cases, all passed"; else echo "agent-start: $cases cases, $fails FAILED"; fi

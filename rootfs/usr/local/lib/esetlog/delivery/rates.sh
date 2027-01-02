@@ -93,10 +93,16 @@ rates_predict(){ # rates_predict <bytes not fed> <written/s> <fed/s> <feed speed
 rates_report(){ # rates_report <held 0|1> <store limit MB> <disk high-water %>: sets RP_written, RP_fed and
   # RP_confirmed (bytes a second over about the last five minutes), RP_speed and RP_speed_at (the feed's speed and
   # when it was measured), RP_unfed (bytes), RP_catch and RP_limit (s) and RP_word, as rates_now, rates_cap and
-  # rates_predict give them (-1: not known)
+  # rates_predict give them (-1: not known). RP_limit is earlier when the oldest file that waits for the manager's
+  # confirmation reaches RETENTION_DAYS first: the retention deletes it then, confirmed or not (esetlog-cleanup)
   _rr=$(rates_now 5); RP_written=${_rr%% *}; _rr=${_rr#* }; RP_fed=${_rr%% *}; RP_confirmed=${_rr#* }
   _rr=$(rates_cap); RP_speed=${_rr% *}; RP_speed_at=${_rr#* }
   _rr=$(unfed); RP_unfed=${_rr%% *}; case "$RP_unfed" in ''|*[!0-9]*) RP_unfed=0 ;; esac
   _rr=$(rates_predict "$RP_unfed" "$RP_written" "$RP_fed" "$RP_speed" "$1" "$(rates_room "$2" "$3")")
   RP_catch=${_rr%% *}; _rr=${_rr#* }; RP_limit=${_rr%% *}; RP_word=${_rr#* }
+  _ro=$(oldest_unconfirmed); _rd=${RETENTION_DAYS:-7}; case "$_rd" in ''|*[!0-9]*|0*) _rd=7 ;; esac
+  if [ -n "$_ro" ] && [ "$RP_limit" != -1 ]; then
+    _ra=$(( _rd * 86400 - $(date +%s) + $(stat -c %Y "$_ro" 2>/dev/null || date +%s) )); [ "$_ra" -gt 0 ] || _ra=0
+    [ "$_ra" -ge "$RP_limit" ] || RP_limit=$_ra
+  fi
 }

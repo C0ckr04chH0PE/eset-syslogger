@@ -13,6 +13,11 @@ tls_apply(){ # owner and modes of the TLS material as the first boot sets them, 
   done
   echo "ERROR: the local TLS handshake on 127.0.0.1:6514 fails with the new material (esetlog test-tls, $META/rsyslogd.log)"; return 1
 }
+ca_key_presented(){ # the root CA key on this appliance belongs to the root CA it presents ($TLS/ca.pem, which ESET
+  # trusts): the certificate kept with the key ($PKI/ca.pem) has the same public key. Not so on a node that took the
+  # pair's certificate from the other node and keeps the root CA of its own installation
+  _ck=$(openssl x509 -in $PKI/ca.pem -noout -pubkey 2>/dev/null)
+  [ -n "$_ck" ] && [ "$_ck" = "$(openssl x509 -in $TLS/ca.pem -noout -pubkey 2>/dev/null)" ]; }
 
 cmd_show_ca(){ # esetlog show-ca
     c "Root CA certificate to paste into the ESET PROTECT console (certificate chain, PEM):"; cat $TLS/ca.pem; c "SHA-256 fingerprint:"; openssl x509 -in $TLS/ca.pem -noout -fingerprint -sha256 | cut -d= -f2
@@ -33,6 +38,14 @@ cmd_cert_renew(){ # esetlog cert-renew
     [ -f $PKI/ca.key.enc ] || { echo "the root CA key is not on this appliance: renew with the build host (build.sh --seed-only + seed-apply) or import it with 'esetlog cert-import-ca'"; exit 1; }
     days="${2:-${CERT_DAYS:-730}}"
     case "$days" in ''|0*|*[!0-9]*) echo "usage: esetlog cert-renew [days]   (validity in whole days, e.g. 730)"; exit 1 ;; esac
+    # the new certificate is issued under the root CA of the key here and replaces $TLS/ca.pem, on both nodes of a
+    # pair: under another root CA than the one ESET trusts only when the administrator says so
+    if ! ca_key_presented; then
+      echo "the root CA key here belongs to another root CA than $TLS/ca.pem, which the ESET consoles trust: import"
+      echo "that CA's key first (esetlog cert-import-ca), or renew under this appliance's own root CA and paste it"
+      echo "into the ESET consoles at once (esetlog show-ca, show-chain): until then ESET cannot connect (to any node)"
+      printf 'Renew under the other root CA? [yes/NO] '; read -r a; [ "$a" = yes ] || exit 1
+    fi
     read_secret P "CA passphrase"
     pki_ca_check $PKI "$P" || { echo "wrong passphrase"; exit 1; }
     pki_issue $PKI $TLS "${FQDN:?}" "$days" "$P" "${CERT_IP_SAN:-}" || { echo "issuing failed"; exit 1; }

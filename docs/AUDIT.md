@@ -27,8 +27,9 @@ The administrator runs these on the console or over SSH; none of them changes an
 | `esetlog support-bundle` | all of the above and the logs in one archive, without events, keys and passwords ([OPERATIONS.md](OPERATIONS.md), "Support bundle") |
 
 The Wazuh manager holds the same over time, without access to the appliance: the appliance's own logs (logins,
-sudo, package changes, firewall drops, the delivery guard's decisions), its state every 15 minutes (rule 100627),
-the results of its file integrity monitoring and of the CIS configuration assessment, and its package inventory
+sudo, package changes, firewall drops, the delivery guard's decisions), its state every 15 minutes (rule 100627, or
+100688 for a report in which the receiver did not listen and 100689 for the second of two in a row), the results of
+its file integrity monitoring and of the CIS configuration assessment, and its package inventory
 ([wazuh/README.md](../wazuh/README.md)).
 
 ## Controls
@@ -42,7 +43,7 @@ the results of its file integrity monitoring and of the CIS configuration assess
 | Baseline | CIS Debian Linux 13 Benchmark where it fits an appliance, with the checks left out named | [SECURITY.md](SECURITY.md), "CIS Debian Linux 13" | the agent's configuration assessment on the manager |
 | Patching | Debian's updates every day in a window; a failed update is an alert; the Wazuh agent keeps its version until it is changed on purpose | [OPERATIONS.md](OPERATIONS.md), "Updates" | `/var/log/esetlog/update.log`, rule 100593, the package inventory on the manager |
 | Software integrity | upgrades only from packages signed with the release keys; file integrity monitoring on the configuration and the code, in real time | [RELEASING.md](../RELEASING.md), "Release keys"; [SECURITY.md](SECURITY.md) | `esetlog upgrade status`; the integrity alerts on the manager |
-| Logging and monitoring | the appliance's own logs and state at the manager; a self-check every 10 minutes with alerts | [wazuh/README.md](../wazuh/README.md), section 1 | rules 100590-100627 on the manager |
+| Logging and monitoring | the appliance's own logs and state at the manager; a self-check every 10 minutes with alerts | [wazuh/README.md](../wazuh/README.md), section 1 | rules 100590-100629 and 100650-100689 on the manager |
 | Delivery | at least once: what the manager has not confirmed is sent again; during an outage the events wait on disk | [DESIGN.md](DESIGN.md), "Delivery to the manager"; [OPERATIONS.md](OPERATIONS.md), "Delivery to the manager" | `esetlog status`, `esetlog trace-event`; the state at the manager |
 | Retention | event files for 7 to 14 days, capped by size and disk use; an early deletion is an alert | [OPERATIONS.md](OPERATIONS.md), "Retention" | `esetlog status`; rules 100594 and 100595 |
 | Keys and secrets | the root CA's key encrypted with a passphrase; the enrollment password only in the agent's own file; the release keys on smartcards | [SECURITY.md](SECURITY.md), "Hardening measures"; [RELEASING.md](../RELEASING.md) | `esetlog show-config` shows no secret; the support bundle holds none |
@@ -56,8 +57,8 @@ the results of its file integrity monitoring and of the CIS configuration assess
 |---|---|
 | Are these the published files? | `SHA256SUMS` and its signature `SHA256SUMS.asc`, made with one of the two release keys ([README.md](../README.md), "Verifying a download") |
 | Do they come from the published source? | a build of the release's tag gives the same ISO, package list and upgrade package bit for bit: `scripts/rebuild-release.sh`, or the workflow `rebuild` in a fork ([RELEASING.md](../RELEASING.md), "Pinned build inputs"); the rebuild of each release: "Rebuilds of the releases" below |
-| What went into the ISO? | `eset-syslogger-installer-<version>.build-info` (the Debian image with its checksum, the package snapshot, the build container, the Wazuh agent) and `.packages` (the installer's live system) |
-| What does an installed appliance consist of? | `eset-syslogger-appliance-<version>.packages`: the packages of an appliance installed from the ISO on the day of the release (an appliance takes Debian's updates every day, so a later one is newer; the manager's inventory shows the current state) |
+| What went into the ISO? | `eset-syslogger-installer-<version>.build-info` (the Debian image with its checksum, the package snapshot, the build container, the Wazuh agent, the nftables packages on the medium with their versions) and `.packages` (the installer's live system) |
+| What does an installed appliance consist of? | `eset-syslogger-appliance-<version>.packages`: the packages installed on an appliance installed from the ISO on the day of the release (an appliance takes Debian's updates every day, so a later one is newer; the manager's inventory shows the current state). The lists of 1.2.0 to 1.5.1, and the lists of components made from them (from 1.4.0 on), also name systemd-timesyncd, which every first start removes: dpkg keeps it in its records with its configuration files, and those lists took every package dpkg knew |
 | How was it tested? | the release notes list the tests of the release; GitHub Actions runs the offline checks and the tools' transcripts on every push, the delivery through a real agent and manager for every tested agent version whenever the delivery code changes, and every week the appliance on virtual machines (`tests/vm`: installation, Secure Boot, streams with every event counted, restart, power cut, port scan, upgrade and rollback, HA pair, full event store, the upgrade from the latest release); from 1.2.1 on, a release is built only from a commit on which these workflows passed ([RELEASING.md](../RELEASING.md)) |
 | What changed? | [CHANGELOG.md](../CHANGELOG.md) |
 
@@ -82,16 +83,17 @@ Each release is built again from its tag after it is published, and the result i
 These rebuilds run on GitHub or on the maintainer's machine. Anyone can do the same without them: the workflow
 `rebuild` in a fork of this repository, or on any Linux machine with git, curl, gpg and Docker
 `scripts/rebuild-release.sh https://github.com/C0ckr04chH0PE/eset-syslogger <tag>` (several gigabytes of space while
-it runs; exit status 0 when everything is the same). It checks the signature of the release's checksums with the
+it runs; exit status 0 when everything is the same; the build variables the shell may export, `SOURCE_DATE_EPOCH`
+from nix-shell among them, do not reach the build). It checks the signature of the release's checksums with the
 keys in the tag's own tree and names the key that signed: compare it with the fingerprints in
 [RELEASING.md](../RELEASING.md).
 
 No provenance file in the format of SLSA is published. What such a file states is there in other forms: the source
 (the tag and its commit), the inputs of the build (the `.build-info` file: the Debian image with its checksum, the
-package snapshot, the build container, the Wazuh agent with its checksum), both covered by the release's signature,
-and the rebuilds above, which anyone can repeat, show that the tag gives the published files. The difference: a
-release is built on the maintainer's machine and signed with a key on a smartcard, not by a hosted build platform
-that signs what it built.
+package snapshot, the build container, the Wazuh agent with its checksum, the nftables packages on the medium with
+their versions), both covered by the release's signature, and the rebuilds above, which anyone can repeat, show that
+the tag gives the published files. The difference: a release is built on the maintainer's machine and signed with a
+key on a smartcard, not by a hosted build platform that signs what it built.
 
 ## Limits
 

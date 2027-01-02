@@ -70,6 +70,8 @@ export OFF_LAN_NODES
 [[ "${UPDATE_HOUR:-4}" =~ ^([0-9]|1[0-9]|2[0-3])$ ]] || warn "UPDATE_HOUR must be 0 to 23"
 [[ "${EVENTS_MAX_MB:-4096}" =~ ^[0-9]+$ && "${DISK_HIGHWATER:-80}" =~ ^[0-9]+$ ]] || warn "EVENTS_MAX_MB and DISK_HIGHWATER must be numbers"
 [[ "${AUTO_REBOOT:-yes}" =~ ^(yes|no)$ ]] || warn "AUTO_REBOOT must be yes or no"
+# the appliance takes auto or off (empty: auto): with another value a pair refuses every shared setting of the node
+[[ "${DELIVERY_GUARD:-auto}" =~ ^(auto|off)$ ]] || warn "DELIVERY_GUARD must be auto or off"
 # APT_MIRRORS go into apt's mirror lists (first boot and updates): host names only, the main and the security mirror
 for m in ${APT_MIRRORS:-}; do [[ "$m" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || warn "APT_MIRRORS: $m is not a host name"; done
 (( $(wc -w <<<"${APT_MIRRORS:-}") <= 2 )) || warn "APT_MIRRORS takes two names: the Debian mirror and the security mirror"

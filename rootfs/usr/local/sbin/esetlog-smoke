@@ -2,7 +2,9 @@
 # esetlog-smoke - quick health check of the appliance: pass/fail lines (run with sudo, or esetlog doctor)
 # shellcheck disable=SC2154  # the S_, L_ and FR_ names come from delivery.sh
 rc=0; ok(){ echo "OK   $*"; }; fail(){ echo "FAIL $*"; rc=1; }
-. /etc/esetlog/config 2>/dev/null || true
+# a configuration that does not parse would end this shell at once, without a word: the checks go on without it
+if sh -n /etc/esetlog/config 2>/dev/null; then . /etc/esetlog/config 2>/dev/null || true
+else fail "/etc/esetlog/config does not parse (sh -n shows where): correct it with sudoedit"; fi
 . /usr/local/lib/esetlog/nodes.sh
 . /usr/local/lib/esetlog/outage.sh
 . /usr/local/lib/esetlog/delivery.sh
@@ -15,8 +17,15 @@ rc=0; ok(){ echo "OK   $*"; }; fail(){ echo "FAIL $*"; rc=1; }
 # without jq the delivery guard keeps no confirmed positions, no seal is written and an HA pair does not pair
 pm=$(pkg_missing)
 [ -z "$pm" ] && ok "every package the appliance needs is installed" || fail "packages the appliance needs are missing: $pm ($(pkg_hint "$pm"))"
+# node B of an HA pair that is not paired yet takes the enrollment password from node A with the pairing; its agent
+# does not start before it can enroll or connect (wazuh-agent.service.d/esetlog.conf)
+nodeb=no; [ "${HA_MODE:-}" != b ] || ha_paired || nodeb=yes
 for s in rsyslog wazuh-agent nftables esetlog-fwlog esetlog-watchdog esetlog-cleanup.timer esetlog-precreate.timer esetlog-update.timer esetlog-banner.timer esetlog-selfcheck.timer esetlog-rotate.timer logrotate.timer $( [ -z "${HA_MODE:-}" ] || echo keepalived esetlog-ha esetlog-peer-sshd ); do
-  [ "$(systemctl is-active "$s")" = active ] && ok "$s active" || fail "$s not active"
+  if [ "$(systemctl is-active "$s")" = active ]; then ok "$s active"
+  elif [ "$s:$nodeb" = wazuh-agent:yes ] && [ ! -s /var/ossec/etc/authd.pass ] &&
+       [ ! -s /var/ossec/etc/client.keys ]; then
+    fail "wazuh-agent not active: on node B it starts once node A has sent the enrollment password after the pairing"
+  else fail "$s not active"; fi
 done
 [ "$(stat -c %U /var/log/esetlog 2>/dev/null)" = root ] && ok "/var/log/esetlog owned by root (receiver only appends)" || fail "/var/log/esetlog not owned by root"
 grep -q "^http" /etc/apt/mirrors/debian.list 2>/dev/null && ok "apt mirror list rendered ($(cat /etc/apt/mirrors/debian.list))" || fail "apt mirror list missing"
@@ -27,7 +36,10 @@ fi
 [ -e /etc/apt/sources.list.d/wazuh.list ] && fail "Wazuh repository left enabled (blocked outside agent-upgrade)" || ok "Wazuh repository not enabled between upgrades"
 ss -tln | grep -q ':6514 ' && ok "listening on 6514" || fail "not listening on 6514"
 rsuser=$(ps -o user= -C rsyslogd 2>/dev/null | head -n 1); [ "$rsuser" = "esetlog" ] && ok "rsyslog runs as the unprivileged user esetlog" || fail "rsyslog runs as ${rsuser:-?} (expected esetlog)"
+# the agent's own word on its connection only while its service is active, as the banner and the pair's health
+# check read it: its state file stays as it was after a stop, a failure or a power cut
 agent_link; agent_state_read || true
+[ "$(systemctl is-active wazuh-agent 2>/dev/null)" = active ] || S_status=""
 if [ "$S_status" = connected ] || [ -n "$L_conn" ]; then
   ok "Wazuh agent connected${L_conn:+ (to ${L_conn##*-})}"
   # the manager confirms what the guard has fed about every ten seconds (delivery.sh), while the guard is on
@@ -78,7 +90,10 @@ done
 [ "$nn" -le 1 ] || [ "$up" -gt 0 ] || fail "none of the $nn Wazuh nodes answers on 1514"
 off=$(nodes_off_lan "${WAZUH_MANAGER:-}" "${LAN_ADDR:-0.0.0.0/32}" | sed 's/ $//')
 [ -z "$off" ] || [ -n "${LAN_GW:-}" ] || fail "Wazuh node(s) $off outside the LAN subnet and no LAN-side gateway set (esetlog set-lan-gw <address>)"
-[ -s /var/ossec/etc/authd.pass ] && ok "enrollment password present (authd.pass)" || fail "enrollment password missing: the agent cannot enroll (esetlog set-enroll-password)"
+if [ -s /var/ossec/etc/authd.pass ]; then ok "enrollment password present (authd.pass)"
+elif [ "$nodeb" = yes ]; then
+  fail "enrollment password missing: node B takes it from node A after the pairing (esetlog ha status)"
+else fail "enrollment password missing: the agent cannot enroll (esetlog set-enroll-password)"; fi
 grep -q 'server_ca_path' /var/ossec/etc/ossec.conf 2>/dev/null && ok "enrollment verifies the manager's identity (manager CA)" || echo "note enrollment does not verify the manager's identity (esetlog set-manager-ca)"
 [ -n "${TEST_SOURCES:-}" ] && echo "note test sources still allowed on 6514: ${TEST_SOURCES} (esetlog set-test-sources \"\")" || ok "no test sources allowed"
 [ -n "${ESET_SYSLOG_SOURCES:-}${ECOS_SOURCES:-}" ] && ok "ESET cloud services: ${ESET_SYSLOG_SOURCES:+ESET PROTECT (${ESET_REGION:-custom})}${ESET_SYSLOG_SOURCES:+${ECOS_SOURCES:+, }}${ECOS_SOURCES:+ESET Cloud Office Security (${ECOS_REGION:-custom})}" || fail "no ESET source addresses configured (esetlog set-region, set-ecos-region)"
@@ -114,7 +129,9 @@ else ok "no SSH server running (${sshst:-not installed})"; fi
 for p in cloud-init netplan.io python3; do dpkg -l "$p" 2>/dev/null | grep -q '^ii' && echo "note $p still installed (trim pending or kept)" || ok "$p removed"; done
 use=$(df -P / | awk 'NR==2{gsub("%","",$5); print $5}'); [ "$use" -lt 80 ] && ok "disk usage ${use}%" || fail "disk usage ${use}%"
 ev=$(event_store_mb); [ "${ev:-0}" -le "${EVENTS_MAX_MB:-4096}" ] && ok "event store ${ev:-0} MB (cap ${EVENTS_MAX_MB:-4096} MB)" || fail "event store ${ev} MB above the cap"
-hb=$(tail -1 /var/log/esetlog/heartbeat.log 2>/dev/null | cut -c1-19); [ -n "$hb" ] && ok "last ESET heartbeat $hb" || echo "note no ESET heartbeat yet"
+# the last real line: a power cut can leave the line written last as NUL bytes
+hb=$(tail -c 8192 /var/log/esetlog/heartbeat.log 2>/dev/null | tr -d '\000' | tail -n 1 | cut -c1-19)
+[ -n "$hb" ] && ok "last ESET heartbeat $hb" || echo "note no ESET heartbeat yet"
 # HA pair: paired, exactly one node holds the shared address, both nodes present the same certificate and settings
 if ha_enabled; then
   me=$(printf '%s' "$HA_MODE" | tr 'ab' 'AB'); ot=$(ha_other | tr 'ab' 'AB')

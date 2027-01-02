@@ -16,6 +16,16 @@ if [ "$(guard_mode)" = off ]; then
 else
   done_offset(){ delivered_offset "$1"; }; DONE_BY="the Wazuh manager has confirmed"
 fi
+done_of(){ # done_of <event file>: what of it was delivered, for the warnings below. A file is packed only once all of
+  # it was confirmed (with the guard off: fed), and delivered.json names it by its unpacked name: a packed file is not
+  # looked up there
+  case "$1" in
+    *.gz) if [ "$(guard_mode)" != off ] && grep -qxF "${1##*/}" "$ESETLOG_PACKED_FED" 2>/dev/null; then
+            echo "packed with the delivery guard off, once it had fed all of it to the Wazuh agent"
+          else echo "packed once $DONE_BY all of it"; fi ;;
+    *) _dn=$(done_offset "$1"); echo "$DONE_BY ${_dn:-0} of $(stat -c %s "$1" 2>/dev/null) bytes" ;;
+  esac
+}
 V=0; DRY=0
 for a in "$@"; do [ "$a" = "-v" ] && V=1; [ "$a" = "-n" ] && { DRY=1; V=1; }; done
 LOGD=/var/log/eset
@@ -70,7 +80,8 @@ none_left(){ say "WARNING: the limit cannot be held: only the file of the curren
 used_mb=$(event_store_mb)
 while [ "${used_mb:-0}" -gt "$MAXMB" ] && [ $DRY = 0 ]; do
   old=$(oldest); [ -z "$old" ] && { none_left; break; }
-  say "WARNING: EVENTS ${used_mb} MB > ${MAXMB} MB: deleting the oldest file $old ($DONE_BY $(done_offset "$old" | sed 's/^$/0/') of $(stat -c %s "$old" 2>/dev/null) bytes)"; rm -f "$old"; deleted=$((deleted+1))
+  say "WARNING: EVENTS ${used_mb} MB > ${MAXMB} MB: deleting the oldest file $old ($(done_of "$old"))"; rm -f "$old"
+  deleted=$((deleted+1))
   used_mb=$(event_store_mb)
 done
 # disk pressure: delete the oldest files first. Usage is measured once and each deleted file counted as freed: a
@@ -81,7 +92,8 @@ use=0; [ "$dsize" -gt 0 ] && use=$(( dused * 100 / dsize ))
 while [ "$use" -ge "$HW" ] && [ $DRY = 0 ]; do
   old=$(oldest); [ -z "$old" ] && { none_left; break; }
   osz=$(stat -c %s "$old" 2>/dev/null || echo 0)
-  say "WARNING: DISK ${use}% >= ${HW}%: deleting the oldest file $old ($DONE_BY $(done_offset "$old" | sed 's/^$/0/') of $osz bytes)"; rm -f "$old"; deleted=$((deleted+1))
+  say "WARNING: DISK ${use}% >= ${HW}%: deleting the oldest file $old ($(done_of "$old"))"; rm -f "$old"
+  deleted=$((deleted+1))
   dused=$(( dused - osz )); use=$(( dused * 100 / dsize ))
 done
 [ $V = 1 ] && echo "deleted: $deleted, compressed: $compressed, event store: ${used_mb:-0} MB (cap ${MAXMB} MB), disk: ${use}%, retention: ${RET} days"

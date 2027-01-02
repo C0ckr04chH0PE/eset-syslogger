@@ -52,7 +52,8 @@
 
   <!-- the appliance's own logs are read by the agent itself, as on any host: taken up at the saved position after a
        restart (only-future-events "no") while no more than max-size of a file is unread (2GB, the largest value the
-       agent accepts) -->
+       agent accepts); an agent before Wazuh 4.2 keeps no saved positions and begins at the end of each file at every
+       start -->
 
   <!-- the appliance's own logs, from its installation on: system log (every service, through the journal), logins
        and sudo, kernel messages, firewall drops, package changes, the agent's log, messages the tenant filter
@@ -72,8 +73,11 @@
   <!-- the kernel's audit records (auditd, CIS rules: what people do on the appliance, sudo, account changes) -->
   <localfile><log_format>audit</log_format><location>/var/log/audit/audit.log</location><only-future-events max-size="2GB">no</only-future-events></localfile>
   <localfile><log_format>syslog</log_format><location>/var/log/esetlog/trim.log</location><only-future-events max-size="2GB">no</only-future-events></localfile>
-  <!-- the state the appliance reports every 15 minutes (esetlog-state, rule 100627): one JSON object a line -->
-  <localfile><log_format>json</log_format><location>/var/log/esetlog/state.log</location></localfile>
+  <!-- the state the appliance reports every 15 minutes (esetlog-state, rules 100627, 100688 and 100689): one JSON
+       object a line; the reports written while the agent did not run are taken up at the saved position, as the logs
+       above (from agent 4.2 on) -->
+  <localfile><log_format>json</log_format><location>/var/log/esetlog/state.log</location>
+    <only-future-events max-size="2GB">no</only-future-events></localfile>
 
   <!-- file integrity monitoring: configuration and tooling of the appliance -->
   <syscheck>

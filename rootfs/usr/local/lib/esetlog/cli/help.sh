@@ -68,7 +68,7 @@ esetlog $VERSION - administration of the eset-syslogger appliance (run by the ad
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
   set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
-                                       (rule 100627): on or off
+                                       (rules 100627, 100688 and 100689): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)

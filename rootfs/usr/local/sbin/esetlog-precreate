@@ -29,6 +29,16 @@ now=$(date -u +%s)
 for off in 0 3600; do mk "$LOGD/eset-$(date -u -d "@$((now+off))" +%Y%m%d-%H).json" esetlog esetlog 0640; done
 # rsyslog (user esetlog) must be able to append to every current file, also to those created before the user existed
 getent passwd esetlog >/dev/null && find "$LOGD" -maxdepth 1 -type f -name 'eset-*.json' ! -user esetlog -exec chown -h esetlog:esetlog {} + 2>/dev/null
+# the current hour's file ends in the middle of a line when the receiver was killed while writing (or the power went):
+# before the receiver starts, the line is ended, so that its next event is not appended to the cut one (the delivery
+# guard passes over a line that is not a JSON object). Only while no receiver runs (not the hourly run at :45; pgrep
+# exits 1 when it finds none), read and written with the receiver's rights; that file is not sealed yet
+cur="$LOGD/eset-$(date -u -d "@$now" +%Y%m%d-%H).json"; pgrep -x rsyslogd >/dev/null 2>&1; _pg=$?
+if [ "$_pg" = 1 ] && timeout 10 setpriv --reuid=esetlog --regid=esetlog --clear-groups sh -c '[ -f "$1" ] &&
+     [ ! -L "$1" ] && [ -s "$1" ] && [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d " \n")" != 0a ] && printf "\n" >> "$1"' \
+     sh "$cur" 2>/dev/null; then
+  logger -t esetlog-precreate "WARNING: $cur ended in the middle of a line (its writer stopped): the line is ended"
+fi
 for f in heartbeat.log eset-audit.log eset-nonjson.log eset-rejected.log firewall.log kernel.log rsyslogd.log tasks.log; do mk "$META/$f" esetlog esetlog 0640; done
 mk "$META/rsyslog-stats.log" esetlog esetlog 0600
 # files created before the service user existed (first boot) belong to root: hand them to the receiver, which

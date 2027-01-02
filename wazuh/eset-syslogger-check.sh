@@ -15,8 +15,8 @@
 #               an older copy of its disk), and the sample collector_id of each seal found among the alerts: the
 #               events of the sealed files reached the index
 #     template  install: an index template that maps the numbers of the state report (data.collector_state.*) as
-#               numbers, for the daily indices made from then on (indices made before keep text); status: whether
-#               it is there and how the newest alerts index maps those fields
+#               numbers, for the alerts indices (ALERTS) made from then on (indices made before keep text); status:
+#               whether it is there and how the newest alerts index maps those fields
 #   environment: RULES (default /var/ossec/etc/rules/eset-syslogger-rules.xml); for index and template as for
 #   eset-syslogger-dedup.sh: INDEXER_URL (default https://localhost:9200), INDEXER_USER (default admin),
 #   INDEXER_PASSWORD (asked for when not set), INDEXER_CA (default: the CA in Filebeat's settings, if any),
@@ -60,6 +60,12 @@ SAMPLES='/var/log/eset/feed/eset-check.json	100508	3	{"event_type":"Test","sourc
 /var/log/eset/feed/eset-check.json	100628	3	{"collector_event":"seal","seal_version":1,"chain":"0","file":"eset-20260101-00.json","hour":"2026-01-01T00:00:00Z","lines":0,"bytes":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","samples":"-","prev":"none","seal":"0","sealed":"2026-01-01T01:07:00Z","collector_id":"4","eset_collector":"eset-syslogger"}
 /var/log/esetlog/state.log	100627	3	{"collector_event":"state","collector_state":{"time":"2026-01-01T12:00:00Z","version":"1.4.0","agent_status":"connected","guard":"on","feeding":"on","unfed_bytes":0,"warnings":0}}
 /var/log/syslog	100598	12	2026-01-01T12:00:00.000000+00:00 eset-syslogger esetlog-selfcheck: WARNING: no ESET heartbeat for more than 30 minutes (last: 2026-01-01T11:20:00Z); check the ESET console, the certificate and the ESET source addresses'
+# a state report in which the receiver did not listen: 100688 (100689 needs a second such report in the same session,
+# and every sample has a session of its own)
+nolisten='{"collector_event":"state","collector_state":{"time":"2026-01-01T12:00:00Z","version":"1.5.2",'
+nolisten+='"agent_status":"connected","guard":"on","feeding":"on","unfed_bytes":0,"receiver_listens":"no",'
+nolisten+='"warnings":0}}'
+SAMPLES+=$'\n/var/log/esetlog/state.log\t100688\t5\t'"$nolisten"
 logtest(){ # logtest: each sample through wazuh-logtest, its rule and level against the expected ones
   local lt=/var/ossec/bin/wazuh-logtest bad=0 n=0 loc rule lvl line out id lv
   [ -x "$lt" ] || { echo "wazuh-logtest is not here: run this on a Wazuh manager node"; return 2; }
@@ -217,11 +223,15 @@ template(){ # template install|status
   local what="${1:-}" body
   case "$what" in install|status) ;; *) echo "usage: $0 template install|status"; return 2 ;; esac
   indexer_setup || return $?
+  # an indexer that does not answer (address, certificate, credentials) has neither refused the template nor lost it
+  api GET / >/dev/null 2>&1 ||
+    { echo "the indexer did not answer at $URL (address, certificate or credentials)"; return 2; }
   if [ "$what" = install ]; then
     body=$("$PY" -c 'import json, sys
 props = {k: {"type": "long"} for k in sys.argv[2].split()}
 print(json.dumps({"index_patterns": [sys.argv[1]], "order": 10,
-                  "mappings": {"properties": {"data": {"properties": {"collector_state": {"properties": props}}}}}}))' "${ALERTS/\*/4.x-*}" "$STATE_NUMBERS")
+                  "mappings": {"properties": {"data": {"properties": {"collector_state": {"properties": props}}}}}}))' \
+      "$ALERTS" "$STATE_NUMBERS")
     api PUT "/_template/$NAME" "$body" >/dev/null || { echo "the indexer refused the template"; return 1; }
     echo "index template $NAME stored: data.collector_state.* numbers as numbers in the alerts indices made from now on"
     return 0

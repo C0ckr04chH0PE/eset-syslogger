@@ -4,10 +4,11 @@
 
 The Wazuh agent is the deciding component: official packages exist for Debian (and other mainstream distributions),
 while Alpine support ended with Wazuh 4.9 and immutable systems (MicroOS, Fedora CoreOS, Flatcar, NixOS) have no
-supported agent path. Debian's cloud image is small (the "generic" variant with the full kernel is about 440 MB and runs on every hypervisor;
-the "genericcloud" variant with the reduced cloud kernel is available for Hyper-V/KVM-only setups), ships cloud-init, AppArmor and a hardened rsyslog unit, and is supported until 2028 (LTS 2030). After the first
-boot the provisioning stack (cloud-init, netplan, python) is removed, which brings the installed footprint close to a
-hand-built minimal system without giving up reproducibility.
+supported agent path. Debian's cloud image is small (the "generic" variant with the full kernel is about 440 MB and
+runs on every hypervisor; the "genericcloud" variant with the reduced cloud kernel is available for Hyper-V/KVM-only
+setups), ships cloud-init, AppArmor and a hardened rsyslog unit, and is supported until 2028 (LTS 2030). After the
+first boot the provisioning stack (cloud-init, netplan, python) is removed, which brings the installed footprint
+close to a hand-built minimal system without giving up reproducibility.
 
 ## Why the unmodified cloud image plus a seed
 
@@ -87,7 +88,7 @@ The guard feeds again from the confirmed positions (a rewind: a new feed file, e
 position) whenever something may have been lost: the agent's connection to the manager was replaced, another process
 of the agent holds the feed file or the connection (a crash, a restart without the service, an upgrade), the agent
 dropped a message (its reader's statistics count one, its send buffer is full, or its log tells of one), the reader
-passed over lines (it is at the end of the feed and counts fewer bytes than were fed), or the feed file is not as the
+passed over lines (it is at the end of the feed and counts fewer lines than were fed), or the feed file is not as the
 guard left it. Nothing is confirmed and nothing fed between such a moment and the rewind; at most one rewind follows
 in 30 seconds. Every start of the agent is such a moment too: its start hook (`esetlog-agent-prestart`) gives it a new
 feed file and has the guard feed from the confirmed positions. Nothing is written to the agent's own files. The
@@ -97,6 +98,13 @@ a checkpoint too early), the lines read reach the send buffer within the four se
 agent drops is counted in its reader's statistics, fills its send buffer or is logged. A confirmation means that the
 manager has received the events; storing them in the indexer is the manager's side (the optional pipeline of `wazuh/`
 keeps one document per event).
+
+The feed carries only lines that are one JSON object, from `{` to `}`, as the receiver writes every line. The agent
+forwards nothing else from a JSON file and does not count what it leaves out: another line in the feed would look
+like lines passed over and bring a rewind about every 35 seconds, without end. A line cut short (the receiver killed
+while it wrote, a power cut) is therefore passed over: the guard logs a warning (rule 100611) and moves its position
+past the line. So that the next event is not appended to such a line, `esetlog-precreate` ends a cut last line of the
+current hour's file before the receiver starts.
 
 Three things keep the repeated part small:
 
@@ -112,13 +120,16 @@ Three things keep the repeated part small:
   (at most 45 seconds), so the next start feeds little or nothing again.
 
 The receiver does not depend on any of this: rsyslog is not ordered after the agent and keeps accepting events and
-writing the hourly files while the agent is stopped or the manager does not answer.
+writing the hourly files while the agent is stopped or the manager does not answer. The agent is ordered after the
+receiver, so a shutdown or a restart of the machine stops the receiver only once the agent's stop, with its wait for
+the confirmation, has ended.
 
 The appliance's own logs (its system log, logins, audit records, firewall drops, the agent's log and the logs of the
 appliance's tools) are read by the agent itself, as on any host with the agent: after a restart the agent takes them
-up at its saved position, and what it held in memory when a connection broke or a process ended is lost. They are
-rotated only while the agent runs and the manager answers: a rotated log is read to its end only by the reader that
-has it open.
+up at its saved position (from Wazuh 4.2 on: an older agent keeps no read positions and begins at the end of each
+file at every start, so what was written while it did not run is not delivered), and what it held in memory when a
+connection broke or a process ended is lost. They are rotated only while the agent runs and the manager answers: a
+rotated log is read to its end only by the reader that has it open.
 
 ## Agent versions
 
@@ -145,12 +156,12 @@ buffer could have left (25 seconds) and the connection holds nothing unsent, and
 twice after that. It confirms later and feeds more again after a failure; it loses nothing. No view alone holds the
 events back: feeding pauses only while no view sees the manager answer.
 
-The agents before 4.2 name their processes and files `ossec-`; the agents 4.0 and 4.1 write no reader statistics, and
-4.0 no send buffer in its state file and knows neither the enrollment block nor the agent-upgrade module: it enrolls
-only through `agent-auth`, which the appliance runs for it (at the first boot, after `esetlog agent-upgrade`, and
-from the guard whenever such an agent has no key). The reader of every version before 4.12.0 drops a line after a
-full batch: the feed never gives it one, the appliance's own logs can when the agent catches up with one, which
-`esetlog status` notes.
+The agents before 4.2 name their processes and files `ossec-`; the agents 4.0 and 4.1 write no reader statistics and
+keep no read positions (they begin at the end of each file at every start), and 4.0 no send buffer in its state file
+and knows neither the enrollment block nor the agent-upgrade module: it enrolls only through `agent-auth`, which the
+appliance runs for it (at the first boot, after `esetlog agent-upgrade`, and from the guard whenever such an agent
+has no key). The reader of every version before 4.12.0 drops a line after a full batch: the feed never gives it one,
+the appliance's own logs can when the agent catches up with one, which `esetlog status` notes.
 
 `tests/agent-contract/run.sh` runs the appliance's guard against real agents of every version this release names as
 tested (`ESETLOG_AGENT_TESTED`, from 4.0 to the newest), with a real manager whose archive tells what arrived: every
@@ -242,9 +253,11 @@ socket, so the kernel's messages, the firewall's drop messages among them, never
 service (`esetlog-fwlog`, service user `esetlog` in the group `systemd-journal`, no network) follows the kernel
 messages of the journal and appends the `nft-drop-` lines to `/var/log/esetlog/firewall.log` and every other line
 to `/var/log/esetlog/kernel.log`; the Wazuh agent reads both. After a restart it continues at the time of the
-last line it wrote, so a boot's first kernel messages are not missed. An outbound drop in that log is meant to
-stand for traffic nobody configured, so the appliance itself must send nothing the firewall drops: link-local name
-resolution (LLMNR, multicast DNS) is off in the resolver, whose queries at every boot would otherwise be logged.
+last line it wrote, so a boot's first kernel messages are not missed; when the clock was set back behind that time
+(a host whose time had been ahead), it takes the lines of the current boot instead, and a restart of the service
+within the same boot can copy them again. An outbound drop in that log is meant to stand for traffic nobody
+configured, so the appliance itself must send nothing the firewall drops: link-local name resolution (LLMNR,
+multicast DNS) is off in the resolver, whose queries at every boot would otherwise be logged.
 
 ## Retention
 

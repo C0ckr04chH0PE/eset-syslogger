@@ -18,8 +18,10 @@ ha_after_change(){ _rc=$?
       *) echo "note: the other node of the HA pair did not take the change now (${_ha:-no answer}); it is sent again when that node answers (esetlog ha status)" ;; esac
   fi
   exit "$_rc"; }
-ha_apply_ssh(){ # ha_apply_ssh <keys file>: the administrative SSH as the other node has it (sources, password login,
-  # the administrator's public keys); the account itself writes its keys
+ha_apply_ssh(){ # ha_apply_ssh <keys file> [keys]: the administrative SSH as the other node has it (sources, password
+  # login, the administrator's public keys); the account itself writes its keys. keys: only the keys changed, they are
+  # written and nothing else (sshd reads them at every login; its setup would end a password login, as with a key it
+  # allows keys only)
   _su="${ADMIN_USER:-admin}"
   if [ -z "${SSH_ALLOWED_FROM:-}" ]; then
     systemctl disable ssh.service ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1
@@ -27,6 +29,7 @@ ha_apply_ssh(){ # ha_apply_ssh <keys file>: the administrative SSH as the other 
   fi
   runuser -u "$_su" -- mkdir -p -m 0700 "/home/$_su/.ssh" || return 1
   runuser -u "$_su" -- sh -c 'umask 077; cat > "$1.new" && mv -f "$1.new" "$1"' sh "/home/$_su/.ssh/authorized_keys" < "$1" || return 1
+  [ "${2:-}" != keys ] || return 0
   setcfg SSH_ADMIN_PUBKEY ""; setcfg SSH_ADMIN_USER "$_su"
   ESETLOG_CONFIG="$CFG" /usr/local/sbin/esetlog-ssh-setup >/dev/null 2>&1; }
 ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other node sent (key, tab, base64 value).
@@ -67,16 +70,20 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
       # each node an IPv4 address (esetlog set-wazuh), then the rules of the list (nodes_check counts with them)
       # in the form esetlog set-wazuh writes it: addresses separated by single spaces
       WAZUH_MANAGER) re "$_sx" '^[0-9.]+( [0-9.]+)*$' || _sok=no; for _sm in $_sx; do valid_ip "$_sm" || _sok=no; done
-        [ "$_sok" = no ] || nodes_check "$_sx" "$LAN_ADDR" "${WAN_ADDR:-}" >/dev/null || _sok=no ;;
+        [ "$_sok" = no ] || nodes_check "$_sx" "$LAN_ADDR" "${WAN_ADDR:-}" >/dev/null || _sok=no
+        # a node outside the LAN subnet needs a router on the LAN side on this node too (as esetlog set-wazuh)
+        [ "$_sok" = no ] || [ -n "${LAN_GW:-}" ] || [ -z "$(nodes_off_lan "$_sx" "$LAN_ADDR")" ] || _sok=no ;;
       WAZUH_AGENT_GROUP) re "$_sx" '^[A-Za-z0-9._-]{1,64}$' || _sok=no ;;
       RETENTION_DAYS) re "$_sx" '^([7-9]|1[0-4])$' || _sok=no ;;
       DISK_HIGHWATER) re "$_sx" '^([5-8][0-9]|9[0-5])$' || _sok=no ;;
       APT_MIRRORS) case "$_sx" in *"$NL"*) _sok=no ;; esac; for _sm in $_sx; do valid_name "$_sm" || _sok=no; done ;;
       UPDATE_HOUR) re "$_sx" '^([0-9]|1[0-9]|2[0-3])$' || _sok=no ;;
       AUTO_REBOOT) re "$_sx" '^(yes|no)$' || _sok=no ;;
-      # as esetlog ha enable takes it: another free address of the WAN subnet, with its prefix
+      # as esetlog ha enable takes it: another free host address of the WAN subnet (not its network or broadcast
+      # address), with its prefix
       HA_VIP) re "$_sx" '^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|30)$' && valid_ip "${_sx%/*}" && [ "${_sx#*/}" = "${WAN_ADDR#*/}" ] &&
-        node_on_lan "${_sx%/*}" "$WAN_ADDR" && [ "${_sx%/*}" != "${WAN_ADDR%/*}" ] && [ "${_sx%/*}" != "${WAN_GW:-}" ] || _sok=no ;;
+        node_on_lan "${_sx%/*}" "$WAN_ADDR" && [ "${_sx%/*}" != "${WAN_ADDR%/*}" ] &&
+        [ "${_sx%/*}" != "${WAN_GW:-}" ] && nodes_check "${_sx%/*}" "$WAN_ADDR" >/dev/null || _sok=no ;;
       HA_PREFER) re "$_sx" '^(a|b)?$' || _sok=no ;;
       EDR_RECOMMEND) re "$_sx" '^(yes|no)?$' || _sok=no ;;
       DELIVERY_GUARD) re "$_sx" '^(auto|off)?$' || _sok=no ;;
@@ -85,13 +92,9 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
       DNS_SERVERS) valid_ip_list "$_sx" 1 2 || _sok=no ;;
       NTP_SERVERS) valid_ip_list "$_sx" 0 2 || _sok=no ;;
       SSH_PASSWORD_LOGIN) re "$_sx" '^(yes|no)$' || _sok=no ;;
-      SSH_ALLOWED_FROM)
-        # a source outside the LAN subnet needs a router on the LAN side on this node too
-        # node_on_lan counts with each entry: only after the list passed
-        if [ -n "$_sx" ]; then
-          if valid_list "$_sx"; then for _sa in $_sx; do node_on_lan "${_sa%/*}" "$LAN_ADDR" || [ -n "${LAN_GW:-}" ] || _sok=no; done
-          else _sok=no; fi
-        fi ;;
+      # as esetlog ssh-enable takes it: a source outside the LAN subnet is reached once this node has a LAN-side gateway
+      # (a Wazuh node outside it is refused without one: the events wait for it, SSH from there only waits for a route)
+      SSH_ALLOWED_FROM) [ -z "$_sx" ] || valid_list "$_sx" || _sok=no ;;
     esac
     [ "$_sok" = yes ] || { echo "ERROR $_sk: the value from the other node is not valid here: nothing applied"; exit 1; }
     case "$_sk" in
@@ -120,11 +123,14 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
   # the firewall and the receiver follow the sources; also when an earlier run stopped half-way and the loaded
   # ruleset still lacks them (the configuration already held them, so nothing counts as changed now)
   _sfw=no; [ -n "${ESET_SYSLOG_SOURCES:-}${ECOS_SOURCES:-}" ] && ! nft list set inet filter eset_src 2>/dev/null | grep -q elements && _sfw=yes
+  # the receiver restarts only for what it accepts (its peers, the tenant filter), as esetlog set-... does
+  _srx=$_sfw; case " $_changed " in
+    *" ESET_SYSLOG_SOURCES "*|*" ECOS_SOURCES "*|*" TEST_SOURCES "*|*" ESET_TENANT_ID "*) _srx=yes ;; esac
   case " $_changed " in *" ESET_SYSLOG_SOURCES "*|*" ECOS_SOURCES "*|*" TEST_SOURCES "*|*" ESET_TENANT_ID "*|*" HA_VIP "*|*" WAZUH_MANAGER "*|*" APT_MIRRORS "*|*" DNS_SERVERS "*|*" NTP_SERVERS "*|*" SSH_ALLOWED_FROM "*) _sfw=yes ;; esac
   if [ "$_sfw" = yes ]; then
     [ -n "${ESET_SYSLOG_SOURCES:-}${ECOS_SOURCES:-}" ] || undo "the other node sent no ESET source addresses"
     reload_fw
-    restart_receiver || echo "note: the receiver did not restart (esetlog doctor)"
+    [ "$_srx" = no ] || restart_receiver || echo "note: the receiver did not restart (esetlog doctor)"
   fi
   _agent=no
   case " $_changed " in *" WAZUH_MANAGER "*|*" WAZUH_AGENT_GROUP "*)
@@ -148,8 +154,14 @@ ha_apply_settings(){ # ha_apply_settings <file>: the shared settings the other n
   case " $_changed " in *" TIMEZONE "*) apply_tz || echo "note: the time zone could not be applied" ;; esac
   # the administrative SSH: sources, password login and the administrator's keys as on the other node
   _skc=no; case " $_changed " in *" SSH_ALLOWED_FROM "*|*" SSH_PASSWORD_LOGIN "*) _skc=yes ;; esac
-  if [ "$_have_keys" = yes ] && [ "$(ha_ssh_keys)" != "$(cat "$_skeys")" ]; then _skc=yes; _changed="$_changed ssh-keys"; fi
-  if [ "$_skc" = yes ]; then ha_apply_ssh "$_skeys" && lan_routes || echo "note: the administrative SSH could not be applied (esetlog doctor)"; fi
+  # only the keys changed (one added with ssh-copy-id): written, the login mode stays as it is
+  _skk=""; if [ "$_have_keys" = yes ] && [ "$(ha_ssh_keys)" != "$(cat "$_skeys")" ]; then
+    [ "$_skc" = yes ] || _skk=keys; _skc=yes; _changed="$_changed ssh-keys"; fi
+  # shellcheck disable=SC2086  # _skk: nothing or one word
+  if [ "$_skc" = yes ]; then
+    ha_apply_ssh "$_skeys" $_skk && lan_routes ||
+      echo "note: the administrative SSH could not be applied (esetlog doctor)"
+  fi
   [ "$_agent" = no ] || systemctl restart --no-block wazuh-agent
   case "$_ver" in ''|*[!0-9]*) ;; *) printf '%s\n' "$_ver" > "$ESETLOG_HA_VAR/settings.version" ;; esac
   # no log entry when the same settings arrive twice (the other node's command and daemon, a moment apart)
@@ -215,9 +227,15 @@ cmd_ha(){ # esetlog ha
           echo "usage: esetlog ha enable a|b <LAN address of the other node> <shared WAN address/prefix>"; exit 1; }
         [ -z "${HA_MODE:-}" ] || { echo "already node ${HA_MODE} of an HA pair"; exit 1; }
         pm=$(pkg_missing jq); [ -z "$pm" ] || { echo "jq is not installed: the HA pair cannot work without it ($(pkg_hint "$pm"))"; exit 1; }
-        node_on_lan "$peer" "$LAN_ADDR" && [ "$peer" != "${LAN_ADDR%/*}" ] || { echo "the other node must have another address inside the LAN subnet $(lan_net)"; exit 1; }
-        valid_ip "${vip%/*}" && [ "${vip#*/}" = "${WAN_ADDR#*/}" ] && node_on_lan "${vip%/*}" "$WAN_ADDR" && [ "${vip%/*}" != "${WAN_ADDR%/*}" ] && [ "${vip%/*}" != "${WAN_GW:-}" ] || {
-          echo "the shared address must be another free address of the WAN subnet with its prefix (/${WAN_ADDR#*/})"; exit 1; }
+        # host addresses, as the installer takes them: neither the network nor the broadcast address of the subnet
+        node_on_lan "$peer" "$LAN_ADDR" && [ "$peer" != "${LAN_ADDR%/*}" ] &&
+          nodes_check "$peer" "$LAN_ADDR" >/dev/null || {
+          echo "the other node must have another host address inside the LAN subnet $(lan_net)"; exit 1; }
+        valid_ip "${vip%/*}" && [ "${vip#*/}" = "${WAN_ADDR#*/}" ] && node_on_lan "${vip%/*}" "$WAN_ADDR" &&
+          [ "${vip%/*}" != "${WAN_ADDR%/*}" ] && [ "${vip%/*}" != "${WAN_GW:-}" ] &&
+          nodes_check "${vip%/*}" "$WAN_ADDR" >/dev/null || {
+          echo "the shared address must be another free host address of the WAN subnet" \
+            "with its prefix (/${WAN_ADDR#*/})"; exit 1; }
         read_secret P "pairing password (the same on both nodes, at least 16 characters)"; [ ${#P} -ge 16 ] || { echo "too short"; exit 1; }
         setcfg HA_MODE "$n"; setcfg HA_PEER "$peer"; setcfg HA_VIP "$vip"; setcfg HA_PORT 6515; setcfg HA_PAIR_PASSWORD "$P"; unset P
         /usr/local/sbin/esetlog-ha setup || undo "the HA setup failed (esetlog ha status)"

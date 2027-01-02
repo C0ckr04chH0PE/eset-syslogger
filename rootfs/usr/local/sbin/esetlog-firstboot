@@ -1,12 +1,17 @@
 #!/bin/sh
 # esetlog-firstboot - one-time configuration of Debian 13 after cloud-init installed the base packages
 # Fails closed: the firewall is loaded before this script touches the network (an error before that loads a fallback
-# ruleset that drops all inbound traffic), and any error leaves a FAILED marker (console banner, no reboot); cloud-init
-# reboots only when the "done" marker exists. The one exception: base packages that cloud-init's package stage could
-# not install (no Debian mirror answered; that stage does not stop this script) are installed first, under the same
-# conditions as that stage (no inbound service listening yet), or through the firewall with the mirrors opened when
-# an earlier run loaded it. The first boot does not finish while a package the appliance needs is missing
-# (packages.sh). Run again after a failure with: esetlog firstboot-retry (it restarts the appliance when this ends).
+# ruleset that drops all inbound traffic, which a restart loads again until a later run has loaded the firewall), and
+# any error leaves a FAILED marker (console banner, no reboot); cloud-init reboots only when the "done" marker exists.
+# The one exception: base packages that cloud-init's package stage could not install (no Debian mirror answered; that
+# stage does not stop this script), and packages a power cut or a restart left half-installed while dpkg unpacked
+# them, are installed first, under the same conditions as that stage (no inbound service listening yet), or through
+# the firewall with the mirrors opened when an earlier run loaded it; one whose removal the cut ended is left to apt,
+# which finishes the removal. The fallback needs nftables: for that case the installer medium brings it (installed
+# before the others, without a download); a seed of the build host has no medium, so there the fallback loads only
+# when nftables is installed. The first boot does not finish while a package the appliance needs is missing
+# (packages.sh).
+# Run again after a failure with: esetlog firstboot-retry (it restarts the appliance when this ends).
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 . /etc/esetlog/config
@@ -31,14 +36,26 @@ log(){ printf '[firstboot %s] %s\n' "$(date +%H:%M:%S)" "$*"
 systemctl stop esetlog-firstboot-console.service 2>/dev/null || true
 APT="apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 STATE=/etc/esetlog/state; mkdir -p "$STATE"; chmod 0700 "$STATE"
-fallback_fw(){ # an error before the appliance ruleset was loaded: nothing inbound but loopback and replies
-  command -v nft >/dev/null 2>&1 || return 1
-  nft -f - <<'NFT'
+fallback_rules(){ # the fallback ruleset: nothing inbound but loopback and replies
+  cat <<'NFT'
 flush ruleset
 table inet esetlog_fallback {
     chain input { type filter hook input priority filter; policy drop; iif "lo" accept; ct state established,related accept; }
 }
 NFT
+}
+fallback_fw(){ # an error before the appliance ruleset was loaded: the fallback ruleset, loaded now and kept for a
+  # restart (nftables.service loads /etc/nftables.conf at boot) until a run renders the appliance ruleset over it. It
+  # is loaded before the file is written: a disk that cannot be written to does not cost the filter. Once the file
+  # holds it, nftables.service is started too, so that the banner shows nftables active (an inactive unit loads the
+  # same file; an active one is left as it is, with the fallback loaded above in force)
+  command -v nft >/dev/null 2>&1 || return 1
+  fallback_rules | nft -f - || return 1
+  { fallback_rules > /etc/nftables.conf.new && chmod 0600 /etc/nftables.conf.new &&
+    mv -f /etc/nftables.conf.new /etc/nftables.conf && systemctl enable nftables && systemctl start nftables
+  } >/dev/null 2>&1 ||
+    rm -f /etc/nftables.conf.new
+  return 0
 }
 on_exit(){ rc=$?
   /usr/local/sbin/esetlog-open-mirrors --close 2>/dev/null || true
@@ -48,27 +65,98 @@ on_exit(){ rc=$?
     elif fallback_fw >/dev/null 2>&1; then fw="WITHOUT its firewall: a fallback ruleset drops all inbound traffic except loopback and replies"
     else fw="WITHOUT any firewall (nftables is not installed or the fallback ruleset did not load)"; fi
     log "FAILED (exit $rc): see /var/log/esetlog/firstboot.log; the appliance stays up $fw, no reboot. Fix the cause, then: sudo esetlog firstboot-retry"
-    /usr/local/sbin/esetlog-banner --no-redraw 2>/dev/null || true
+    # the banner with FIRST BOOT FAILED, and the login screen redrawn with it (getty@tty1 restarted, not while
+    # somebody is logged in or logging in there): no restart follows that would redraw it
+    /usr/local/sbin/esetlog-banner 2>/dev/null || true
   fi; }
 trap on_exit EXIT
+# an apt run that a restart or power cut ended leaves dpkg interrupted: apt refuses every install until it is finished
+dpkg --force-confdef --force-confold --configure -a || log "WARNING: dpkg --configure -a failed (above)"
+# ... and the package dpkg was unpacking then half-installed: dpkg --configure -a does not finish that one, and apt
+# does not always install it again by itself (--reinstall does: the base packages' step below); until then an upgrade
+# that needs it fails every later apt run (a new kernel's metapackage). A package whose removal a cut ended is
+# half-installed too, but selected for removal: apt finishes the removal at its next install, and it is not installed
+# again (that would undo the removal, or fail for a package that no source has any more)
+half_installed(){ dpkg-query -W -f '${db:Status-Want} ${db:Status-Status} ${Package}\n' 2>/dev/null |
+  awk '$2 == "half-installed" && ($1 == "install" || $1 == "hold") {printf "%s%s", s, $3; s = " "}'; }
+# A half-installed package that no source of apt has makes apt refuse every install: the Wazuh agent (the medium's
+# package, or Wazuh's repository, whose list only the agent's step below writes: one that a cut left behind is removed
+# here) is removed, its key, the enrollment password and the manager's CA kept, and the agent's step installs it
+# again. Also when a cut ended this removal: apt does not remove a package that needs to be reinstalled, and its own
+# removal would not keep the appliance's files
+rm -f /etc/apt/sources.list.d/wazuh.list
+case "$(dpkg-query -W -f '${db:Status-Status}' wazuh-agent 2>/dev/null || true)" in
+  half-installed)
+    log "the Wazuh agent was left half-installed by an interrupted run: removing it (its step installs it again)"
+    # its key and the appliance's files stay: dpkg removes the key with the package, and the package's postrm renames
+    # what is left in /var/ossec/etc to *.save; the package keeps a key it finds when the agent's step installs it
+    [ ! -s /var/ossec/etc/client.keys ] || cp -p /var/ossec/etc/client.keys /run/esetlog/client.keys
+    if ! dpkg --remove --force-remove-reinstreq wazuh-agent; then
+      log "ERROR: the half-installed Wazuh agent could not be removed (above): apt installs nothing until it is"; exit 1
+    fi
+    # dpkg removes /var/ossec/etc with the package when nothing of the appliance is left in it: the agent enrolls again
+    if [ -f /run/esetlog/client.keys ]; then
+      if [ -d /var/ossec/etc ]; then mv -f /run/esetlog/client.keys /var/ossec/etc/client.keys
+      else log "WARNING: the agent's key could not be put back (/var/ossec/etc went with the package): it enrolls again"
+        rm -f /run/esetlog/client.keys
+      fi
+    fi
+    for _f in authd.pass manager-ca.pem; do
+      [ ! -f "/var/ossec/etc/$_f.save" ] || mv -f "/var/ossec/etc/$_f.save" "/var/ossec/etc/$_f"
+    done ;;
+esac
+
+# nftables from the installer medium (esetlog-install copies it here), for the fallback ruleset when cloud-init's
+# package stage could not install it: checked against its SHA256SUMS and installed by apt with these files as its only
+# source, so nothing is downloaded and a missing dependency is refused before dpkg runs (apt-get --no-download would
+# refuse the files themselves); the Debian mirror below still tries then. --reinstall: a package of these files that a
+# cut of this step left half-installed is installed again from its file. Another package left half-installed while
+# dpkg unpacked it (a cut in cloud-init's package stage) makes apt refuse the files: it has no archive for that one,
+# which only the mirror has; one whose removal a cut ended does not (apt finishes the removal). Removed either way,
+# so that the agent's step below can remove /var/cache/esetlog
+if [ -d /var/cache/esetlog/nft ] && [ -n "$(pkg_missing nftables)" ]; then
+  # shellcheck disable=SC2046,SC2086
+  if (cd /var/cache/esetlog/nft && sha256sum -c --strict --quiet SHA256SUMS &&
+      $APT -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts=/dev/null install --reinstall \
+        $(awk '{sub(/^\*/, "", $2); print "./" $2}' SHA256SUMS)) &&
+     [ -z "$(pkg_missing $ESETLOG_MEDIUM_PACKAGES)" ]; then
+    log "nftables installed from the installer medium: $ESETLOG_MEDIUM_PACKAGES (cloud-init's package stage could not install it)"
+  else
+    log "WARNING: nftables from the installer medium could not be installed: its checksums or apt failed (above); the Debian mirror is tried next"
+    _h=$(half_installed)
+    [ -z "$_h" ] || log "WARNING: apt refuses the medium's files while packages are half-installed: $_h (no archive)"
+  fi
+fi
+rm -rf /var/cache/esetlog/nft
 
 # the base packages (packages.sh): cloud-init's package stage installs them, and a stage that failed does not stop this
-# script. What is missing comes from the configured Debian mirror now: before the firewall is loaded, under the same
-# conditions as that stage, or through the firewall with the mirrors opened when an earlier run loaded it
+# script. What is missing comes from the configured Debian mirror now, and what an interrupted run left half-installed
+# comes from it again: before the firewall is loaded, under the same conditions as that stage, or through the firewall
+# with the mirrors opened when an earlier run loaded it. --reinstall: a base package left half-installed is installed
+# again, a missing one as usual; the other half-installed packages again as they were, without what they recommend
 # shellcheck disable=SC2086
-MISS=$(pkg_missing $ESETLOG_BASE_PACKAGES)
-if [ -n "$MISS" ]; then
-  log "base packages missing, cloud-init's package stage could not install them: $MISS (installing them now)"
+MISS=$(pkg_missing $ESETLOG_BASE_PACKAGES); HALF=""
+for _p in $(half_installed); do case " $MISS " in *" $_p "*) ;; *) HALF="${HALF:+$HALF }$_p" ;; esac; done
+if [ -n "$MISS$HALF" ]; then
+  [ -z "$MISS" ] ||
+    log "base packages missing, cloud-init's package stage could not install them: $MISS (installing them now)"
+  [ -z "$HALF" ] || log "packages an interrupted run left half-installed: $HALF (installing them again now)"
   if nft list set inet filter mirror >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     /usr/local/sbin/esetlog-open-mirrors 2 ${APT_MIRRORS:-deb.debian.org security.debian.org} || true
   fi
   # shellcheck disable=SC2086
-  if ! { apt-get -q -o APT::Update::Error-Mode=any update && $APT install $MISS; }; then
-    log "ERROR: the base packages could not be installed: $MISS. The first boot needs the Debian mirror (${APT_MIRRORS:-deb.debian.org security.debian.org}) through the WAN interface and the DNS servers (${DNS_SERVERS:-none set}): docs/DEPLOYMENT.md, \"Plan the network\""
+  if ! { apt-get -q -o APT::Update::Error-Mode=any update && { [ -z "$MISS" ] || $APT install --reinstall $MISS; } &&
+         { [ -z "$HALF" ] || $APT install --reinstall --no-install-recommends $HALF; }; }; then
+    _e=""; [ -z "$MISS" ] || _e="the base packages could not be installed: $MISS"
+    [ -z "$HALF" ] || _e="${_e:+$_e; }the packages left half-installed could not be installed again: $HALF"
+    log "ERROR: $_e. The first boot needs the Debian mirror (${APT_MIRRORS:-deb.debian.org security.debian.org}) through the WAN interface and the DNS servers (${DNS_SERVERS:-none set}): docs/DEPLOYMENT.md, \"Plan the network\""
     exit 1
   fi
-  log "base packages installed: $MISS"
+  [ -z "$MISS" ] || log "base packages installed: $MISS"
+  [ -z "$HALF" ] || log "installed again: $HALF"
+  # and the updates that stage brings (it upgrades the image's packages first); an agent of an earlier run is held
+  $APT dist-upgrade || log "WARNING: the packages of the Debian image could not be upgraded (the update window does it)"
 fi
 
 log "accounts: unprivileged service user for rsyslog, administrator with sudo, root locked"
@@ -127,7 +215,9 @@ systemctl enable systemd-networkd systemd-resolved >/dev/null 2>&1 || true
 log "nftables firewall first (also renders the apt mirror lists and the receiver's peer list)"
 /usr/local/sbin/esetlog-render
 nft -f /etc/nftables.conf
-systemctl enable nftables
+# the unit too, so that the banner of a first start that fails later shows nftables active (where nothing started it
+# yet: the build host; a no-op where a package's start pulled it in; the ruleset begins with flush ruleset)
+systemctl enable nftables && systemctl start nftables
 DEB=/var/cache/esetlog/wazuh-agent.deb
 # the agent: the package on the installer medium (WAZUH_VERSION names it), or from Wazuh's repository the version
 # WAZUH_VERSION names, the newest Wazuh 4 agent when it names none. Another version chosen at the installation
@@ -189,16 +279,19 @@ else
 fi
 rm -f "$DEB"; rmdir /var/cache/esetlog 2>/dev/null || true
 apt-mark hold wazuh-agent >/dev/null
-# the version installed, kept in the configuration (esetlog agent-upgrade changes it)
+# the version installed, kept in the configuration (esetlog agent-upgrade changes it); compared with what the
+# configuration holds: for a version chosen at the installation the installer wrote the medium's agent there
 INST=$(dpkg-query -W -f '${Version}' wazuh-agent 2>/dev/null || true)
-if [ -n "$INST" ] && [ "$INST" != "$WAZUH_VERSION" ]; then
+if [ -n "$INST" ] && ! grep -qxF -e "WAZUH_VERSION='$INST'" -e "WAZUH_VERSION=\"$INST\"" /etc/esetlog/config; then
   if grep -q '^WAZUH_VERSION=' /etc/esetlog/config; then sed -i "s/^WAZUH_VERSION=.*/WAZUH_VERSION=\"$INST\"/" /etc/esetlog/config
   else echo "WAZUH_VERSION=\"$INST\"" >> /etc/esetlog/config; fi
-  WAZUH_VERSION=$INST
 fi
+WAZUH_VERSION=${INST:-$WAZUH_VERSION}
 log "Wazuh agent $WAZUH_VERSION installed"
 if [ -s /etc/esetlog/wazuh-manager-ca.pem ]; then
   install -m 0640 -o root -g "$(agent_group)" /etc/esetlog/wazuh-manager-ca.pem /var/ossec/etc/manager-ca.pem
+  # on the disk before its source is removed below, as authd.pass: a power cut in between keeps one of them
+  sync /var/ossec/etc/manager-ca.pem /var/ossec/etc
 fi
 # ossec.conf from its template and local_internal_options.conf, for the installed agent version (agentconf.sh, also
 # used by an upgrade of the appliance or of the agent)
@@ -207,6 +300,8 @@ if [ -n "${WAZUH_ENROLL_PASSWORD:-}" ]; then
   # without a line end: every agent version reads it as the password
   printf '%s' "$WAZUH_ENROLL_PASSWORD" > /var/ossec/etc/authd.pass
   chown "root:$(agent_group)" /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
+  # on the disk before the configuration's copy is cleared below, so that a power cut in between keeps one of them
+  sync /var/ossec/etc/authd.pass /var/ossec/etc
 elif [ -s /var/ossec/etc/authd.pass ]; then
   log "enrollment password kept from the earlier run (authd.pass; the configuration no longer holds it)"
 elif [ "${HA_MODE:-}" = b ]; then
@@ -226,12 +321,15 @@ log "rsyslog"
 rm -f /etc/rsyslog.d/*.conf
 rsyslogd -N1 -f /etc/rsyslog.conf >/dev/null 2>&1 || { echo "ERROR: rsyslog.conf does not validate"; rsyslogd -N1 -f /etc/rsyslog.conf; exit 1; }
 systemctl enable rsyslog
+# the receiver the rsyslog package started before its files were its own logged errors about them: its log
+# begins with the start after the restart
+: > /var/log/esetlog/rsyslogd.log
 
 log "time"
 if [ -n "${NTP_SERVERS:-}" ]; then
   { for n in $NTP_SERVERS; do echo "server $n iburst"; done
-    echo "driftfile /var/lib/chrony/chrony.drift"; echo "rtcsync"; echo "makestep 1 3"; echo "leapsectz right/UTC"
-    echo "user _chrony"; } > /etc/chrony/chrony.conf
+    echo "driftfile /var/lib/chrony/chrony.drift"; echo "rtcsync"; echo "makestep 1 3"
+    echo "leapseclist /usr/share/zoneinfo/leap-seconds.list"; echo "user _chrony"; } > /etc/chrony/chrony.conf
   systemctl enable chrony
 else
   systemctl disable --now chrony 2>/dev/null || true     # time from the hypervisor (Hyper-V time sync / kvm-clock)

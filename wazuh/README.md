@@ -44,8 +44,8 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100519 | 12 | not handled, web shell (name with "Webshell", whatever ESET's threat type) |
 | 100518 | 14 | ransomware family (name with "Filecoder" or "Ransom"), handled or not |
 | 100512 | 12 | detection that requires an endpoint restart |
-| 100513 | 12 | the same malware on 3 or more different endpoints within an hour |
-| 100506 | 8 | the same potentially unwanted or unsafe application on 3 or more different endpoints within an hour |
+| 100513 | 12 | the same malware 3 times within an hour, on more than one endpoint |
+| 100506 | 8 | the same potentially unwanted or unsafe application 3 times within an hour, on more than one endpoint |
 | 100514 | 12 | 4 or more malware detections on one endpoint within 30 minutes |
 | 100507 | 7 | 4 or more detections of potentially unwanted or unsafe applications on one endpoint within 30 minutes |
 | 100520 | 5 | firewall event (`FirewallAggregated_Event`) |
@@ -54,7 +54,7 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100530 | 6 | HIPS event |
 | 100540 | 5 | web protection event |
 | 100550 | 7 | blocked file |
-| 100505 | 9 | HIPS, web protection or blocked-file event with ESET severity Critical or Fatal |
+| 100505 | 9 | web protection or blocked-file event with ESET severity Critical or Fatal (a HIPS one is 100783) |
 | 100560 | 5 | ESET Inspect alert (score below 40 or none) |
 | 100562 | 8 | ESET Inspect alert with `severity_score` 40-69 |
 | 100563 | 10 | ESET Inspect alert with `severity_score` 70-89 |
@@ -115,7 +115,9 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100615 | 4 | event feeding held back while the agent sends a backlog |
 | 100616 | 12 | the Wazuh agent on the appliance does not read the event feed; the guard restarts it |
 | 100626 | 5 | a statistics file of the installed agent does not fit: the guard confirms from the system's view (later, nothing lost) |
-| 100627 | 3 | the state the appliance reports every 15 minutes (`data.collector_state.*`: agent, delivery guard, what is not fed and not confirmed yet, event store, HA role; docs/OPERATIONS.md, "The state as JSON"); not an alarm |
+| 100627 | 3 | the state the appliance reports every 15 minutes (`data.collector_state.*`: agent, delivery guard, what is not fed and not confirmed yet, event store, HA role; docs/OPERATIONS.md, "The state as JSON"); not an alarm; a report in which the receiver did not listen is 100688, or 100689, in its place (`data.collector_event:state` finds every report) |
+| 100688 | 5 | a state report in which the receiver did not listen on 6514 (restarting, or down); not mailed |
+| 100689 | 12 | the receiver did not listen in two state reports in a row: ESET cannot deliver (see below) |
 | 100628 | 3 | the seal of an hourly event file of the appliance (every hour: its lines, bytes, SHA-256, sample `collector_id` and the hash of the seal before; `data.*`) |
 | 100629 | 12 | an event file of the appliance changed after it was sealed, or its chain of seals is broken (self-check, once a day; `esetlog verify-store` on the appliance) |
 | 100617 | 3 | start or stop of the Wazuh agent on the appliance (parent of 100618-100620) |
@@ -150,9 +152,28 @@ is covered by the manager's stock rules. If the IDs collide with your local rule
 | 100637 | 6 | ECOS audit message of an operation that did not succeed |
 
 The correlation rules count every detection and every EDR alert, whatever rule it ended in: 100513, 100514, 100506
-and 100507 use the group `eset_threat` (rules 100510-100512 and 100516-100519; the threat type of the detection
-that completes the count decides between the malware and the potentially unwanted variant), 100564 the group
-`eset_edr` (rules 100560-100565).
+and 100507 use the group `eset_threat` (rules 100504, 100510-100512, 100516-100519 and 100782; the threat type of
+the detection that completes the count decides between the malware and the potentially unwanted variant), 100780
+the group `eset_detection` (the same rules and these four correlations), 100564 the group `eset_edr` (rules
+100560-100565).
+
+The detection that completes a count is alerted as the correlation, at the correlation's level: a rule with
+`if_matched_group` and no `if_sid` is a child of every rule of that group loaded before it, and Wazuh alerts the
+deepest rule that matches. Ransomware keeps its own level, which is higher: 100518 (level 14) does not complete
+100513, 100514 or 100780. The correlations of potentially unwanted or unsafe applications, 100506 and 100507, also
+have `if_sid` 100516, as the repeat rules 100800-100833 combine the two: they are children of 100516 alone, so only
+such an application that ESET handled and that no rule of a higher level took completes them, at level 8 or 7. One
+that ESET did not handle (100517, level 9), a web shell (100504), ransomware (100518), one found in memory (100782)
+or one that needs a restart (100512) keeps its rule and level, the last four mailed. Every detection is still
+counted: after three ransomware detections on one endpoint, a detection of other malware there is 100514, and after
+the same potentially unwanted application was found in memory on two endpoints, a handled detection of it on a third
+endpoint, not in memory, is 100506. Ransomware that spreads from endpoint to endpoint is therefore mailed at level 14
+with every detection; 100513, which counts the detections of one threat name, does not fire for it.
+
+Every other detection that completes a correlation takes the correlation's rule and level. A detection not handled
+(100511) or a web shell not handled (100519) that completes 100513 or 100514 stays at level 12, under the
+correlation's description, without "NOT HANDLED"; an ESET Inspect alert rated Critical or Fatal (100561) or scored
+90-100 (100565) that completes 100564 is 100564, level 12, without its rule name and console link.
 
 ### Client tasks
 
@@ -249,7 +270,7 @@ number of mails). The levels are set so that a mail means something needs a pers
 |---|---|
 | every malware detection, also one ESET removed; malware left on an endpoint; a web shell; ransomware (14) | 100510, 100511, 100504, 100519, 100518 |
 | a detection that requires an endpoint restart | 100512 |
-| 4 or more malware detections on one endpoint within 30 minutes, the same malware on 3 or more endpoints within an hour | 100514, 100513 |
+| 4 or more malware detections on one endpoint within 30 minutes, the same malware 3 times within an hour on more than one endpoint | 100514, 100513 |
 | ESET Inspect detection rated Critical or Fatal by ESET, or scored 90-100; 5 or more on one endpoint within 10 minutes | 100561, 100565, 100564 |
 | new incident (ESET severity Warning or higher) | 100571 |
 | a run of failed logins to the ESET console (5 within 5 minutes), a change of a console account | 100582, 100583 |
@@ -261,6 +282,9 @@ number of mails). The levels are set so that a mail means something needs a pers
 | ECOS: malware, a scan error | 100633, 100634 |
 | ESET stopped sending (no heartbeat for 30 minutes), the Wazuh manager does not answer the appliance | 100598, 100612 |
 | the delivery guard set off; the ESET events do not reach the agent (it does not read the feed, the guard is not running) | 100624; 100616, 100625 |
+| the receiver runs but does not listen on 6514: ESET cannot deliver (self-check) | 100686 |
+| the receiver did not listen in two state reports in a row, also while it does not run | 100689 |
+| an event file changed after it was sealed, or the chain of seals broken (self-check, once a day) | 100629 |
 | HA pair: a takeover without a plan, both or neither node holding the shared address, a stopped update of the pair | 100651, 100652, 100653, 100659, 100660 |
 | an upgrade of the appliance rolled back because the new version was not healthy | 100683 |
 | an event type the rules do not know, or a CEF/LEEF message, rated Critical or Fatal by ESET | 100503, 100608 |
@@ -273,14 +297,44 @@ ESET notification that fired (10, never mailed: ESET mails it). The creation of 
 and never mailed (100726, `no_email_alert`): its runs are.
 
 Measured on 1012 real messages of an ESET PROTECT console (October and December 2026: 458 audit events, 222
-detections, 150 ESET Inspect alerts, 28 incidents, 40 blocked websites): these rules mail 71 of them (35 malware
-detections ESET removed, 13 web shells, 12 ESET Inspect detections rated Critical, 7 new incidents, 2 new
-computers, 2 detections left without a threat type), plus the correlations on the real times of the messages
+detections, 150 ESET Inspect alerts, 28 incidents, 40 blocked websites): these rules mail 69 of them (35 malware
+detections ESET removed, 13 web shells, 12 ESET Inspect detections rated Critical, 7 new incidents, 2 detections
+left without a threat type), plus the correlations on the real times of the messages
 (4 runs of repeated malware on one endpoint, 4 bursts of ESET Inspect alerts). An earlier calibration without
 mail for malware ESET removed sent 33. To mail less, raise `email_alert_level` or lower a level in a rule of your
 own that overwrites one of these (`overwrite="yes"`); a rule that drops events is not the way.
 
 No suppression rules are shipped on purpose: every event becomes an alert; tune levels, do not drop events.
+
+### A receiver that does not listen (100688, 100689)
+
+The state report (100627, every 15 minutes) says whether a socket listened on TCP 6514 when the state was taken
+(`data.collector_state.receiver_listens`, `yes` or `no`). The Wazuh agent reads the report from its own file, so it
+reaches the manager also while the receiver does not run. The self-check's warnings go through the receiver (the
+system log): while it does not run, they arrive only once it runs again, 100598 (no ESET heartbeat) among them.
+
+* One report with `no` is 100688 (level 5, not mailed). A report taken while the receiver restarts says so: an
+  `esetlog` command that changes its sources, tenant filter or certificate restarts it, and so do the same settings
+  taken over from the other node of a pair and a Debian update of rsyslog.
+* A report with `no` while a 100688 of the same appliance is at most 30 minutes old, the second of two reports in a
+  row, is 100689 (level 12, mailed): the receiver has not listened for 15 minutes or more, although the self-check
+  starts it again every 10 minutes when it does not run. It cannot start (for example while the firewall cannot be
+  loaded), or it runs without its TLS listener (then 100686 comes as well). ESET cannot deliver to the appliance, or
+  to that node of a pair.
+* No alert comes from the first start (it enables the reports at its end; the first report comes 4 minutes after the
+  restart that follows), from a restart of the appliance by the update window or an upgrade (the first report 4
+  minutes after the boot) or from node B of a pair before the pairing (its receiver runs with a throw-away
+  certificate until then). A receiver stopped by hand gives at most one 100688: the self-check starts it again within
+  10 minutes (no `esetlog` command stops it).
+* The count is per appliance (the agent; no `global_frequency`) and goes by the time the reports reach the manager:
+  reports that arrive together, after the agent could not send, count as within 30 minutes, also with a report
+  between them in which the receiver listened. The manager keeps the count in memory: after its restart, or when the
+  next report reaches another node of a Wazuh cluster, the count starts anew.
+* While the receiver does not listen, every report with `no` is 100689 as long as a 100688 of the appliance is at
+  most 30 minutes old (100689 takes no earlier report out of the count). In real time that is about every second
+  report (the 100688 two reports before is then usually just over 30 minutes old), sometimes two in a row, and of
+  reports that arrive together every one after the first. With the reports off (`esetlog set-state-report off`)
+  neither rule comes.
 
 ### The same event twice (100800-100833)
 
@@ -300,6 +354,12 @@ example) cannot break it. It is still an alert; in the index it is a document of
   on each node of a cluster separately. A copy that comes later than that, through another node of a Wazuh
   cluster, or after a restart of the manager is mailed again. With the keepalive every 2 seconds the appliance
   sends little again (section 3).
+* A repeat rule is a correlation of level 3: it takes the newest earlier alert of its rule with the same
+  `collector_id`, and Wazuh does not let it recognize the copy when a correlation of level 3 or more has used that
+  alert. A repeat uses only the copy, so every copy of an event within 15 minutes is recognized, a third one and two
+  resends that overlap (through both nodes of a pair) too. A correlation of 3 or more events uses the alert it raises
+  and the newest earlier alert it counted: the copy of that alert is not recognized, and is mailed again when the
+  alert was a mailed detection or ESET Inspect alert (counted by 100506, 100507, 100513, 100514, 100564 or 100780).
 * No repeat rule for failed console logins (100581): identical attempts within one second are separate attempts,
   and 100582 counts them. CEF and LEEF messages carry no `collector_id`, so a copy of a Critical one (100608) is
   mailed again.
@@ -529,7 +589,9 @@ event for testing the audit rules is in `tests/audit-sample.json` (send it with 
 * Liveness: rule 100598 reports a silent ESET feed (no heartbeat for 30 minutes, measured on the appliance, of each
   ESET service on its own while both are configured; or nothing for 48 hours from a service that sent every day); the
   heartbeats themselves arrive as alerts of rule 100602 (level 3, every 1 to 3 minutes; lower its level in a local
-  rule if you do not want them in the indexer). Watch the appliance's own agent connection on the manager as
+  rule if you do not want them in the indexer). A receiver that does not listen is rule 100689 (two state reports in
+  a row); while it does not run at all, 100689 is the alert that comes, as 100598 then waits until the receiver runs
+  again (section 1, "A receiver that does not listen"). Watch the appliance's own agent connection on the manager as
   well.
 * Duplicates after failures: section 6 stores each ESET event once in the indexer.
 * A counted check of the whole way, from the appliance's port to your manager (optional, before ESET is connected
@@ -612,18 +674,20 @@ side of the manager: the appliance never needs them.
 | Command | What it checks |
 |---|---|
 | `eset-syslogger-check.sh rules [SHA256SUMS]` | the installed rules file: the release it names (`eset-syslogger rules, version` in its header), its SHA-256 and, given the `SHA256SUMS` of a release (verified with gpg first), whether it is that release's file |
-| `eset-syslogger-check.sh logtest` | a sample of each kind the appliance delivers (a test message of ESET PROTECT and of ESET Cloud Office Security, a failed console login, a heartbeat, a seal, the state report, the warning of a silent feed) through `wazuh-logtest`: the rule and level each gets against the ones these rules give it |
+| `eset-syslogger-check.sh logtest` | a sample of each kind the appliance delivers (a test message of ESET PROTECT and of ESET Cloud Office Security, a failed console login, a heartbeat, a seal, the state report and one in which the receiver did not listen, the warning of a silent feed) through `wazuh-logtest`: the rule and level each gets against the ones these rules give it |
 | `eset-syslogger-check.sh index [days]` | the seals of the last days (default 2) as the indexer holds them (rule 100628): each seal's hash computed again from its fields, the chain of each appliance without a gap and without a branch, and the sample `collector_id` each seal names found among the alerts, so that the events of the sealed files are known to have reached the index |
 | `eset-syslogger-check.sh template install\|status` | an index template that maps the numbers of the state report (`data.collector_state.*`, rule 100627) as numbers, so that they can be charted; it applies to the daily indices made from then on, those made before keep text |
 
 `index` and `template` reach the indexer as `eset-syslogger-dedup.sh` does: `INDEXER_URL` (default
 `https://localhost:9200`), `INDEXER_USER` (default `admin`), `INDEXER_PASSWORD` (asked for when not set),
-`INDEXER_CA` (default: the CA in Filebeat's settings), `INDEXER_INSECURE=1` to skip the certificate check. The exit
-status is 0 when everything is as expected and 1 when not. A gap in a chain is a seal whose seal before is not in the
-indexer: it was lost on the way (the delivery guard confirms seals like events, so look at the appliance's
-`esetlog verify-store` and its feed), or it lies before the days asked for (ask for more days). A branch is a seal
-followed by two seals, or a file sealed twice: an appliance seals one file at a time and never seals a file again, so
-its event store was written anew from that point, or the appliance came back from an older copy of its disk (a
-restored backup of its virtual machine). The line counts of the two seals of a file show what the indexer holds that
-the appliance no longer has. A sample event missing from the alerts is an event of a sealed file that the manager
-received but the indexer does not hold, or one the rules did not raise an alert for.
+`INDEXER_CA` (default: the CA in Filebeat's settings), `INDEXER_INSECURE=1` to skip the certificate check;
+`ALERTS` (default `wazuh-alerts-*`) names the alerts indices they read and the indices the template applies to. The
+exit status is 0 when everything is as expected, 1 when not and 2 when something could not be asked (the indexer did
+not answer). A gap in a chain is a seal whose seal before is not in the indexer: it was lost on the way (the delivery
+guard confirms seals like events, so look at the appliance's `esetlog verify-store` and its feed), or it lies before
+the days asked for (ask for more days). A branch is a seal followed by two seals, or a file sealed twice: an
+appliance seals one file at a time and never seals a file again, so its event store was written anew from that
+point, or the appliance came back from an older copy of its disk (a restored backup of its virtual machine). The line
+counts of the two seals of a file show what the indexer holds that the appliance no longer has. A sample event
+missing from the alerts is an event of a sealed file that the manager received but the indexer does not hold, or one
+the rules did not raise an alert for.

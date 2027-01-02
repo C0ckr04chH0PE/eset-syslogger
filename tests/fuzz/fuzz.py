@@ -13,9 +13,12 @@ Four targets, each with what must always hold:
   pair      what node a takes from node b: its settings (esetlog ha-apply-settings), the state it publishes
             (peer_state_ok and peer_fields of ha/sync.sh) and its learned task types (merge_tasks). No shell error;
             a refused settings file changes nothing; an applied one changes shared settings only, to values esetlog
-            itself takes, and task types in the format esetlog-tasks reads; nothing in the state runs as a command.
+            itself takes on node a (a Wazuh node outside its LAN subnet only with its own LAN-side gateway), and task
+            types in the format esetlog-tasks reads; nothing in the state runs as a command.
   addr      lists of IPv4 addresses and networks through the installer's checks, esetlog's and a reference: the same
-            verdicts (the installer never takes what esetlog refuses), and nft takes every list esetlog takes.
+            verdicts (the installer never takes what esetlog refuses, and its checks of the ESET and test source lists
+            take every list esetlog takes there, as esetlog config-export copies them), and nft takes every list
+            esetlog takes.
 Every case under tests/fuzz/cases/<target>/ runs first and must pass. A generated case that fails is shrunk and
 written to --out as a case file. Exit status: 0 nothing failed, 1 a case failed, 2 could not run.
 """
@@ -236,22 +239,41 @@ class Addr(Target):
     name = "addr"
     batch = 100
     FUNCS = ("valid_ip", "valid_cidr_any", "valid_ip_list", "valid_net_list")
+    # the source lists esetlog set-sources and set-test-sources keep and esetlog config-export copies into an answers
+    # file: the installer's checks of these fields must take every list esetlog takes, or the restore stops
+    SOURCES = ("ESET_SYSLOG_SOURCES", "TEST_SOURCES")
 
     def setup(self):
         text = open(os.path.join(self.src, "installer", "esetlog-install"), encoding="utf-8").read()
+        # a call wrapped with a backslash at the line end is one line for the shell, and here
+        text = re.sub(r"\s*\\\n\s*", " ", text)
+        # the validators the installer calls with the value of each of those fields: in its steps (step_ask's
+        # validator, or a call) and in the final checks of an answers file
+        self.checks = []
+        for fld in self.SOURCES:
+            used = set(re.findall(r'\b(valid_[a-z0-9_]+) "\$' + fld + r'"', text))
+            step = set(re.findall(r'\bstep_ask ' + fld + r' "[^"]*" "\$' + fld + r'" (valid_[a-z0-9_]+)', text))
+            # a step that asks for the field with a validator not found here would go unchecked
+            if re.search(r'\bstep_ask ' + fld + r'\b', text) and not step:
+                raise SystemExit("addr: the validator of step_ask %s not found in installer/esetlog-install" % fld)
+            used |= step
+            if not used:
+                raise SystemExit("addr: no check of %s found in installer/esetlog-install" % fld)
+            self.checks += [(fld, f) for f in sorted(used)]
         defs = []
-        for f in self.FUNCS:
+        for f in sorted(set(self.FUNCS) | {f for _, f in self.checks}):
             m = re.search(r"^" + f + r"\(\)\{.*$", text, re.M)
             if not m:
                 raise SystemExit("addr: %s() not found in installer/esetlog-install" % f)
             defs.append(m.group(0))
+        fields = "".join('  if %s "$v"; then r+=1; else r+=0; fi\n' % f for _, f in self.checks)
         self.inst = "\n".join(defs) + r'''
 for v in "$@"; do r=""
   if valid_ip "$v"; then r+=1; else r+=0; fi
   if valid_ip "$v" || valid_cidr_any "$v"; then r+=1; else r+=0; fi
   if valid_net_list "$v"; then r+=1; else r+=0; fi
   if valid_ip_list "$v"; then r+=1; else r+=0; fi
-  printf '%s\n' "$r"; done'''
+''' + fields + r'''  printf '%s\n' "$r"; done'''
         self.mine = r'''. /usr/local/lib/esetlog/cli/common.sh; . /usr/local/lib/esetlog/addr.sh
 for v in "$@"; do r=""
   if valid_ip "$v"; then r="${r}1"; else r="${r}0"; fi
@@ -278,7 +300,11 @@ for v in "$@"; do r=""
             bad = []
             r_ip, r_net, r_list = ip_ok(v), net_ok(v), list_ok(v)
             e_ip, e_net, e_list, e_conf = (x == "1" for x in m)
-            i_ip, i_net, i_netlist, i_iplist = (x == "1" for x in i)
+            i_ip, i_net, i_netlist, i_iplist = (x == "1" for x in i[:4])
+            for (fld, f), x in zip(self.checks, i[4:]):
+                if e_list and x != "1":
+                    bad.append("installer-sources: esetlog takes %r as %s, the installer's check %s refuses it: an "
+                               "answers file of esetlog config-export would stop the installation" % (v, fld, f))
             if e_ip != r_ip:
                 bad.append("esetlog-ip: valid_ip says %s for %r, the reference %s" % (e_ip, v, r_ip))
             if i_ip != r_ip:
@@ -531,13 +557,21 @@ TAUGHT_LINE = re.compile(r'[^"]+"[^"]+"[0-9-]*')
 
 
 def vip_ok(v, wan, gw):
-    """the shared address as esetlog ha enable takes it: another free address of the WAN subnet, with its prefix"""
+    """the shared address as esetlog ha enable takes it: another free host address of the WAN subnet (neither its
+    network nor its broadcast address), with its prefix"""
     if re.fullmatch(r"[0-9.]+/([89]|[12][0-9]|30)", v) is None or "/" not in wan:
         return False
     a, p = v.split("/")
     if not ip_ok(a) or p != wan.split("/")[1]:
         return False
-    return ipaddress.ip_address(a) in ipaddress.ip_network(wan, strict=False) and a != wan.split("/")[0] and a != gw
+    net, ip = ipaddress.ip_network(wan, strict=False), ipaddress.ip_address(a)
+    return ip in net and ip not in (net.network_address, net.broadcast_address) and a != wan.split("/")[0] and a != gw
+
+
+def off_lan(v, lan):
+    """the addresses of a node list (valid ones) outside the LAN subnet: reached through a LAN-side gateway only"""
+    net = ipaddress.ip_network(lan, strict=False)
+    return [x for x in v.split(" ") if ip_ok(x) and ipaddress.ip_address(x) not in net]
 SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFUZZFUZZFUZZFUZZFUZZFUZZFUZZFUZZFUZZFUZZFUZZ fuzz@example"
 
 
@@ -582,9 +616,12 @@ if peer_state_ok "$json"; then printf '%s' "$json" > "$RUN/peer.json"; peer_fiel
     def value_for(self, rng, k):
         if k in ("WAZUH_MANAGER", "ESET_SYSLOG_SOURCES", "ECOS_SOURCES", "TEST_SOURCES", "SSH_ALLOWED_FROM", "DNS_SERVERS", "NTP_SERVERS"):
             v = gen_list(rng)
-            return v if rng.random() < 0.8 else rng.choice(["192.0.2.30", "192.0.2.10", "198.51.100.5", "192.0.2.255", "192.0.2.0", ""])
+            return v if rng.random() < 0.8 else rng.choice(["192.0.2.30", "192.0.2.10", "198.51.100.5", "192.0.2.255",
+                                                            "192.0.2.0", "", "10.20.30.40"])
         if k == "HA_VIP":
-            return rng.choice([gen_entry(rng), "198.51.100.21/24", "999.0.0.1/24", "198.51.100.300/24", "198.51.100.10/24", "1.2.3.4/24"])
+            return rng.choice([gen_entry(rng), "198.51.100.21/24", "999.0.0.1/24", "198.51.100.300/24",
+                               "198.51.100.10/24", "1.2.3.4/24", "198.51.100.0/24", "198.51.100.255/24",
+                               "198.51.100.1/24"])
         if k in ("UPDATE_HOUR", "RETENTION_DAYS", "DISK_HIGHWATER", "EVENTS_MAX_MB", "CERT_DAYS"):
             return rng.choice([str(rng.randrange(-5, 200)), "", "08", "1e3", " 5", "5 ", "x", "9" * 20])
         v = self.cfg0.get(k, "")
@@ -678,6 +715,13 @@ if peer_state_ok "$json"; then printf '%s' "$json" > "$RUN/peer.json"; peer_fiel
                             bad.append("taken: the settings of the other node set HA_VIP=%r, which esetlog ha enable refuses" % c1.get(k))
                         elif k in STRICT and not STRICT[k](c1.get(k, "")):
                             bad.append("taken: the settings of the other node set %s=%r, which esetlog refuses" % (k, c1.get(k)))
+                        # a Wazuh node outside the LAN subnet needs this node's own LAN-side gateway (as esetlog
+                        # set-wazuh); an SSH source outside it does not (as esetlog ssh-enable): it waits for a route
+                        elif k == "WAZUH_MANAGER" and not self.cfg0.get("LAN_GW") and \
+                                off_lan(c1.get(k, ""), self.cfg0["LAN_ADDR"]):
+                            bad.append("taken: the settings of the other node set WAZUH_MANAGER=%r, a node outside the "
+                                       "LAN subnet of this node, which has no LAN-side gateway (esetlog set-wazuh "
+                                       "refuses it)" % c1.get(k))
                     t = after["/etc/esetlog/tasks-taught"]
                     if t is not None and t != before["/etc/esetlog/tasks-taught"]:
                         for ln in nl_lines(t.decode("utf-8", "surrogateescape")):

@@ -1,8 +1,10 @@
 #!/bin/sh
+# shellcheck disable=SC2154,SC2034  # the RP_ names come from rates_report (delivery.sh), RETENTION_DAYS goes to it
 # tests/rates/run.sh - how fast events are written, fed and confirmed (rootfs/usr/local/lib/esetlog/delivery/rates.sh):
 # the samples the guard takes once a minute, on event files and fed and confirmed positions made up in a directory of
-# their own, and what follows from rates for what waits, as a table. Needs no root and no agent, only what the
-# appliance has (GNU find, jq, awk):   sh tests/rates/run.sh
+# their own, and what follows from rates for what waits, as a table; then when the state report says the store
+# reaches its limit, with the retention. Needs no root and no agent, only what the appliance has (GNU find, jq,
+# awk):   sh tests/rates/run.sh
 set -u
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 ESETLOG_LIB="$SRC/rootfs/usr/local/lib/esetlog"
@@ -78,6 +80,26 @@ p "0 60 held"      0      100000 0      300000 1 6000000
 p "-1 60 held"     $M10   100000 0      -1     1 6000000
 p "-1 -1 unknown"  $M10   100000 -1     -1     0 6000000
 p "-1 -1 unknown"  $M10   -1     -1     300000 0 6000000
+
+echo "== what the state report says (rates_report): when the store reaches its limit, or the retention comes first"
+# one event file, fed and not confirmed; 10 bytes a second written in the last minute, nothing fed or confirmed
+rm -f "$ESETLOG_EVENTS"/* "$ESETLOG_DELIVERED" "$ESETLOG_FEED_CAP"; grow "$E1" 1000; fed "1000 $E1"; RETENTION_DAYS=7
+rates_at(){ echo "$(date +%s) 60 600 $1 $1 0 $2 0" > "$ESETLOG_RATES"; }   # rates_at <fed and confirmed> <held>
+within(){ # within <n> <lo> <hi>: "<lo> to <hi>" when n is within, else n
+  if [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$2 to $3"; else echo "$1"; fi; }
+rates_at 0 1; touch -d "@$(( $(date +%s) - 6 * 86400 ))" "$E1"; rates_report 1 20 100
+check "held back, the store's limit 24 days away, the waiting file 6 days old: the retention's day comes first" \
+  "held 86000 to 86400" "$RP_word $(within "$RP_limit" 86000 86400)"
+touch "$E1"; rates_report 1 20 100
+check "  the waiting file new: the retention's 7 days" "held 604000 to 604800" \
+  "$RP_word $(within "$RP_limit" 604000 604800)"
+rates_report 1 1 100
+check "  a store's limit of 1 MB: about 1.2 days, before the retention" "held 104757" "$RP_word $RP_limit"
+RETENTION_DAYS=x; touch -d "@$(( $(date +%s) - 6 * 86400 ))" "$E1"; rates_report 1 20 100
+check "  RETENTION_DAYS not a number: 7 days, as the retention takes it" "held 86000 to 86400" \
+  "$RP_word $(within "$RP_limit" 86000 86400)"
+RETENTION_DAYS=7; rates_at 6000 0; rates_report 0 20 100
+check "  feeding on and catching up: no limit, the retention changes nothing" "yes -1" "$RP_word $RP_limit"
 
 echo
 if [ "$fails" = 0 ]; then echo "rates: all $cases cases passed"; exit 0; fi

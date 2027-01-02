@@ -63,7 +63,7 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
   set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
-                                       (rule 100627): on or off
+                                       (rules 100627, 100688 and 100689): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)
@@ -171,7 +171,7 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
   set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
-                                       (rule 100627): on or off
+                                       (rules 100627, 100688 and 100689): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)
@@ -432,6 +432,7 @@ systemctl is-active esetlog-banner.timer
 systemctl is-active esetlog-selfcheck.timer
 systemctl is-active esetlog-rotate.timer
 systemctl is-active logrotate.timer
+systemctl is-active wazuh-agent
 wazuh-control info -v
 wazuh-control info -v
 nft list set inet filter eset_src
@@ -685,6 +686,8 @@ usage: esetlog set-update-hour <0-23>   (local hour of the daily update window)
 exit 0
 rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133,51.144.165.221,198.51.100.50; Wazuh: 192.0.2.21,192.0.2.22), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
 [1mWazuh server node(s) set to: 192.0.2.21 192.0.2.22 (a manager outside the previous cluster needs a new enrollment: remove the old agent there); the agent restarts now, and while no node answers the events wait on disk; esetlog status shows it[0m
+note: the agent asks for the group eset2 when it enrolls next (another manager, a new agent name); an agent
+enrolled already keeps the groups it has: add it on the manager (agent_groups -a -i <agent id> -g eset2)
 -- configuration:
 < WAZUH_MANAGER='192.0.2.20'
 < WAZUH_AGENT_GROUP='eset'
@@ -1051,6 +1054,7 @@ systemctl is-active rsyslog
 systemctl is-active esetlog-watchdog
 systemctl is-active wazuh-agent
 logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+systemctl is-active esetlog-seal.service
 logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
 systemctl list-unit-files eraagent.service
 systemctl list-unit-files --no-legend eraagent.service
@@ -1122,7 +1126,7 @@ esetlog 0.0.0-test - administration of the eset-syslogger appliance (run by the 
                                        answer, feeds again after a failure) or off (only feeds: events the agent
                                        holds when a connection breaks are lost)
   set-state-report on|off              the state of the appliance for the Wazuh manager, every 15 minutes
-                                       (rule 100627): on or off
+                                       (rules 100627, 100688 and 100689): on or off
   set-update-hour <0-23>               local hour of the daily update window
   set-dns <ip> [ip]                    DNS resolvers (through the WAN side)
   set-ntp <ip> [ip] | none             time servers (none: the hypervisor's clock)
@@ -1239,7 +1243,7 @@ exit 0
 lines reported: 1, as state, file 640 root:adm
 ### 71: esetlog [set-state-report] [maybe]
 exit 1
-usage: esetlog set-state-report on|off   (now: on; every 15 minutes the state of the appliance for the Wazuh manager, rule 100627)
+usage: esetlog set-state-report on|off   (now: on; every 15 minutes the state of the appliance for the Wazuh manager, rules 100627, 100688 and 100689)
 -- configuration:
 -- agent configuration:
 -- network files:
@@ -1282,7 +1286,7 @@ systemctl is-active wazuh-agent
 wazuh-control info -v
 -- looked at:
 rates over the last 5 minutes: written 1 KB/s, fed 2 KB/s, confirmed 2 KB/s; the feed carries 293 KB/s (measured <TIME> UTC)
-backlog: 6.0 MB waits while feeding is held back, fed in about a minute once the manager answers; at this rate the event store reaches its limit in about 70 minutes (the oldest files go then)
+backlog: 6.0 MB waits while feeding is held back, fed in about a minute once the manager answers; at this rate the oldest files go in about 70 minutes (the event store reaches its limit, or the oldest file that waits reaches RETENTION_DAYS)
 {"written_bytes_per_s":1000,"fed_bytes_per_s":2000,"confirmed_bytes_per_s":2000,"feed_speed_bytes_per_s":300000,"catches_up":"held","catch_up_s":22,"store_limit_s":4194}
 ### 75: esetlog [trace-event] [trace-mark]
 exit 0
@@ -1528,6 +1532,7 @@ logger -t esetlog-selfcheck WARNING: no ESET heartbeat from ESET Cloud Office Se
 logger -t esetlog-selfcheck WARNING: ESET Cloud Office Security has sent no event for more than 48 hours (last: <TIME>), although it sent every day before; check its syslog settings in the ESET console, the certificate and its source addresses
 logger -t esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
 logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+systemctl is-active esetlog-seal.service
 logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
 systemctl list-unit-files eraagent.service
 systemctl list-unit-files --no-legend eraagent.service
@@ -1558,6 +1563,7 @@ systemctl is-active esetlog-watchdog
 systemctl is-active wazuh-agent
 logger -t esetlog-selfcheck WARNING: no FirewallAggregated_Event from ESET PROTECT for more than 48 hours (last: <TIME>), although it came every day before; check the syslog export settings in the ESET console (when that was intended, the warning ends 7 days after the last one came)
 logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+systemctl is-active esetlog-seal.service
 logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
 systemctl list-unit-files eraagent.service
 systemctl list-unit-files --no-legend eraagent.service
@@ -1745,6 +1751,7 @@ systemctl is-active esetlog-banner.timer
 systemctl is-active esetlog-selfcheck.timer
 systemctl is-active esetlog-rotate.timer
 systemctl is-active logrotate.timer
+systemctl is-active wazuh-agent
 wazuh-control info -v
 wazuh-control info -v
 nft list set inet filter eset_src
@@ -1820,6 +1827,7 @@ ESET PROTECT: last heartbeat none, last event none, events in the last full hour
 ESET Cloud Office Security: last heartbeat none, last event none, events in the last full hour: <n>
 event types: none in the last <n> days
 [<n>m-- last events (audit)[<n>m
+none yet
 [<n>m-- client task types (esetlog task-types)[<n>m
 learned from the console: <n>, set by hand: <n>, runs written without a type: <n>
 [<n>m-- last self-check warnings[<n>m
@@ -1924,6 +1932,7 @@ logger -t esetlog-selfcheck WARNING: the receiver (rsyslog) runs but does not li
 systemctl is-active esetlog-watchdog
 systemctl is-active wazuh-agent
 logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+systemctl is-active esetlog-seal.service
 logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
 systemctl list-unit-files eraagent.service
 systemctl list-unit-files --no-legend eraagent.service
@@ -2160,3 +2169,826 @@ usage: esetlog agent-upgrade <version>   (a Wazuh 4 agent from 4.0.4 on, e.g. 4.
 -- agent configuration:
 -- network files:
 -- calls:
+### 116: esetlog [set-tenant]
+exit 1
+usage: esetlog set-tenant "<identifier> [<identifier> ...]"   ("" = accept any tenant; at most 8); the values are shown as tenant= in /var/log/esetlog/eset-audit.log
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 117: esetlog [set-test-sources]
+exit 1
+usage: esetlog set-test-sources "ip ..."   ("" = none; addresses or networks /8 to /32)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 118: esetlog [set-ntp]
+exit 1
+usage: esetlog set-ntp <address> [address] | none   (one or two time servers through the WAN side; none: the hypervisor's clock)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 119: esetlog [set-lan-gw]
+exit 1
+usage: esetlog set-lan-gw <address>   (router on the LAN subnet towards Wazuh nodes or SSH sources outside it; "" = none)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 120: esetlog [set-lan-gw] [192.0.2.0]
+exit 1
+192.0.2.0 is the network or broadcast address of the LAN subnet
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 121: esetlog [set-lan-gw] [192.0.2.255]
+exit 1
+192.0.2.255 is the network or broadcast address of the LAN subnet
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+### 122: esetlog [set-task-type] [Nightly
+scan] [Run command]
+exit 1
+the task name must be one line of at most 250 characters
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+no task type set by hand
+### 123: esetlog [set-ntp] [198.51.100.123] [198.51.100.124]
+exit 0
+rendered: firewall (ESET+test sources: 20.170.86.116,4.184.232.133,51.144.165.221,198.51.100.50; Wazuh: 192.0.2.20), apt mirrors (deb.debian.org, security.debian.org), receiver peers, tenant filter (00000000-0000-4000-8000-000000000001)
+[1mtime servers: 198.51.100.123 198.51.100.124[0m
+-- configuration:
+> NTP_SERVERS='198.51.100.123 198.51.100.124'
+-- agent configuration:
+-- network files:
+-- calls:
+nft -c -f /etc/nftables.conf.new
+systemctl daemon-reload
+nft -f /etc/nftables.conf
+systemctl enable chrony
+systemctl restart chrony
+-- looked at:
+server 198.51.100.123 iburst
+server 198.51.100.124 iburst
+driftfile /var/lib/chrony/chrony.drift
+rtcsync
+makestep 1 3
+leapseclist /usr/share/zoneinfo/leap-seconds.list
+user _chrony
+### 124: esetlog [set-retention] [9]
+exit 1
+/usr/local/sbin/esetlog: <n>: cannot create /etc/esetlog/config.new: Directory nonexistent
+ERROR: RETENTION_DAYS could not be written to /etc/esetlog/config (disk full or read-only?)
+the previous configuration is restored and applied: nothing changed
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+nft -c -f /etc/nftables.conf.new
+systemctl daemon-reload
+nft -f /etc/nftables.conf
+### 125: esetlog [status]
+exit 1
+ERROR: /etc/esetlog/config does not parse (sh -n /etc/esetlog/config shows where): correct it with sudoedit /etc/esetlog/config
+-- configuration:
+> EVENTS_MAX_MB='8192
+-- agent configuration:
+-- network files:
+-- calls:
+### 126: esetlog [doctor]
+exit 1
+ERROR: /etc/esetlog/config does not parse (sh -n /etc/esetlog/config shows where): correct it with sudoedit /etc/esetlog/config
+-- configuration:
+> EVENTS_MAX_MB='8192
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+esetlog-smoke itself: exit 1, first and last lines:
+FAIL /etc/esetlog/config does not parse (sh -n shows where): correct it with sudoedit
+OK   every package the appliance needs is installed
+note ESET is not installed on this appliance (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+### 127: esetlog [show-config]
+exit 0
+ERROR: /etc/esetlog/config does not parse (sh -n /etc/esetlog/config shows where): correct it with sudoedit /etc/esetlog/config
+[1m/etc/esetlog/config (secrets removed):[0m
+FQDN='syslog.example.test'
+TIMEZONE='UTC'
+WAN_MAC='02:00:00:00:00:01'
+LAN_MAC='02:00:00:00:00:02'
+WAN_ADDR='198.51.100.10/24'
+WAN_GW='198.51.100.1'
+LAN_ADDR='192.0.2.10/24'
+WAZUH_MANAGER='192.0.2.20'
+WAZUH_AGENT_NAME='eset-syslogger'
+WAZUH_AGENT_GROUP='eset'
+ESET_REGION='de'
+ECOS_REGION='eu'
+ESET_SYSLOG_SOURCES='20.170.86.116 4.184.232.133'
+ECOS_SOURCES='51.144.165.221'
+TEST_SOURCES='198.51.100.50'
+ESET_TENANT_ID='00000000-0000-4000-8000-000000000001'
+DNS_SERVERS='198.51.100.53'
+UPDATE_HOUR='4'
+AUTO_REBOOT='yes'
+RETENTION_DAYS='7'
+EVENTS_MAX_MB='4096'
+DISK_HIGHWATER='80'
+ADMIN_USER='sysadmin'
+SSH_ALLOWED_FROM='192.0.2.0/24'
+SSH_PASSWORD_LOGIN='no'
+CERT_DAYS='730'
+EVENTS_MAX_MB='8192
+-- configuration:
+> EVENTS_MAX_MB='8192
+-- agent configuration:
+-- network files:
+-- calls:
+### 128: esetlog [cert-renew]
+exit 1
+the root CA key here belongs to another root CA than /etc/esetlog/tls/ca.pem, which the ESET consoles trust: import
+that CA's key first (esetlog cert-import-ca), or renew under this appliance's own root CA and paste it
+into the ESET consoles at once (esetlog show-ca, show-chain): until then ESET cannot connect (to any node)
+Renew under the other root CA? [yes/NO] 
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+root CA key: stored encrypted on this appliance (/etc/esetlog/pki/ca.key.enc), but of another root CA than the one it presents (/etc/esetlog/tls/ca.pem, which ESET trusts): import that CA's key (esetlog cert-import-ca)
+TLS material changed: nothing
+### 129: esetlog [cert-renew]
+exit 1
+CA passphrase: 
+wrong passphrase
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+root CA key: stored encrypted on this appliance (/etc/esetlog/pki/ca.key.enc)
+TLS material changed: nothing
+### 130: esetlog [status] [--json]
+exit 0
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"<TIME>","heartbeat_age_s":<n>,"protect_heartbeat_age_s":<n>,"ecos_heartbeat_age_s":-<n>,"protect_event_age_s":<n>,"ecos_event_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"senders_last_hour":"","types_last_hour":"","types_last_event":"Threat_Event:<TIME>","types_daily":"","oldest_unconfirmed":"","oldest_unconfirmed_age_s":-<n>,"written_bytes_per_s":-<n>,"fed_bytes_per_s":-<n>,"confirmed_bytes_per_s":-<n>,"feed_speed_bytes_per_s":-<n>,"catch_up_s":<n>,"store_limit_s":-<n>,"catches_up":"yes","store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"","restart_due":"no","upgrade_staged":""}}
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active wazuh-agent
+wazuh-control info -v
+-- looked at:
+ESET PROTECT tenants seen in the audit log: t-1 (1 msgs) 
+[1m-- last HEARTBEAT from ESET[0m
+<TIME> peer=20.170.86.116 tenant=t-1 HEARTBEAT
+[1m-- by sender and event type (the receiver's audit log and heartbeat log)[0m
+[1m-- last events (audit)[0m
+<TIME> peer=20.170.86.116 tenant=t-1 status=ok bytes=100 type=Threat_Event
+<TIME> peer=127.0.0.1 tenant= status=ok bytes=300 type= host= sev=
+[1m-- client task types (esetlog task-types)[0m
+  last ESET HEARTBEAT: <TIME>    last event: <TIME>
+### 131: esetlog [status] [--json]
+exit 0
+{"collector_event":"state","collector_state":{"time":"<TIME>","version":"<n>.<n>.<n>-test","uptime_s":<n>,"agent_version":"<n>.<n>.<n>","agent_service":"active","agent_status":"connected","agent_node":"","agent_reads_feed":"no","guard":"on","feeding":"on","held_reason":"","held_since":"","unfed_bytes":<n>,"unfed_files":<n>,"unconfirmed_bytes":<n>,"unconfirmed_files":<n>,"confirmed_time":"","confirmed_age_s":-<n>,"receiver_listens":"no","heartbeat_time":"","heartbeat_age_s":-<n>,"protect_heartbeat_age_s":-<n>,"ecos_heartbeat_age_s":-<n>,"protect_event_age_s":-<n>,"ecos_event_age_s":-<n>,"events_last_hour":<n>,"heartbeats_last_hour":<n>,"truncated_last_hour":<n>,"unparsed_last_hour":<n>,"senders_last_hour":"","types_last_hour":"","types_last_event":"","types_daily":"","oldest_unconfirmed":"","oldest_unconfirmed_age_s":-<n>,"written_bytes_per_s":-<n>,"fed_bytes_per_s":-<n>,"confirmed_bytes_per_s":-<n>,"feed_speed_bytes_per_s":-<n>,"catch_up_s":<n>,"store_limit_s":-<n>,"catches_up":"yes","store_mb":<n>,"store_cap_mb":<n>,"store_files":<n>,"store_oldest":"","disk_pct":<n>,"ha_mode":"single","ha_role":"","ha_role_since":"","ha_hold":"no","ha_paired":"no","ha_peer_role":"","ha_peer_age_s":-<n>,"ha_settings":"","ha_certificate":"","warnings":<n>,"warning_keys":"","restart_due":"no","upgrade_staged":""}}
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+systemctl is-active wazuh-agent
+wazuh-control info -v
+-- looked at:
+[1m-- last HEARTBEAT from ESET[0m
+none yet
+[1m-- by sender and event type (the receiver's audit log and heartbeat log)[0m
+[1m-- last events (audit)[0m
+none yet
+[1m-- client task types (esetlog task-types)[0m
+  last ESET HEARTBEAT: none    last event: none
+### 132: esetlog [trace-event] [many-mark]
+exit 0
+[1meset-20261210-09.json.gz  (packed)  collector_id 5001: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-1","object_uri":"many-mark.exe","collector_id":"5001"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5002: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-2","object_uri":"many-mark.exe","collector_id":"5002"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5003: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-3","object_uri":"many-mark.exe","collector_id":"5003"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5004: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-4","object_uri":"many-mark.exe","collector_id":"5004"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5005: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-5","object_uri":"many-mark.exe","collector_id":"5005"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5006: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-6","object_uri":"many-mark.exe","collector_id":"5006"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5007: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-7","object_uri":"many-mark.exe","collector_id":"5007"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5008: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-8","object_uri":"many-mark.exe","collector_id":"5008"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5009: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-9","object_uri":"many-mark.exe","collector_id":"5009"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5010: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-10","object_uri":"many-mark.exe","collector_id":"5010"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5011: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-11","object_uri":"many-mark.exe","collector_id":"5011"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5012: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-12","object_uri":"many-mark.exe","collector_id":"5012"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5013: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-13","object_uri":"many-mark.exe","collector_id":"5013"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5014: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-14","object_uri":"many-mark.exe","collector_id":"5014"}
+[1meset-20261210-09.json.gz  (packed)  collector_id 5015: confirmed by the manager (a packed file)[0m
+    {"event_type":"Threat_Event","hostname":"pc-15","object_uri":"many-mark.exe","collector_id":"5015"}
+[1meset-20261211-10.json  byte 0  collector_id 5016: written by the receiver, not fed to the agent yet[0m
+    {"event_type":"Threat_Event","hostname":"pc-16","object_uri":"many-mark.exe","collector_id":"5016"}
+[1meset-20261211-10.json  byte 100  collector_id 5017: written by the receiver, not fed to the agent yet[0m
+    {"event_type":"Threat_Event","hostname":"pc-17","object_uri":"many-mark.exe","collector_id":"5017"}
+[1meset-20261211-10.json  byte 200  collector_id 5018: written by the receiver, not fed to the agent yet[0m
+    {"event_type":"Threat_Event","hostname":"pc-18","object_uri":"many-mark.exe","collector_id":"5018"}
+[1meset-20261211-10.json  byte 300  collector_id 5019: written by the receiver, not fed to the agent yet[0m
+    {"event_type":"Threat_Event","hostname":"pc-19","object_uri":"many-mark.exe","collector_id":"5019"}
+[1meset-20261211-10.json  byte 400  collector_id 5020: written by the receiver, not fed to the agent yet[0m
+    {"event_type":"Threat_Event","hostname":"pc-20","object_uri":"many-mark.exe","collector_id":"5020"}
+more than 20 events hold this text: the first 20 are shown
+confirmed positions as of (nothing confirmed yet); a confirmation follows about ten seconds after the agent has read an event
+the alert of an event that reached the manager is found in the Wazuh dashboard by data.collector_id:<its collector_id>, for example data.collector_id:5020
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+setpriv --reuid=esetlog --regid=esetlog --clear-groups -- zcat -- /var/log/eset/eset-20261210-09.json.gz
+setpriv --reuid=esetlog --regid=esetlog --clear-groups -- grep -F -b -m 6 -- many-mark /var/log/eset/eset-20261211-10.json
+-- looked at:
+### 133: esetlog [config-export]
+exit 0
+# eset-syslogger <n>.<n>.<n>-test: the settings of <HOST> as an answers file of the installer, <TIME>
+# A new installation from the ISO takes them over (docs/OPERATIONS.md, "Restoring an appliance"). Before using it:
+#   fill in the passwords left empty below (the appliance keeps none of them);
+#   check TARGET_DISK, WAN_IF and LAN_IF: the disk and the MAC addresses of the machine this file comes from;
+#   the Wazuh manager still knows the agent eset-syslogger: remove it there first, or change WAZUH_AGENT_NAME;
+#   WAZUH_AGENT_VERSION is the agent this appliance runs: empty takes the agent of the installer medium;
+#   the new appliance has a new certificate: paste it into ESET PROTECT (esetlog show-ca) and ESET Cloud Office
+#   Security (esetlog show-chain); node B of an HA pair takes the certificate of the pair from node A instead.
+# It holds addresses and tenant identifiers but no secret: keep it like an inventory record.
+TARGET_DISK='sda'
+WAN_IF='<n>:<n>:<n>:<n>:<n>:<n>'
+LAN_IF='<n>:<n>:<n>:<n>:<n>:<n>'
+WAN_ADDR='<n>.<n>.<n>.<n>/<n>'
+WAN_GW='<n>.<n>.<n>.<n>'
+LAN_ADDR='<n>.<n>.<n>.<n>/<n>'
+WAZUH_MANAGER='<n>.<n>.<n>.<n>'
+WAZUH_AGENT_NAME='eset-syslogger'
+WAZUH_AGENT_GROUP='eset'
+WAZUH_AGENT_VERSION='<n>.<n>.<n>'
+DNS_SERVERS='<n>.<n>.<n>.<n>'
+FQDN='syslog.example.test'
+TIMEZONE='UTC'
+ESET_REGION='de'
+ECOS_REGION='eu'
+TEST_SOURCES='<n>.<n>.<n>.<n>'
+ESET_TENANT_ID='<n>-<n>-<n>-<n>-<n>'
+DEBIAN_MIRROR='cdn'
+UPDATE_HOUR='<n>'
+AUTO_REBOOT='yes'
+RETENTION_DAYS='<n>'
+EVENTS_MAX_MB='<n>'
+DISK_HIGHWATER='<n>'
+ADMIN_USER='sysadmin'
+SSH_ALLOWED_FROM='<n>.<n>.<n>.<n>/<n>'
+SSH_ADMIN_PUBKEY='ssh-ed<n> AAAAC<n>NzaC<n>lZDI<n>NTE<n>AAAAITESTKEYTESTKEYTESTKEYTESTKEYTESTKEYTEST test@example'
+CA_YEARS='<n>'
+CERT_YEARS='<n>'
+EDR_RECOMMEND='yes'
+# the passwords: the administrator's (<n>+ characters with a lower-case and an upper-case letter, a digit and
+# another character), the Wazuh manager's enrollment password, a passphrase for the new root CA (<n>+)
+ADMIN_PASSWORD=''
+WAZUH_ENROLL_PASSWORD=''
+CA_PASSPHRASE=''
+# After the installation, on the new appliance, what the installer does not take:
+#   nothing
+-- configuration:
+< ECOS_REGION='eu'
+> SSH_ADMIN_PUBKEY='(installed in /home/sysadmin/.ssh/authorized_keys)'
+-- agent configuration:
+-- network files:
+-- calls:
+wazuh-control info -v
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+-- looked at:
+# ECOS_SOURCES 203.0.113.77 is no data center of the installer: set ESET Cloud Office Security after the installation (esetlog set-ecos-region <code>)
+ECOS_REGION='none'
+### 134: esetlog [doctor]
+exit 1
+OK   every package the appliance needs is installed
+OK   rsyslog active
+FAIL wazuh-agent not active: on node B it starts once node A has sent the enrollment password after the pairing
+OK   nftables active
+OK   esetlog-fwlog active
+OK   esetlog-watchdog active
+OK   esetlog-cleanup.timer active
+OK   esetlog-precreate.timer active
+OK   esetlog-update.timer active
+OK   esetlog-banner.timer active
+OK   esetlog-selfcheck.timer active
+OK   esetlog-rotate.timer active
+OK   logrotate.timer active
+OK   keepalived active
+OK   esetlog-ha active
+OK   esetlog-peer-sshd active
+OK   /var/log/esetlog owned by root (receiver only appends)
+OK   apt mirror list rendered (https://deb.debian.org/debian)
+OK   Wazuh repository not enabled between upgrades
+FAIL not listening on <n>
+FAIL rsyslog runs as ? (expected esetlog)
+FAIL Wazuh agent not connected
+OK   delivery guard on; it goes by the agent's state file, the reader's statistics and the system's view
+note Wazuh agent <n>.<n>.<n>, a version this release was tested with
+FAIL Wazuh node <n>.<n>.<n>.<n> does not answer on <n> (address, routing, manager firewall)
+FAIL enrollment password missing: node B takes it from node A after the pairing (esetlog ha status)
+note enrollment does not verify the manager's identity (esetlog set-manager-ca)
+note test sources still allowed on <n>: <n>.<n>.<n>.<n> (esetlog set-test-sources "")
+OK   ESET cloud services: ESET PROTECT (de), ESET Cloud Office Security (eu)
+OK   ESET PROTECT tenant pinned: <n>-<n>-<n>-<n>-<n>
+FAIL TLS certificate expires within <n> days
+FAIL local TLS handshake
+FAIL current hour file missing
+FAIL the Wazuh agent does not hold the feed file (none yet) open: the ESET events do not reach it (journalctl -t esetlog-watchdog)
+OK   every event received is fed to the agent
+FAIL firewall set eset_src empty
+OK   root account locked
+FAIL administrator account sysadmin missing or without sudo
+OK   sudo asks for the password
+FAIL admin SSH enabled but sshd -T does not accept its configuration
+OK   cloud-init removed
+OK   netplan.io removed
+OK   python<n> removed
+OK   disk usage <n>%
+OK   event store <n> MB (cap <n> MB)
+note no ESET heartbeat yet
+FAIL HA pair: node B is not paired with node A at <n>.<n>.<n>.<n> (systemctl status esetlog-ha-pair)
+note ESET is not installed on this appliance (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- configuration:
+> HA_MODE='b'
+> HA_PEER='192.0.2.11'
+> HA_VIP='198.51.100.20/24'
+-- agent configuration:
+Only in /tmp/cli-base/etc: authd.pass
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron keepalived iputils-arping wazuh-agent
+systemctl is-active rsyslog
+systemctl is-active wazuh-agent
+systemctl is-active nftables
+systemctl is-active esetlog-fwlog
+systemctl is-active esetlog-watchdog
+systemctl is-active esetlog-cleanup.timer
+systemctl is-active esetlog-precreate.timer
+systemctl is-active esetlog-update.timer
+systemctl is-active esetlog-banner.timer
+systemctl is-active esetlog-selfcheck.timer
+systemctl is-active esetlog-rotate.timer
+systemctl is-active logrotate.timer
+systemctl is-active keepalived
+systemctl is-active esetlog-ha
+systemctl is-active esetlog-peer-sshd
+systemctl is-active wazuh-agent
+wazuh-control info -v
+wazuh-control info -v
+nft list set inet filter eset_src
+systemctl is-enabled ssh.service
+sshd -T
+dpkg-query --list -- cloud-init
+dpkg-query --list -- netplan.io
+dpkg-query --list -- python3
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+-- looked at:
+### 135: esetlog [selfcheck-now]
+exit 0
+<TIME> esetlog-selfcheck WARNING: the receiver (rsyslog) runs but does not listen on 6514: ESET cannot deliver (journalctl -u rsyslog; esetlog doctor)
+<TIME> esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+<TIME> esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+<TIME> esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron wazuh-agent
+systemctl is-active rsyslog
+systemctl show -p ActiveEnterTimestamp --value rsyslog
+systemctl is-active rsyslog
+logger -t esetlog-selfcheck WARNING: the receiver (rsyslog) runs but does not listen on 6514: ESET cannot deliver (journalctl -u rsyslog; esetlog doctor)
+systemctl is-active esetlog-watchdog
+systemctl is-active wazuh-agent
+logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+systemctl is-active esetlog-seal.service
+logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+logger -t esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- looked at:
+1
+banner: rsyslog: active, NOT listening on 6514
+### 136: esetlog [retention-now]
+exit 0
+WARNING: EVENTS <n> MB > <n> MB: deleting the oldest file /var/log/eset/eset-<n>-<n>.json.gz (packed once the Wazuh manager has confirmed all of it)
+WARNING: EVENTS <n> MB > <n> MB: deleting the oldest file /var/log/eset/eset-<n>-<n>.json (the Wazuh manager has confirmed <n> of <n> bytes)
+deleted: <n>, compressed: <n>, event store: <n> MB (cap <n> MB), disk: <n>%, retention: <n> days
+-- configuration:
+> EVENTS_MAX_MB=1
+> DISK_HIGHWATER=100
+-- agent configuration:
+-- network files:
+-- calls:
+logger -t esetlog-cleanup WARNING: EVENTS 2 MB > 1 MB: deleting the oldest file /var/log/eset/eset-20261210-09.json.gz (packed once the Wazuh manager has confirmed all of it)
+logger -t esetlog-cleanup WARNING: EVENTS 2 MB > 1 MB: deleting the oldest file /var/log/eset/eset-20261210-10.json (the Wazuh manager has confirmed 0 of 2621440 bytes)
+-- looked at:
+event files left: 0
+### 137: esetlog [retention-now]
+exit 0
+WARNING: EVENTS <n> MB > <n> MB: deleting the oldest file /var/log/eset/eset-<n>-<n>.json.gz (packed with the delivery guard off, once it had fed all of it to the Wazuh agent)
+WARNING: EVENTS <n> MB > <n> MB: deleting the oldest file /var/log/eset/eset-<n>-<n>.json (the Wazuh manager has confirmed <n> of <n> bytes)
+deleted: <n>, compressed: <n>, event store: <n> MB (cap <n> MB), disk: <n>%, retention: <n> days
+-- configuration:
+> EVENTS_MAX_MB=1
+> DISK_HIGHWATER=100
+-- agent configuration:
+-- network files:
+-- calls:
+logger -t esetlog-cleanup WARNING: EVENTS 2 MB > 1 MB: deleting the oldest file /var/log/eset/eset-20261210-09.json.gz (packed with the delivery guard off, once it had fed all of it to the Wazuh agent)
+logger -t esetlog-cleanup WARNING: EVENTS 2 MB > 1 MB: deleting the oldest file /var/log/eset/eset-20261210-10.json (the Wazuh manager has confirmed 0 of 2621440 bytes)
+-- looked at:
+event files left: 0
+### 138: esetlog [selfcheck-now]
+exit 1
+ERROR: /etc/esetlog/config does not parse (sh -n /etc/esetlog/config shows where): correct it with sudoedit /etc/esetlog/config
+-- configuration:
+> EVENTS_MAX_MB='8192
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+esetlog-selfcheck itself: exit 0
+esetlog-selfcheck WARNING: /etc/esetlog/config does not parse (sh -n /etc/esetlog/config shows where): the tools stop until it is corrected (sudoedit /etc/esetlog/config)
+esetlog-seal itself: exit 0, files sealed: 1
+### 139: esetlog [ha] [enable] [a] [192.0.2.11] [198.51.100.255/24]
+exit 1
+the shared address must be another free host address of the WAN subnet with its prefix (/24)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n jq
+### 140: esetlog [ha] [enable] [a] [192.0.2.11] [198.51.100.0/24]
+exit 1
+the shared address must be another free host address of the WAN subnet with its prefix (/24)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n jq
+### 141: esetlog [ha] [enable] [a] [192.0.2.255] [198.51.100.20/24]
+exit 1
+the other node must have another host address inside the LAN subnet 192.0.2.0/24
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n jq
+### 142: esetlog [set-delivery-guard]
+exit 1
+usage: esetlog set-delivery-guard auto|off   (now: off; docs/OPERATIONS.md, "Delivery guard")
+-- configuration:
+> DELIVERY_GUARD="off"   # off: the delivery guard only feeds the events
+-- agent configuration:
+-- network files:
+-- calls:
+### 143: esetlog [selfcheck-now]
+exit 0
+<TIME> esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+<TIME> esetlog-selfcheck WARNING: the hourly seals of the event store are not made: esetlog-seal failed at its last run (journalctl -u esetlog-seal: an event file it cannot read, seals.log it cannot write, jq missing)
+<TIME> esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+<TIME> esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron wazuh-agent
+systemctl is-active rsyslog
+systemctl show -p ActiveEnterTimestamp --value rsyslog
+systemctl is-active rsyslog
+systemctl is-active esetlog-watchdog
+systemctl is-active wazuh-agent
+logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+systemctl is-active esetlog-seal.service
+logger -t esetlog-selfcheck WARNING: the hourly seals of the event store are not made: esetlog-seal failed at its last run (journalctl -u esetlog-seal: an event file it cannot read, seals.log it cannot write, jq missing)
+logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+logger -t esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- looked at:
+warned 1 time(s) in two runs: sealing kept
+the unit no longer failed: sealing gone
+### 144: esetlog [upgrade] [status]
+exit 0
+installed: 0.0.0-test
+upgrade 1.5.1 to 1.5.2: checked after the restart
+last events (/var/log/esetlog/upgrade.log):
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+verify: exit 0
+upgrade from 1.5.1 to 1.5.2 finished: healthy after the restart
+### 145: esetlog [selfcheck-now]
+exit 0
+<TIME> esetlog-selfcheck WARNING: Wazuh agent not started: no enrollment password or key yet (node B: it comes from node A after the pairing; otherwise esetlog set-enroll-password)
+<TIME> esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+<TIME> esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+<TIME> esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- configuration:
+-- agent configuration:
+Only in /tmp/cli-base/etc: authd.pass
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron wazuh-agent
+systemctl is-active rsyslog
+systemctl show -p ActiveEnterTimestamp --value rsyslog
+systemctl is-active rsyslog
+systemctl is-active esetlog-watchdog
+systemctl is-active wazuh-agent
+logger -t esetlog-selfcheck WARNING: Wazuh agent not started: no enrollment password or key yet (node B: it comes from node A after the pairing; otherwise esetlog set-enroll-password)
+logger -t esetlog-selfcheck WARNING: server certificate expires within 30 days (<DATE>): esetlog cert-renew, then paste the chain into the ESET console
+systemctl is-active esetlog-seal.service
+logger -t esetlog-selfcheck WARNING: test sources still allowed on 6514 (198.51.100.50): esetlog set-test-sources ""
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+logger -t esetlog-selfcheck WARNING: ESET on this appliance: not installed (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- looked at:
+Wazuh agent not started: no enrollment password or key yet (node B: it comes from node A after the pairing; otherwise esetlog set-enroll-password)
+Wazuh agent service not active: the ESET events wait in /var/log/eset within the retention
+agent kept, agent-enroll gone
+### 146: esetlog [doctor]
+exit 1
+OK   every package the appliance needs is installed
+OK   rsyslog active
+FAIL wazuh-agent not active
+OK   nftables active
+OK   esetlog-fwlog active
+OK   esetlog-watchdog active
+OK   esetlog-cleanup.timer active
+OK   esetlog-precreate.timer active
+OK   esetlog-update.timer active
+OK   esetlog-banner.timer active
+OK   esetlog-selfcheck.timer active
+OK   esetlog-rotate.timer active
+OK   logrotate.timer active
+OK   /var/log/esetlog owned by root (receiver only appends)
+OK   apt mirror list rendered (https://deb.debian.org/debian)
+OK   Wazuh repository not enabled between upgrades
+FAIL not listening on <n>
+FAIL rsyslog runs as ? (expected esetlog)
+FAIL Wazuh agent not connected
+OK   delivery guard on; it goes by the agent's state file, the reader's statistics and the system's view
+note Wazuh agent <n>.<n>.<n>, a version this release was tested with
+FAIL Wazuh node <n>.<n>.<n>.<n> does not answer on <n> (address, routing, manager firewall)
+OK   enrollment password present (authd.pass)
+note enrollment does not verify the manager's identity (esetlog set-manager-ca)
+note test sources still allowed on <n>: <n>.<n>.<n>.<n> (esetlog set-test-sources "")
+OK   ESET cloud services: ESET PROTECT (de), ESET Cloud Office Security (eu)
+OK   ESET PROTECT tenant pinned: <n>-<n>-<n>-<n>-<n>
+FAIL TLS certificate expires within <n> days
+FAIL local TLS handshake
+FAIL current hour file missing
+FAIL the Wazuh agent does not hold the feed file (none yet) open: the ESET events do not reach it (journalctl -t esetlog-watchdog)
+OK   every event received is fed to the agent
+FAIL firewall set eset_src empty
+OK   root account locked
+FAIL administrator account sysadmin missing or without sudo
+OK   sudo asks for the password
+FAIL admin SSH enabled but sshd -T does not accept its configuration
+OK   cloud-init removed
+OK   netplan.io removed
+OK   python<n> removed
+OK   disk usage <n>%
+OK   event store <n> MB (cap <n> MB)
+note no ESET heartbeat yet
+note ESET is not installed on this appliance (recommended: esetlog edr-install; esetlog edr-recommend off when decided against)
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron wazuh-agent
+systemctl is-active rsyslog
+systemctl is-active wazuh-agent
+systemctl is-active nftables
+systemctl is-active esetlog-fwlog
+systemctl is-active esetlog-watchdog
+systemctl is-active esetlog-cleanup.timer
+systemctl is-active esetlog-precreate.timer
+systemctl is-active esetlog-update.timer
+systemctl is-active esetlog-banner.timer
+systemctl is-active esetlog-selfcheck.timer
+systemctl is-active esetlog-rotate.timer
+systemctl is-active logrotate.timer
+systemctl is-active wazuh-agent
+wazuh-control info -v
+wazuh-control info -v
+nft list set inet filter eset_src
+systemctl is-enabled ssh.service
+sshd -T
+dpkg-query --list -- cloud-init
+dpkg-query --list -- netplan.io
+dpkg-query --list -- python3
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+-- looked at:
+### 147: esetlog [support-bundle]
+exit 0
+ERROR: /etc/esetlog/config does not parse (sh -n /etc/esetlog/config shows where): correct it with sudoedit /etc/esetlog/config
+[<n>msupport bundle: /var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz (<n>K, <n> files)[<n>m
+  not in it: events, keys, passwords. It names addresses, host names and ESET tenants: read it before you pass it on
+  fetch it over the administrative SSH: scp sysadmin@<n>.<n>.<n>.<n>:/var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz .
+  the next bundle replaces it; to remove it now: sudo rm /var/lib/esetlog/support/eset-syslogger-support-<HOST>-<n>T<n>Z.tar.gz
+-- configuration:
+> WAZUH_ENROLL_PASSWORD='SECRETMARK-01'
+> HA_PAIR_PASSWORD='SECRETMARK-02'
+> EDR_INSTALL_LINK='https://example.test/SECRETMARK-03'
+> EDR_MOK_PASSWORD='SECRETMARK-04'
+> SSH_ADMIN_PUBKEY='ssh-ed25519 SECRETMARK05 x'
+> WAZUH_ENROLL_PASSWORD='SECRETMARK-'\''18'
+> HA_PAIR_PASSWORD="SECRETMARK-19"   # set by hand
+> EDR_MOK_PASSWORD=SECRETMARK-20
+> EVENTS_MAX_MB='8192
+-- agent configuration:
+< enroll-password
+> SECRETMARK-06
+Only in /var/ossec/etc: client.keys
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron wazuh-agent
+systemctl is-active rsyslog
+systemctl is-enabled rsyslog
+systemctl is-active wazuh-agent
+systemctl is-enabled wazuh-agent
+systemctl is-active nftables
+systemctl is-enabled nftables
+systemctl is-active chrony
+systemctl is-enabled chrony
+systemctl is-active ssh
+systemctl is-enabled ssh
+systemctl is-active esetlog-fwlog
+systemctl is-enabled esetlog-fwlog
+systemctl is-active esetlog-watchdog
+systemctl is-enabled esetlog-watchdog
+systemctl is-active esetlog-cleanup.timer
+systemctl is-enabled esetlog-cleanup.timer
+systemctl is-active esetlog-update.timer
+systemctl is-enabled esetlog-update.timer
+systemctl is-active esetlog-precreate.timer
+systemctl is-enabled esetlog-precreate.timer
+systemctl is-active esetlog-rotate.timer
+systemctl is-enabled esetlog-rotate.timer
+systemctl is-active esetlog-selfcheck.timer
+systemctl is-enabled esetlog-selfcheck.timer
+systemctl is-active esetlog-seal.timer
+systemctl is-enabled esetlog-seal.timer
+wazuh-control info -v
+wazuh-control info -v
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+systemctl list-unit-files --no-legend
+systemctl list-unit-files eraagent.service
+systemctl list-unit-files --no-legend eraagent.service
+systemctl list-unit-files efs.service
+systemctl list-unit-files --no-legend efs.service
+nft list chain inet filter input
+dpkg-query -W -f ${Package} ${db:Status-Status}\n rsyslog rsyslog-openssl nftables chrony jq ca-certificates sudo openssh-server libpam-pwquality auditd audispd-plugins acl cron wazuh-agent
+-- looked at:
+rights: the bundle 640 root:sysadmin, its directory 711 root:root
+./README.txt
+./agent-local_internal_options.conf
+./agent-ossec.conf
+./config.txt
+./doctor.txt
+./edr.txt
+./files.sha256
+./firewall.txt
+./logs/agent.log
+./logs/eset-rejected.log
+./logs/firstboot.log
+./logs/heartbeat.log
+./logs/journal-tools.log
+./logs/selfcheck.log
+./network.txt
+./packages.txt
+./state.json
+./state/run_esetlog/motd
+./state/run_esetlog/seal.lock
+./state/var_lib_esetlog/seal-verified
+./state/var_lib_esetlog_ha/settings.version
+./status.txt
+./storage.txt
+./units.txt
+./upgrade.txt
+files of the bundle holding a mark: 0
+where the status showed the one-time password of the signing key: MOK password (removed)
+the shared settings' version went along (state of the pair): 1
+### 148: esetlog [agent-upgrade] [4.14.12]
+exit 1
+
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+open-mirrors 1 packages.wazuh.com deb.debian.org security.debian.org
+apt-get ...
+apt-mark unhold wazuh-agent
+apt-get ...
+open-mirrors --close
+apt-mark hold wazuh-agent
+-- looked at:
+install --reinstall wazuh-agent=4.14.12-1
+wazuh.list removed
+### 149: esetlog [upgrade] [status]
+exit 0
+installed: 0.0.0-test
+upgrade 1.5.1 to 1.5.2: checked after the restart
+last events (/var/log/esetlog/upgrade.log):
+-- configuration:
+-- agent configuration:
+Only in /tmp/cli-base/etc: authd.pass
+-- network files:
+-- calls:
+-- looked at:
+verify: exit 0
+upgrade from 1.5.1 to 1.5.2 finished: healthy after the restart
+### 150: esetlog [edr-remove] [--yes]
+exit 1
+/usr/local/sbin/esetlog-edr: <n>: cannot create /etc/esetlog/config.new: Directory nonexistent
+ERROR: EDR_EGRESS could not be written to /etc/esetlog/config (disk full or read-only?)
+-- configuration:
+> EDR_EGRESS=yes
+-- agent configuration:
+-- network files:
+-- calls:
+dpkg-query -W -f ${Package}\n
+systemctl disable --now eraagent.service efs.service
+systemctl disable --now esetlog-dns.service
+systemctl restart systemd-resolved
+resolvectl dns eth0 198.51.100.53
+logger -t esetlog-edr -- ERROR: EDR_EGRESS could not be written to /etc/esetlog/config (disk full or read-only?)
+-- looked at:
+ERROR: EDR_EGRESS could not be written to /etc/esetlog/config (disk full or read-only?)
+### 151: esetlog [agent-upgrade] [4.14.12]
+exit 1
+an apt run that a cut ended is not finished: the next update window finishes it (sudo esetlog update-now runs one now), then run this command again
+-- configuration:
+-- agent configuration:
+-- network files:
+-- calls:
+-- looked at:
+the journal entry removed
+### 152: esetlog [agent-upgrade] [4.14.12]
+exit 0
+[1mWazuh agent 4.14.12-1 installed (pinned again); the delivery guard feeds it as any other version (Wazuh agent 4.14.12, a version this release was tested with); esetlog status shows it[0m
+-- configuration:
+> WAZUH_VERSION='4.14.12-1'
+-- agent configuration:
+-- network files:
+-- calls:
+open-mirrors 1 packages.wazuh.com deb.debian.org security.debian.org
+apt-get ...
+apt-mark unhold wazuh-agent
+apt-get ...
+apt-mark hold wazuh-agent
+wazuh-control info -v
+wazuh-control info -v
+systemctl restart --no-block wazuh-agent
+wazuh-control info -v
+open-mirrors --close
+apt-mark hold wazuh-agent
+-- looked at:
+install --reinstall wazuh-agent=4.14.12-1
+wazuh.list removed

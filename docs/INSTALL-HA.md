@@ -513,7 +513,10 @@ Node A at its first start: the pair settings, then the CIS settings.
 
 ![first start a](img/install/ha/first-start-a.png)
 
-Node B starts with a temporary certificate until it is paired.
+Node B starts with a temporary certificate until it is paired. Its Wazuh agent starts once node A's settings have
+brought the enrollment password: until then `wazuh-agent` is not active on node B (the banner, `esetlog status`,
+`esetlog doctor`; the self-check warns that it has no enrollment password or key yet), and the manager sees no
+enrollment of node B without a password.
 
 ![first start b](img/install/ha/first-start-b.png)
 </details>

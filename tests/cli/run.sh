@@ -81,9 +81,12 @@ mkdir -p "$STUB"
 stub(){ # stub <name> [shell code run after the call is noted]
   printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >> %s\n%s\nexit 0\n' "$1" "$CALLS" "${2:-}" > "$STUB/$1"; chmod 0755 "$STUB/$1"
 }
-# when a unit became active: from /tmp/cli-rs-since when a case writes it (the receiver's listener check), else unknown
+# when a unit became active: the time in /tmp/cli-rs-since (seconds since the epoch) when a case writes it (the
+# receiver's listener check), else unknown; printed as systemd prints it, in the time zone the stand-in runs in
 stub systemctl 'case "$1" in is-active) echo active ;; is-enabled) echo enabled ;;
-  show) case "$*" in *ActiveEnterTimestamp*) cat /tmp/cli-rs-since 2>/dev/null ;; *) echo "" ;; esac ;; esac'
+  show) case "$*" in
+    *ActiveEnterTimestamp*) [ ! -s /tmp/cli-rs-since ] || date -d "@$(cat /tmp/cli-rs-since)" "+%a %F %T %Z" ;;
+    *) echo "" ;; esac ;; esac'
 for s in nft rsyslogd keepalived sshd resolvectl networkctl chronyc timedatectl apt-get apt-mark logger journalctl agetty \
          hostnamectl systemd-run update-ca-certificates visudo systemd-analyze dig curl wget host; do stub "$s"; done
 stub ip 'case "$*" in *"-o addr show"*|*"addr show"*|*"route show"*|*"-4 route"*) ;; esac'
@@ -467,7 +470,7 @@ run firstboot-retry
 PREP='fb_standin fail'; POST=fb_back
 run firstboot-retry
 # the receiver active for five minutes and nothing listening on 6514 in this container: the self-check warns
-PREP='rm -rf /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log; date -d "-5 minutes" "+%a %Y-%m-%d %H:%M:%S UTC" > /tmp/cli-rs-since'
+PREP='rm -rf /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log; date -d "-5 minutes" +%s > /tmp/cli-rs-since'
 POST='grep -c "does not listen on 6514" /var/log/esetlog/selfcheck.log; rm -rf /tmp/cli-rs-since /run/esetlog/selfcheck'
 run selfcheck-now
 PREP='printf "jq\n" > /tmp/cli-missing-pkgs; printf "%s\n" "HA_MODE='"'"'a'"'"'" "HA_PEER='"'"'192.0.2.11'"'"'" "HA_VIP='"'"'198.51.100.20/24'"'"'" >> /etc/esetlog/config'
@@ -494,6 +497,297 @@ run --digits config-export
 
 # --- the Wazuh agent's version: esetlog agent-upgrade refuses one older than the oldest agent tested (4.0.4)
 run agent-upgrade 4.0.3
+
+# --- no argument is no "" or none: the commands that clear their setting with "" (or none) show their usage instead;
+# a LAN-side gateway that is the network or broadcast address of the subnet; a task name of two lines; the time
+# servers as chrony gets them
+run set-tenant
+run set-test-sources
+run set-ntp
+run set-lan-gw
+run set-lan-gw 192.0.2.0
+run set-lan-gw 192.0.2.255
+POST='[ -e /etc/esetlog/tasks-taught ] && cat /etc/esetlog/tasks-taught || echo "no task type set by hand"'
+run set-task-type "$(printf 'Nightly\nscan')" "Run command"
+POST='cat /etc/chrony/chrony.conf'
+run set-ntp 198.51.100.123 198.51.100.124
+
+# --- a configuration that cannot be written (a full or read-only file system: here its new copy cannot be made) is
+# no success; one that does not parse (a quote left open by hand) is named, and show-config still shows it
+PREP='ln -s /nonexistent/config.new /etc/esetlog/config.new'
+run --digits set-retention 9
+broken_config(){ echo "EVENTS_MAX_MB='8192" >> /etc/esetlog/config; }
+PREP=broken_config
+run status
+PREP=broken_config
+POST='/usr/local/sbin/esetlog-smoke > /tmp/cli-smoke.txt; echo "esetlog-smoke itself: exit $?, first and last lines:"
+  head -n 2 /tmp/cli-smoke.txt; tail -n 1 /tmp/cli-smoke.txt; rm -f /tmp/cli-smoke.txt'
+run doctor
+PREP=broken_config
+run show-config
+
+# --- the root CA key on the appliance belongs to another root CA than the one it presents (a node that took the
+# certificate of the pair from the other node): cert-renew renews only when told so (here it is not), and status
+# says so; then a key of the root CA it presents (stdin gives no passphrase)
+pki_fixture(){ # pki_fixture other|same: the encrypted CA key and its certificate in /etc/esetlog/pki
+  local k=/tmp/ca.key p=/etc/esetlog/pki
+  if [ "$1" = other ]; then
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=test CA" -days 30 \
+      -keyout /tmp/cli-ca2.key -out "$p/ca.pem" >/dev/null 2>&1; k=/tmp/cli-ca2.key
+  else cp /etc/esetlog/tls/ca.pem "$p/ca.pem"; fi
+  openssl pkcs8 -topk8 -in "$k" -v2 aes-256-cbc -passout pass:test-passphrase -out "$p/ca.key.enc" 2>/dev/null
+  echo 2000 > "$p/serial"
+}
+PKI_LOOK='/usr/local/sbin/esetlog status | grep "^root CA key"; pk_ch=""
+  for f in ca.pem server.crt server.key; do
+    cmp -s "/etc/esetlog/tls/$f" "$BASE/esetlog/tls/$f" || pk_ch="$pk_ch $f"; done
+  echo "TLS material changed:${pk_ch:- nothing}"'
+PREP='pki_fixture other'; POST=$PKI_LOOK
+run cert-renew
+PREP='pki_fixture same'; POST=$PKI_LOOK
+run cert-renew
+
+# --- what status and the banner show of the receiver's logs: an audit log with an ESET PROTECT event and a seal of
+# the appliance (which has no tenant), and both logs as a power cut leaves them, the lines written last turned into
+# NUL bytes; then both logs empty, as they are new or rotated. Two days ago: within the days the summary of what ESET
+# sends keeps
+logs_fixture(){ # logs_fixture nul|empty
+  local a=/var/log/esetlog/eset-audit.log h=/var/log/esetlog/heartbeat.log t
+  t=$(date -u -d '-2 days' +%Y-%m-%dT%H)
+  : > "$a"; : > "$h"
+  if [ "$1" = nul ]; then
+    printf '%s\n' "$t:00:00.000000+00:00 peer=20.170.86.116 tenant=t-1 status=ok bytes=100 type=Threat_Event" \
+      "$t:07:00.000000+00:00 peer=127.0.0.1 tenant= status=ok bytes=300 type= host= sev=" > "$a"
+    printf '%s\n' "$t:05:00.000000+00:00 peer=20.170.86.116 tenant=t-1 HEARTBEAT" > "$h"
+    head -c 300 /dev/zero >> "$a"; head -c 100 /dev/zero >> "$h"
+  fi
+  chown esetlog:esetlog "$a" "$h"; chmod 0640 "$a" "$h"; rm -f /var/lib/esetlog/seen
+}
+LOGS_LOOK='/usr/local/sbin/esetlog status |
+  sed -n "/tenants seen/p; /-- last HEARTBEAT/,/-- by sender/p; /-- last events/,/-- client task/p"
+  /usr/local/sbin/esetlog-banner --no-redraw; grep "last ESET HEARTBEAT" /etc/issue; seen_clean'
+PREP='logs_fixture nul'; POST=$LOGS_LOOK
+run --digits status --json
+PREP='logs_fixture empty'; POST=$LOGS_LOOK
+run --digits status --json
+
+# --- more events hold the text than trace-event shows: 15 in a packed file, 10 in a plain one; it reads no more of a
+# file than it can still show, and one more to tell. The calls of setpriv (a stand-in that notes them and runs the real
+# one) show the bound the plain file's grep gets; the packed file's grep runs as root after setpriv's zcat, unnoted
+many_events(){ # many_events <first> <last>: events that hold many-mark, numbered
+  local i
+  for i in $(seq "$1" "$2"); do
+    printf '{"event_type":"Threat_Event","hostname":"pc-%s","object_uri":"many-mark.exe","collector_id":"%s"}\n' \
+      "$i" "$((5000 + i))"
+  done
+}
+many_fixture(){
+  many_events 1 15 | gzip > /var/log/eset/eset-20261210-09.json.gz; many_events 16 25 > "$TRACE"
+  chown esetlog:esetlog "$TRACE" /var/log/eset/eset-20261210-09.json.gz; chmod 0640 "$TRACE"
+}
+setpriv_noted(){ # setpriv_noted: setpriv as a stand-in that notes its call and runs the real one, until POST removes it
+  local real; real=$(PATH=${PATH#"$STUB":} && command -v setpriv)
+  printf '#!/bin/sh\nprintf "%%s %%s\\n" setpriv "$*" >> %s\nexec %s "$@"\n' "$CALLS" "$real" > "$STUB/setpriv"
+  chmod 0755 "$STUB/setpriv"
+}
+PREP='many_fixture; setpriv_noted'; POST='trace_clean; rm -f "$STUB/setpriv"'
+run trace-event many-mark
+
+# --- config-export of an appliance made by the build host: ESET Cloud Office Security configured by its address
+# only (no ECOS_REGION); then an address that is no data center of the installer
+PREP='admin_key; sed -i "/^ECOS_REGION=/d" /etc/esetlog/config'
+POST='sed -i "s/^ECOS_SOURCES=.*/ECOS_SOURCES=203.0.113.77/" /etc/esetlog/config
+  /usr/local/sbin/esetlog config-export | grep ECOS'
+run --digits config-export
+
+# --- doctor on node B of an HA pair that is not paired yet: no enrollment password and no key, so its agent has not
+# started (the stand-in of systemctl says so) and has no state file
+nodeb_fixture(){
+  printf '%s\n' "HA_MODE='b'" "HA_PEER='192.0.2.11'" "HA_VIP='198.51.100.20/24'" >> /etc/esetlog/config
+  rm -f /var/ossec/etc/authd.pass /var/ossec/etc/client.keys /var/lib/esetlog/ha/paired
+  mv /var/ossec/var/run/wazuh-agentd.state /tmp/cli-agentd.state; cp -p "$STUB/systemctl" /tmp/cli-systemctl.real
+  sed -i 's/is-active) echo active/is-active) case "$2" in wazuh-agent) echo inactive ;; *) echo active ;; esac/' \
+    "$STUB/systemctl"
+}
+nodeb_back(){
+  mv /tmp/cli-agentd.state /var/ossec/var/run/wazuh-agentd.state; cp -p /tmp/cli-systemctl.real "$STUB/systemctl"; }
+PREP=nodeb_fixture; POST=nodeb_back
+run --digits doctor
+
+# --- the receiver's start in the time zone of Guam and the Northern Mariana Islands (ChST), whose abbreviation date
+# does not read back: the start is asked for in UTC, so the self-check and the banner still see a receiver that has
+# run for five minutes without listening on 6514
+PREP='rm -rf /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log; date -d "-5 minutes" +%s > /tmp/cli-rs-since
+  export TZ=ChST-10'
+POST='unset TZ; grep -c "does not listen on 6514" /var/log/esetlog/selfcheck.log
+  TZ=ChST-10 /usr/local/sbin/esetlog-banner --no-redraw
+  echo "banner: $(grep -o "rsyslog: active, NOT listening on 6514" /etc/issue)"
+  rm -rf /tmp/cli-rs-since /run/esetlog/selfcheck'
+run selfcheck-now
+
+# --- the event store above EVENTS_MAX_MB: its oldest file is packed, which it was only once the manager had confirmed
+# all of it, and the next one is plain with nothing confirmed; then the packed one was packed while the delivery guard
+# was off (fed, not confirmed). The disk's high-water mark at 100 %, so that the test's disk does not count
+CAP_OLD=/var/log/eset/eset-20261210-09.json.gz; CAP_NEXT=/var/log/eset/eset-20261210-10.json
+cap_fixture(){ # the retention goes by the names and sizes of the files
+  printf '%s\n' '{"event_type":"Threat_Event","hostname":"pc-0","collector_id":"0000"}' | gzip > "$CAP_OLD"
+  head -c 2621440 /dev/zero > "$CAP_NEXT"
+  chown esetlog:esetlog "$CAP_OLD" "$CAP_NEXT"; chmod 0640 "$CAP_OLD" "$CAP_NEXT"
+  printf '%s\n' "EVENTS_MAX_MB=1" "DISK_HIGHWATER=100" >> /etc/esetlog/config
+  rm -f /var/lib/esetlog/delivered.json /run/esetlog/fed
+}
+CAP_LOOK='echo "event files left: $(find /var/log/eset -maxdepth 1 -name "eset-*" | wc -l)"
+  rm -f "$CAP_OLD" "$CAP_NEXT" /var/lib/esetlog/packed-fed'
+PREP=cap_fixture; POST=$CAP_LOOK
+run --digits retention-now
+PREP='cap_fixture; basename "$CAP_OLD" > /var/lib/esetlog/packed-fed'; POST=$CAP_LOOK
+run --digits retention-now
+
+# --- a configuration that does not parse, and the self-check: esetlog refuses the command, and the self-check itself
+# says so and checks nothing else; the hourly seals need none of it: a closed hourly file is sealed all the same
+seal_closed(){ # an hourly event file of a past day, closed, without a seal
+  printf '%s\n' '{"event_type":"Threat_Event","n":1,"collector_id":"11"}' > "$SEAL_A"
+  chown esetlog:esetlog "$SEAL_A"; chmod 0640 "$SEAL_A"; touch -d '2026-12-13 11:30' "$SEAL_A"
+}
+PREP='broken_config; rm -rf /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log'
+POST='/usr/local/sbin/esetlog-selfcheck; echo "esetlog-selfcheck itself: exit $?"
+  sed "s/^[^ ]* //" /var/log/esetlog/selfcheck.log; rm -rf /run/esetlog/selfcheck
+  seal_closed; /usr/local/sbin/esetlog-seal > /dev/null 2>&1
+  echo "esetlog-seal itself: exit $?, files sealed: $(cat /var/lib/esetlog/seals.log 2>/dev/null | wc -l)"; seal_clean'
+run selfcheck-now
+
+# --- esetlog ha enable takes host addresses only: not the network or the broadcast address of the WAN subnet as the
+# shared address, nor that of the LAN subnet as the other node
+run ha enable a 192.0.2.11 198.51.100.255/24
+run ha enable a 192.0.2.11 198.51.100.0/24
+run ha enable a 192.0.2.255 198.51.100.20/24
+
+# --- the delivery guard off as build.sh writes it: the line of config.env with its comment, which counts for nothing,
+# as when the shell reads the file (the usage names the setting in force)
+PREP='printf "%s\n" "DELIVERY_GUARD=\"off\"   # off: the delivery guard only feeds the events" >> /etc/esetlog/config'
+run set-delivery-guard
+
+# --- a unit in another state than active, as the stand-in of systemctl reports it (a failed one is also listed by
+# list-units --state=failed), until units_back
+unit_state(){ # unit_state <unit> <state>
+  [ -f /tmp/cli-systemctl.units ] || cp -p "$STUB/systemctl" /tmp/cli-systemctl.units
+  sed -i "2a [ \"\$1 \$2\" != \"is-active $1\" ] || { echo $2; exit 3; }" "$STUB/systemctl"
+  [ "$2" != failed ] ||
+    sed -i "2a case \"\$*\" in \"list-units --state=failed\"*) echo \"$1 loaded failed failed\"; exit 0 ;; esac" \
+      "$STUB/systemctl"
+}
+units_back(){ cp -p /tmp/cli-systemctl.units "$STUB/systemctl"; rm -f /tmp/cli-systemctl.units; }
+warning_kept(){ if [ -e "/run/esetlog/selfcheck/$1" ]; then echo "$1 kept"; else echo "$1 gone"; fi; }   # <key>
+# the hourly seals not made (esetlog-seal.service failed): the self-check warns, a second run within the hour does
+# not repeat it, and once the unit is no longer failed the warning goes
+seal_unit_look(){
+  /usr/local/sbin/esetlog-selfcheck
+  echo "warned $(grep -c 'hourly seals' /var/log/esetlog/selfcheck.log) time(s) in two runs: $(warning_kept sealing)"
+  units_back; /usr/local/sbin/esetlog-selfcheck
+  echo "the unit no longer failed: $(warning_kept sealing)"; rm -rf /run/esetlog/selfcheck /var/lib/esetlog/seen
+}
+PREP='rm -rf /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log; unit_state esetlog-seal.service failed'
+POST=seal_unit_look
+run selfcheck-now
+# ... and the check after the restart of an upgrade leaves that unit out: with a receiver that listens and completes a
+# TLS handshake (a stand-in with the test's certificate), the upgrade is healthy
+tls_listener(){ # a TLS listener on 127.0.0.1:6514 for one connection (its process: TLS_PID)
+  openssl s_server -quiet -naccept 1 -accept 127.0.0.1:6514 -cert /etc/esetlog/tls/server.crt \
+    -key /etc/esetlog/tls/server.key < /dev/null > /dev/null 2>&1 &
+  TLS_PID=$!
+  for _ in $(seq 1 50); do ss -Hltn 'sport = :6514' | grep -q . && return 0; sleep 0.1; done
+}
+verify_fixture(){ # an upgrade from 1.5.1 to 1.5.2 to be checked after its restart (esetlog-upgrade verify)
+  mkdir -p /var/lib/esetlog/upgrade; echo "1.5.1 1.5.2 0" > /var/lib/esetlog/upgrade/verify
+  : > /var/log/esetlog/upgrade.log
+}
+verify_look(){
+  unit_state esetlog-seal.service failed; tls_listener
+  /usr/local/sbin/esetlog-upgrade verify; echo "verify: exit $?"; sed 's/^[^ ]* //' /var/log/esetlog/upgrade.log
+  kill "$TLS_PID" 2>/dev/null; units_back; rm -rf /var/lib/esetlog/upgrade /var/log/esetlog/upgrade.log
+}
+PREP=verify_fixture; POST=verify_look
+run upgrade status
+
+# --- the agent not started because it can neither enroll nor connect (no enrollment password, no key): the self-check
+# names that; then with the password and the agent still not active, the warning as before (at once)
+agent_look(){
+  printf enroll-password > /var/ossec/etc/authd.pass; /usr/local/sbin/esetlog-selfcheck
+  grep -o 'Wazuh agent .*' /var/log/esetlog/selfcheck.log
+  echo "$(warning_kept agent), $(warning_kept agent-enroll)"; units_back
+  rm -rf /run/esetlog/selfcheck /var/lib/esetlog/seen
+}
+PREP='rm -rf /run/esetlog/selfcheck; : > /var/log/esetlog/selfcheck.log
+  rm -f /var/ossec/etc/authd.pass /var/ossec/etc/client.keys; unit_state wazuh-agent inactive'
+POST=agent_look
+run selfcheck-now
+# --- doctor after a power cut: the agent does not run, its state file still says connected
+PREP='unit_state wazuh-agent inactive'; POST=units_back
+run --digits doctor
+
+# --- the support bundle of an appliance whose configuration does not parse: esetlog reads none of it, so the values
+# of the secrets come from the file itself (the last line of each, as the tools write them: in single quotes with '\''
+# for a quote, in double quotes with a comment after them, without quotes), and so do the administrator's account
+# (the bundle's group) and the LAN address of the hint; a log the bundle takes holds the secrets
+bundle_broken(){
+  bundle_fixture
+  printf '%s\n' "WAZUH_ENROLL_PASSWORD='SECRETMARK-'\\''18'" 'HA_PAIR_PASSWORD="SECRETMARK-19"   # set by hand' \
+    'EDR_MOK_PASSWORD=SECRETMARK-20' >> /etc/esetlog/config
+  printf '%s\n' "SECRETMARK-'18 SECRETMARK-19 https://example.test/SECRETMARK-03 SECRETMARK-20" \
+    > /var/log/esetlog/firstboot.log
+  broken_config
+}
+PREP=bundle_broken; POST='bundle_look; rm -f /var/log/esetlog/firstboot.log'
+run --digits support-bundle
+
+# --- esetlog agent-upgrade ended by a signal while apt installs the agent (a stand-in of apt-get sends TERM to the
+# command): exit 1, and what the command opened is closed again: the Wazuh repository removed, the mirrors closed in
+# the firewall (esetlog-open-mirrors, a stand-in that notes its calls), the agent pinned again
+au_signal(){
+  cp -p /usr/local/sbin/esetlog-open-mirrors /tmp/cli-open-mirrors.real
+  printf '#!/bin/sh\nprintf "open-mirrors %%s\\n" "$*" >> %s\n' "$CALLS" > /usr/local/sbin/esetlog-open-mirrors
+  chmod 0755 /usr/local/sbin/esetlog-open-mirrors
+  stub apt-get 'case "$*" in *" install "*) kill -TERM "$PPID"; sleep 1 ;; esac'
+}
+au_back(){
+  # the agent's install as apt got it (the calls show apt-get only as "apt-get ..."): --reinstall, also the version
+  # the agent has
+  grep -o 'install --reinstall wazuh-agent=[^ ]*' "$CALLS" || echo "the agent is not installed with --reinstall"
+  cp -p /tmp/cli-open-mirrors.real /usr/local/sbin/esetlog-open-mirrors; stub apt-get
+  rm -f /usr/share/keyrings/wazuh.gpg
+  if [ ! -e /etc/apt/sources.list.d/wazuh.list ]; then echo "wazuh.list removed"
+  else echo "wazuh.list left behind"; rm -f /etc/apt/sources.list.d/wazuh.list; fi
+}
+PREP=au_signal; POST=au_back
+run agent-upgrade 4.14.12
+
+# --- the check after the restart of an upgrade, on an appliance whose agent has neither the enrollment password nor a
+# key (node B of a pair before the pairing): the agent has not started (its unit's condition), and that is healthy
+PREP='verify_fixture; rm -f /var/ossec/etc/authd.pass /var/ossec/etc/client.keys'
+POST='unit_state wazuh-agent inactive; tls_listener
+  /usr/local/sbin/esetlog-upgrade verify; echo "verify: exit $?"; sed "s/^[^ ]* //" /var/log/esetlog/upgrade.log
+  kill "$TLS_PID" 2>/dev/null; units_back; rm -rf /var/lib/esetlog/upgrade /var/log/esetlog/upgrade.log'
+run upgrade status
+
+# --- esetlog-edr with a configuration whose new copy cannot be made (as for set-retention above): ESET's products are
+# removed and the outbound path to ESET is closed, but its setting cannot be written: the command ends with the error
+PREP='echo EDR_EGRESS=yes >> /etc/esetlog/config; ln -s /nonexistent/config.new /etc/esetlog/config.new'
+POST='sed "s/^[^ ]* //" /var/log/esetlog/edr.log; rm -f /var/log/esetlog/edr.log'
+run --digits edr-remove --yes
+
+# --- esetlog agent-upgrade while dpkg's journal holds an apt run that a cut ended (an entry named by a number in
+# /var/lib/dpkg/updates: here the status record of dash, as dpkg writes one): nothing is changed or called, and the
+# message names the update window, which finishes that run and counts what it finishes
+journal_left(){ awk -v RS= '/^Package: dash\n/ {print; exit}' /var/lib/dpkg/status > /var/lib/dpkg/updates/0000; }
+PREP=journal_left; POST='rm -f /var/lib/dpkg/updates/0000; echo "the journal entry removed"'
+run agent-upgrade 4.14.12
+
+# --- esetlog agent-upgrade whose SSH session drops while apt installs the agent (the stand-in of apt-get sends HUP to
+# the command and completes, as apt does while dpkg runs): the command goes on, writes WAZUH_VERSION and the agent's
+# configuration and pins the agent again
+au_hup(){ au_signal; stub apt-get 'case "$*" in *" install "*) kill -HUP "$PPID"; sleep 1 ;; esac'; }
+PREP=au_hup; POST=au_back
+run agent-upgrade 4.14.12
 
 if [ "${GOLDEN:-}" = write ]; then cp "$OUT" "$GOLD"; echo "cli: $case_n commands, golden file written ($GOLD)"; exit 0; fi
 if diff -u "$GOLD" "$OUT" > /tmp/cli.diff; then echo "cli: $case_n commands, all as in the golden file"; exit 0; fi

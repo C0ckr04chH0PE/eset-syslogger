@@ -50,8 +50,9 @@ said(){ # said <key> <s>: true when <key> was said within <s> seconds; otherwise
   if [ -f "$_sk" ] && [ "$(age "$_sk")" -lt "$2" ]; then return 0; fi
   date -u +%FT%TZ > "$_sk"; return 1
 }
-active_for(){ # seconds since the agent's service became active, 0 when not known
-  _at=$(timeout 10 systemctl show wazuh-agent -p ActiveEnterTimestamp --value 2>/dev/null)
+active_for(){ # seconds since the agent's service became active, 0 when not known (systemctl writes the time in UTC:
+  # date reads the abbreviations of some local zones wrongly or not at all)
+  _at=$(TZ=UTC timeout 10 systemctl show wazuh-agent -p ActiveEnterTimestamp --value 2>/dev/null)
   [ -n "$_at" ] || { echo 0; return 0; }
   _ae=$(date -d "$_at" +%s 2>/dev/null) || { echo 0; return 0; }
   echo $(( $(date +%s) - _ae ))

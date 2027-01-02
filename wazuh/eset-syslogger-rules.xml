@@ -3,7 +3,7 @@
   events, heartbeats and messages in other formats, ESET Cloud Office Security messages (JSON lines from
   /var/log/eset/eset-*.json, decoded by the built-in json decoder) and the appliance's own logs. Rule IDs
   100500-100889.
-  eset-syslogger rules, version 1.5.1 (wazuh/eset-syslogger-check.sh rules names it)
+  eset-syslogger rules, version 1.5.2 (wazuh/eset-syslogger-check.sh rules names it)
 
   Install: copy to /var/ossec/etc/rules/ on the manager, chown root:wazuh, chmod 660, check with wazuh-analysisd -t,
   restart the manager. Test: wazuh-logtest -l /var/log/eset/eset-20260101-00.json (rule 100600 requires that
@@ -136,12 +136,20 @@
     <group>pua,eset_threat,eset_detection,</group>
   </rule>
   <!-- correlations over every detection, whatever its final level (group eset_threat); the threat type of the
-       detection that completes the count decides between malware and potentially unwanted applications -->
+       detection that completes the count decides between malware and potentially unwanted applications. The malware
+       correlations are children of every rule of their group, so the detection that completes one is alerted as the
+       correlation, at the correlation's level; ransomware (100518, level 14) does not complete them (nor 100780) and
+       keeps its level. Those of potentially unwanted applications (100506, 100507) are children of 100516 alone
+       (if_sid next to if_matched_group, as in the repeat rules 100800-100833): only a potentially unwanted
+       application that ESET handled and no rule of a higher level took completes them. One not handled (100517), a
+       web shell (100504), ransomware (100518), a detection in memory (100782) or one that needs a restart (100512)
+       keeps its rule and level. Every detection is still counted (wazuh/README.md, section 1). -->
   <rule id="100513" level="12" frequency="3" timeframe="3600">
     <global_frequency />
     <if_matched_group>eset_threat</if_matched_group>
     <field name="event_type">^Threat_Event$</field>
     <field name="threat_type" negate="yes">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <field name="threat_name" type="pcre2" negate="yes">(?i)filecoder|ransom</field>
     <same_field>threat_name</same_field>
     <different_field>ipv4</different_field>
     <description>ESET: the same malware $(threat_name) 3 times within an hour, on more than one endpoint (possible outbreak)</description>
@@ -149,9 +157,11 @@
   </rule>
   <rule id="100506" level="8" frequency="3" timeframe="3600">
     <global_frequency />
+    <if_sid>100516</if_sid>
     <if_matched_group>eset_threat</if_matched_group>
     <field name="event_type">^Threat_Event$</field>
     <field name="threat_type">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <field name="threat_handled">^true$</field>
     <same_field>threat_name</same_field>
     <different_field>ipv4</different_field>
     <description>ESET: the same potentially unwanted or unsafe application $(threat_name) 3 times within an hour, on more than one endpoint</description>
@@ -162,15 +172,18 @@
     <if_matched_group>eset_threat</if_matched_group>
     <field name="event_type">^Threat_Event$</field>
     <field name="threat_type" negate="yes">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <field name="threat_name" type="pcre2" negate="yes">(?i)filecoder|ransom</field>
     <same_field>ipv4</same_field>
     <description>ESET: repeated malware detections (>=4 in 30 min) on endpoint $(ipv4)</description>
     <group>malware,eset_detection,</group>
   </rule>
   <rule id="100507" level="7" frequency="4" timeframe="1800">
     <global_frequency />
+    <if_sid>100516</if_sid>
     <if_matched_group>eset_threat</if_matched_group>
     <field name="event_type">^Threat_Event$</field>
     <field name="threat_type">^Potentially un|^Application$|^Suspicious|^test file$</field>
+    <field name="threat_handled">^true$</field>
     <same_field>ipv4</same_field>
     <description>ESET: repeated detections of potentially unwanted or unsafe applications (>=4 in 30 min) on endpoint $(ipv4)</description>
     <group>pua,eset_detection,</group>
@@ -220,9 +233,9 @@
     <group>malware,</group>
   </rule>
 
-  <!-- HIPS, web protection and blocked-file events that ESET rates Critical or Fatal -->
+  <!-- web protection and blocked-file events that ESET rates Critical or Fatal (HIPS: 100783) -->
   <rule id="100505" level="9">
-    <if_sid>100530,100540,100550</if_sid>
+    <if_sid>100540,100550</if_sid>
     <field name="severity">^Critical$|^Fatal$</field>
     <description>ESET PROTECT [$(severity)] $(event_type) on $(ipv4)</description>
   </rule>
@@ -1093,11 +1106,12 @@
        fires, its audit entry ("Notification" / "Start") is 100785, level 10, never mailed: ESET mails it already
        (wazuh/README.md, "ESET's notifications in Wazuh"). The outbreak rule is level 13 because Wazuh stops
        counting at an event that a correlation of the same level or higher used (100513): at 12 it would not fire
-       while the same malware spreads. -->
+       while the same malware spreads. A ransomware detection does not complete it and stays 100518, level 14. -->
   <rule id="100780" level="13" frequency="100" timeframe="600">
     <global_frequency />
     <if_matched_group>eset_detection</if_matched_group>
     <field name="event_type">^Threat_Event$</field>
+    <field name="threat_name" type="pcre2" negate="yes">(?i)filecoder|ransom</field>
     <description>ESET: MALWARE OUTBREAK, 100 or more antivirus detections within 10 minutes (ESET's default notification)</description>
     <group>malware,outbreak,eset_notification_equivalent,eset_detection,</group>
   </rule>
@@ -1140,8 +1154,13 @@
        the same; two different events would have to share the hash within 15 minutes in one rule, and even then the
        second is still logged and stored, only not mailed. The manager keeps alerts in memory only
        (memory_size, 8192 of all agents by default): a copy that comes much later, through another node of a Wazuh
-       cluster or after a restart of the manager is mailed again. No repeat rule for 100581: identical failed logins
-       of one second are separate attempts, and 100582 has to count them.
+       cluster or after a restart of the manager is mailed again. A repeat rule is a correlation of level 3: it takes
+       the newest earlier alert of its rule with the same collector_id, and Wazuh does not let it take the copy when
+       a correlation of level 3 or more has used that alert. A repeat uses only the copy, so every copy within 15
+       minutes is a repeat, a third one and resends that overlap too. A correlation of 3 or more events uses the alert
+       it raises and the newest earlier alert it counted: the copy of that alert is mailed again when the alert was a
+       mailed one (100506, 100507, 100513, 100514, 100564 and 100780 count such alerts). No repeat rule for 100581:
+       identical failed logins of one second are separate attempts, and 100582 has to count them.
        A replayed event (esetlog replay) is taken by the rules 100850-100889 instead.
        See wazuh/README.md, "The same event twice (100800-100833)". -->
   <rule id="100800" level="3" frequency="2" timeframe="900">
@@ -1877,6 +1896,38 @@
     <location>/var/log/esetlog/state.log</location>
     <field name="collector_event">^state$</field>
     <description>eset-syslogger: state of the appliance (every 15 minutes: agent, delivery guard, backlog, confirmations, event store, HA role)</description>
+  </rule>
+  <!-- a state report in which the receiver does not listen (collector_state.receiver_listens: no; nothing listened on
+       TCP 6514 when the state was taken). One such report is 100688, level 5: a report taken while the receiver
+       restarts says no (an esetlog command that changes its sources, tenant filter or certificate, the same settings
+       taken over from the other node of a pair, a Debian update of rsyslog). One while a 100688 of the same appliance
+       is at most 30 minutes old, the second of two reports in a row, is 100689, level 12: the receiver has not
+       listened for 15 minutes or more, although every 10 minutes the self-check starts it again when it does not
+       run. It cannot start (for example while the firewall cannot be loaded), or it runs without its TLS listener:
+       ESET cannot deliver to it. The agent reads the report from its own file, so this alert comes while the
+       receiver is down; the self-check's warnings go through the receiver (the system log) and arrive once it runs
+       again (100686 comes as well when it runs without listening). Not alerted: the first start (it enables the
+       timer of the reports at its end: the first report comes 4 minutes after the restart that follows), a restart
+       of the appliance by the update window or an upgrade (the first report 4 minutes after the boot), node B of a
+       pair before the pairing (its receiver runs with a throw-away certificate until then). A receiver stopped by
+       hand is at most one 100688: the self-check starts it again within 10 minutes (no esetlog command stops it).
+       Counted per appliance (agent) in the manager's memory, by the time the reports reach it: reports that arrive
+       together, after the agent could not send, count as within 30 minutes; a restart of the manager, or a report
+       that reaches another node of a Wazuh cluster, starts anew. While the receiver does not listen, every report
+       with no is 100689 as long as a 100688 of the appliance is at most 30 minutes old (100689 takes no earlier
+       report out of the count): in real time about every second report, sometimes two in a row; of reports that
+       arrive together every one after the first. With the reports off (esetlog set-state-report off) neither rule
+       comes. -->
+  <rule id="100688" level="5">
+    <if_sid>100627</if_sid>
+    <field name="collector_state.receiver_listens">^no$</field>
+    <description>eset-syslogger: state report: the receiver did not listen on 6514 (restarting, or down)</description>
+    <group>eset,availability,</group>
+  </rule>
+  <rule id="100689" level="12" frequency="2" timeframe="1800">
+    <if_matched_sid>100688</if_matched_sid>
+    <description>eset-syslogger: the receiver did not listen in two state reports: ESET cannot deliver</description>
+    <group>eset,availability,</group>
   </rule>
   <rule id="100617" level="3">
     <program_name>^esetlog-agent$</program_name>
